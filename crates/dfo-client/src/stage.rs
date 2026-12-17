@@ -1,0 +1,318 @@
+//! The place one is in: backdrops, ground, scenery, people and doors.
+
+use crate::{
+    assets::{Assets, Ink, Picture},
+    paint::{Band, Painter, Spot},
+};
+use anyhow::Result;
+use dfo_data::{Ani, CELL, Layer, Map, Npc, Object, SKY, TILE_COLUMNS, Tile};
+use dfo_protocol::PlaceKind;
+use godot::prelude::*;
+use std::rc::Rc;
+
+/// The original's screen.
+pub const VIEW: Vector2 = Vector2::new(640.0, 480.0);
+
+struct Scenery {
+    ani: Rc<Ani>,
+    band: Band,
+    /// Percent of the ground's speed that this scrolls at.
+    scroll: f32,
+    pos: [f32; 3],
+}
+
+struct Backdrop {
+    ani: Rc<Ani>,
+    band: Band,
+    scroll: f32,
+    /// Drawn over the things in its band rather than under them.
+    above: bool,
+}
+
+pub struct Person {
+    pub index: i32,
+    pub npc: Npc,
+    pub pos: [f32; 2],
+    left: bool,
+    ani: Option<Rc<Ani>>,
+    /// When they come down from the sky.
+    comes: Option<f64>,
+}
+
+/// How high those wait who come down at the end of a dungeon, and how long they fall.
+const WAITING: f32 = 1000.0;
+const FALL_MS: f64 = 700.0;
+
+impl Person {
+    fn above_ground(&self, clock: f64) -> f32 {
+        let part = self.comes.map_or(1.0, |since| ((clock - since) / FALL_MS).clamp(0.0, 1.0)) as f32;
+        WAITING * (1.0 - part * part)
+    }
+
+    /// How far they reach above their feet.
+    pub fn height(&self, assets: &Assets) -> f32 {
+        let top = self.ani.as_ref().and_then(|ani| {
+            let f = ani.frames.first()?;
+            let (name, frame) = f.image.as_ref()?;
+            Some(-(f.pos[1] + assets.picture(name, *frame, Ink::Plain)?.offset.y))
+        });
+        top.filter(|h| *h > 0.0).unwrap_or(100.0)
+    }
+}
+
+/// The fire one rests at after a dungeon: object 48026.
+struct Camp {
+    pos: [f32; 2],
+    lit: f64,
+    /// For the first second, then for good.
+    kindling: Vec<Rc<Ani>>,
+    burning: Vec<Rc<Ani>>,
+}
+
+const CAMP_FIRE: i32 = 48_026;
+const KINDLING_MS: f64 = 1000.0;
+
+/// One side of a room that has a door.
+struct Door {
+    pos: [f32; 2],
+    /// Animation, when it shows (0 always, 1 closed, 2 open) and its picture number.
+    parts: Vec<(Rc<Ani>, i32, [u32; 2])>,
+}
+
+pub struct Stage {
+    pub map: Map,
+    pub people: Vec<Person>,
+    /// Those who only turn up in a dungeon once it is cleared. The original keeps them in the
+    /// sky until then. Source: client 0050e140.
+    visitors: Vec<Person>,
+    camp: Option<Camp>,
+    size: Vector2,
+    /// Rows of tiles below the first, which only show by moving down.
+    more_rows: usize,
+    tiles: Vec<(Rc<Picture>, Vector2)>,
+    backdrops: Vec<Backdrop>,
+    scenery: Vec<Scenery>,
+    doors: Vec<Door>,
+    /// When the doors opened, in milliseconds on the game's clock.
+    pub open_since: Option<f64>,
+}
+
+pub fn band(layer: Layer) -> Band {
+    match layer {
+        Layer::DistantBack => Band::Distant,
+        Layer::MiddleBack => Band::Middle,
+        Layer::Bottom => Band::Floor,
+        Layer::CloseBack => Band::Back,
+        Layer::Normal => Band::Stand,
+        Layer::Close => Band::Near,
+    }
+}
+
+impl Stage {
+    pub fn load(assets: &Assets, path: &str, kind: &PlaceKind) -> Result<Self> {
+        let map = Map::load(&assets.content, path)?;
+        let [far, middle, near] = map.scroll;
+        let scroll = |layer: Layer| match layer {
+            Layer::DistantBack => far,
+            Layer::MiddleBack => middle,
+            Layer::Close => near,
+            _ => 100.0,
+        };
+        let (mut tiles, width) = (Vec::new(), TILE_COLUMNS as f32 * CELL[0]);
+        let mut top = -SKY;
+        let mut bottom: f32 = 0.0;
+        let rows = std::iter::once(&map.tiles[..]).chain(map.extended_tiles.chunks(map.tiles.len().max(1)));
+        for row in rows {
+            let mut depth: f32 = 0.0;
+            for (i, file) in row.iter().enumerate() {
+                let tile = Tile::load(&assets.content, file)?;
+                depth = depth.max(tile.pass.len().div_ceil(TILE_COLUMNS) as f32 * CELL[1]);
+                let picture = tile.image.and_then(|(name, frame)| assets.picture(&name, frame, Ink::Plain));
+                tiles.extend(picture.map(|p| (p, Vector2::new(i as f32 * width, top))));
+            }
+            bottom += depth;
+            top = bottom;
+        }
+        let mut scenery = Vec::new();
+        for p in &map.props {
+            let (band, scroll) = (band(p.layer), scroll(p.layer));
+            scenery.extend(assets.ani(&p.ani).map(|ani| Scenery { ani, band, scroll, pos: p.pos }));
+        }
+        for o in &map.objects {
+            // Anything that does something comes from the server instead.
+            let Some(object) = assets.object(o.index).filter(Object::is_scenery) else { continue };
+            let (band, scroll) = (band(object.layer), scroll(object.layer));
+            let ani = object.ani.as_ref().filter(|a| assets.content.exists(a)).and_then(|a| assets.ani(a));
+            scenery.extend(ani.map(|ani| Scenery { ani, band, scroll, pos: o.pos }));
+        }
+        let backdrop = |(ani, layer, above): &(String, Layer, bool)| {
+            Some(Backdrop { ani: assets.ani(ani)?, band: band(*layer), scroll: scroll(*layer), above: *above })
+        };
+        let person = |&(index, left, pos): &(i32, bool, [f32; 2])| {
+            let npc = assets.npc(index)?;
+            let ani = npc.ani.as_ref().and_then(|a| assets.ani(a));
+            Some(Person { index, npc, pos, left, ani, comes: None })
+        };
+        let dungeon = matches!(kind, PlaceKind::Dungeon { .. });
+        let people = map.npcs.iter().filter_map(person);
+        let (visitors, people) = people.partition(|p| dungeon && (1000..2000).contains(&p.index));
+        let size = Vector2::new((map.tiles.len() as f32 * width).max(VIEW.x), bottom.max(VIEW.y - SKY));
+        Ok(Self {
+            size,
+            more_rows: map.extended_tiles.len() / map.tiles.len().max(1),
+            backdrops: map.backgrounds.iter().filter_map(backdrop).collect(),
+            people,
+            visitors,
+            camp: None,
+            doors: doors(assets, &map, kind),
+            open_since: match kind {
+                PlaceKind::Dungeon { open: true, .. } => Some(f64::NEG_INFINITY),
+                _ => None,
+            },
+            tiles,
+            scenery,
+            map,
+        })
+    }
+
+    /// The world position of the screen's corner, at first.
+    pub const CORNER: Vector2 = Vector2::new(0.0, -SKY);
+
+    /// Move the screen's corner just enough to keep `focus` near the middle, within the map.
+    /// Source: client 00484a30, 00486aa0 and 004869d0.
+    pub fn follow(&self, camera: Vector2, focus: [f32; 2]) -> Vector2 {
+        let x = camera.x.clamp(focus[0] - 370.0, focus[0] - 270.0);
+        let y = (camera.y + SKY).clamp(focus[1] - 240.0, focus[1] - 160.0);
+        let lowest = self.more_rows as f32 * 120.0;
+        Vector2::new(x.clamp(0.0, self.size.x - VIEW.x).round(), y.clamp(0.0, lowest).round() - SKY)
+    }
+
+    /// Light the fire in front of `host`, and let the visitors come to it.
+    pub fn camp(&mut self, assets: &Assets, host: [f32; 2], left: bool, clock: f64) {
+        let Some(object) = assets.object(CAMP_FIRE).filter(|_| self.camp.is_none()) else { return };
+        let x = host[0] + if left { -80.0 } else { 80.0 };
+        let pos = [x.clamp(200.0, (self.size.x - 200.0).max(200.0)), host[1]];
+        // In order: the flames and the wood turning up, then wood, flames and their light.
+        let part = |i: usize| object.etc_anis.get(i).cloned().flatten().and_then(|file| assets.ani(&file));
+        let kindling = object.ani.as_ref().and_then(|file| assets.ani(file)).into_iter().chain(part(0)).collect();
+        self.camp = Some(Camp { pos, lit: clock, kindling, burning: [3, 1, 2].into_iter().filter_map(part).collect() });
+        for (i, mut person) in self.visitors.drain(..).enumerate() {
+            let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+            person.pos = [pos[0] + 100.0 * side, pos[1]];
+            person.left = side > 0.0;
+            person.comes = Some(clock);
+            self.people.push(person);
+        }
+    }
+
+    pub fn has_fire(&self) -> bool {
+        self.camp.is_some()
+    }
+
+    pub fn paint(&self, assets: &Assets, painter: &mut Painter, camera: Vector2, clock: f64) {
+        let ms = clock as f32;
+        for b in &self.backdrops {
+            let width = b.ani.frames.first().and_then(|f| f.image.as_ref()).and_then(|(name, frame)| {
+                let p = assets.picture(name, *frame, Ink::Plain)?;
+                Some((p.offset.x + p.size.x).max(1.0))
+            });
+            let Some(width) = width else { continue };
+            let mut x = -(camera.x * b.scroll / 100.0).rem_euclid(width);
+            while x < VIEW.x {
+                let depth = if b.above { f32::MAX } else { f32::MIN };
+                let spot = Spot::new(b.band, depth, Vector2::new(x.round(), -SKY - camera.y));
+                painter.play(assets, &b.ani, ms, true, &[], spot);
+                x += width;
+            }
+        }
+        for (picture, at) in &self.tiles {
+            let at = *at - camera;
+            if at.x < VIEW.x && at.x + picture.size.x > 0.0 {
+                painter.picture(picture, Spot::new(Band::Ground, at.y, at));
+            }
+        }
+        for s in &self.scenery {
+            let x = s.pos[0] - camera.x * s.scroll / 100.0;
+            if (-400.0..VIEW.x + 400.0).contains(&x) {
+                let at = Vector2::new(x, s.pos[1] - s.pos[2] - camera.y);
+                painter.play(assets, &s.ani, ms, true, &[], Spot::new(s.band, s.pos[1], at));
+            }
+        }
+        for p in &self.people {
+            let Some(ani) = &p.ani else { continue };
+            let at = Vector2::new(p.pos[0], p.pos[1]) - camera;
+            let spot = Spot { left: p.left, ..Spot::new(Band::Stand, p.pos[1], at) };
+            let z = if p.comes.is_some() { p.above_ground(clock) } else { 0.0 };
+            if let Some((frame, _)) = crate::paint::frame_at(ani, ms, true) {
+                painter.shadow(assets, ani, frame, &[], Spot { band: Band::Shadow, ..spot });
+            }
+            painter.play(assets, ani, ms, true, &[], Spot { at: at - Vector2::new(0.0, z), ..spot });
+        }
+        self.paint_camp(assets, painter, camera, clock);
+        for d in &self.doors {
+            let at = Vector2::new(d.pos[0], d.pos[1]) - camera;
+            for (i, (ani, when, number)) in d.parts.iter().enumerate() {
+                let since = match (when, self.open_since) {
+                    (0, _) => Some(ms),
+                    (1, None) => Some(ms),
+                    (2, Some(opened)) => Some((clock - opened).min(1e9) as f32),
+                    _ => None,
+                };
+                let Some(since) = since else { continue };
+                let spot = Spot::new(Band::Back, d.pos[1] + i as f32 * 0.01, at);
+                // An opening door stays on its last frame.
+                let once = *when == 2 && !ani.looped;
+                if !painter.play(assets, ani, since, !once, number, spot) {
+                    painter.ani(assets, ani, ani.frames.len().saturating_sub(1), number, spot);
+                }
+            }
+        }
+    }
+}
+
+impl Stage {
+    fn paint_camp(&self, assets: &Assets, painter: &mut Painter, camera: Vector2, clock: f64) {
+        let Some(camp) = &self.camp else { return };
+        let since = clock - camp.lit;
+        let parts = if since < KINDLING_MS { &camp.kindling } else { &camp.burning };
+        let at = Vector2::new(camp.pos[0], camp.pos[1]) - camera;
+        for (i, ani) in parts.iter().enumerate() {
+            painter.play_on(assets, ani, since as f32, &[], Spot::new(Band::Stand, camp.pos[1] + i as f32 * 0.01, at));
+        }
+    }
+}
+
+/// `[pathgate object]` lists left, right, up and down doors: each ordinary, then to
+/// the boss; left and right also have a plain wall.
+fn doors(assets: &Assets, map: &Map, kind: &PlaceKind) -> Vec<Door> {
+    let &PlaceKind::Dungeon { dungeon, maze, cell, doors, boss, .. } = kind else { return Vec::new() };
+    let (Some(dungeon), Some(gates)) = (assets.dungeon(dungeon), map.gates) else { return Vec::new() };
+    if dungeon.mazes.len() <= usize::from(maze) {
+        return Vec::new();
+    }
+    let [x, y] = cell;
+    let sides = [
+        (dfo_data::LEFT, [x.wrapping_sub(1), y], 0, Some(2)),
+        (dfo_data::RIGHT, [x + 1, y], 3, Some(5)),
+        (dfo_data::UP, [x, y.wrapping_sub(1)], 6, None),
+        (dfo_data::DOWN, [x, y + 1], 8, None),
+    ];
+    let mut out = Vec::new();
+    for ((bit, next, first, wall), pos) in sides.into_iter().zip(gates) {
+        let object = if doors & bit != 0 { Some(first + usize::from(next == boss)) } else { wall };
+        let Some(object) = object.and_then(|i| assets.object(*dungeon.gates.get(i)?)) else { continue };
+        out.push(Door { pos, parts: door_parts(assets, &object) });
+    }
+    out
+}
+
+/// Each file has a pair of numbers: when it shows and which picture set it uses.
+fn door_parts(assets: &Assets, object: &Object) -> Vec<(Rc<Ani>, i32, [u32; 2])> {
+    let part = |(file, pair): (&Option<String>, &[i32])| {
+        let file = file.as_ref().filter(|f| f.ends_with(".ani") && assets.content.exists(f))?;
+        // Picture names end in `%d%d`: the tens and the ones.
+        let number = pair[1].max(0) as u32;
+        Some((assets.ani(file)?, pair[0], [number / 10, number % 10]))
+    };
+    object.files.iter().zip(object.numbers.chunks_exact(2)).filter_map(part).collect()
+}

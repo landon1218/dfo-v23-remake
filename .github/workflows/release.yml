@@ -1,0 +1,37 @@
+# Builds the programs setup.bat downloads. A new version number in Cargo.toml makes a new release.
+name: Release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          gh release view "v$version" > /dev/null 2>&1 && echo "there=yes" >> "$GITHUB_OUTPUT" || true
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo build --release --locked -p dfo-server -p dfo-setup -p dfo-client
+      # The other tests need the game files, which are not here.
+      - run: cargo test --release --locked -p dfo-setup -p dfo-protocol
+      - if: steps.version.outputs.there != 'yes'
+        run: |
+          mkdir -p out/bin out/client/bin
+          cp target/release/dfo-server.exe target/release/dfo-setup.exe out/bin/
+          cp target/release/dfo_client.dll out/client/bin/
+          echo "${{ steps.version.outputs.version }}" > out/bin/version.txt
+          (cd out && 7z a ../dfo-remake-windows.zip bin client)
+          gh release create "v${{ steps.version.outputs.version }}" dfo-remake-windows.zip \
+            --target "$GITHUB_SHA" --title "Version ${{ steps.version.outputs.version }}" \
+            --notes "The programs setup.bat downloads. No game files are included: you need your own DFO V23 (English) folder."

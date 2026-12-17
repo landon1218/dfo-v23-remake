@@ -1,0 +1,11 @@
+[package]
+name = "dfo-protocol"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+dfo-data.workspace = true
+dfo-sim.workspace = true
+postcard.workspace = true
+serde.workspace = true

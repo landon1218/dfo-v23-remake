@@ -1,0 +1,274 @@
+extends Panel
+## What one wears and carries. The places are the original's (`docs/PARITY.md`, "The bag").
+
+const Art = preload("res://ui/art.gd")
+const Ask = preload("res://ui/ask.gd")
+const Cell = preload("res://ui/item_cell.gd")
+const Tip = preload("res://ui/item_tip.gd")
+const PICTURE = "interface/newiteminventory.img"
+## Where the original's numbers start.
+const CORNER = Vector2(11, 0)
+const COLUMNS = 8
+const PER_PAGE = 32
+## The upper tabs: name, picture, first place in the bag and how many there are, and the slots worn.
+const SIDES = [
+	["Inventory", 0, 9, 32, {
+		"weapon": Vector2(175, 78), "title name": Vector2(207, 78), "coat": Vector2(37, 46), "shoulder": Vector2(5, 46),
+		"pants": Vector2(69, 46), "shoes": Vector2(5, 78), "waist": Vector2(37, 78), "amulet": Vector2(175, 46),
+		"wrist": Vector2(143, 46), "ring": Vector2(207, 46),
+	}],
+	["Avatar", 11, 1000, 105, {
+		"hair avatar": Vector2(137, 67), "hat avatar": Vector2(170, 67), "face avatar": Vector2(203, 67),
+		"breast avatar": Vector2(137, 101), "coat avatar": Vector2(170, 101), "skin avatar": Vector2(203, 101),
+		"waist avatar": Vector2(137, 135), "pants avatar": Vector2(170, 135), "shoes avatar": Vector2(203, 135),
+	}],
+	["Creature", 12, 2000, 238, {
+		"creature": Vector2(6, 48), "artifact red": Vector2(204, 48), "artifact blue": Vector2(204, 94),
+		"artifact green": Vector2(204, 141),
+	}],
+]
+const TABS = ["Equip", "Use", "Material", "Quest"]
+const TAB_HINTS = [
+	"An Inventory tab\nthat only displays equipment items.", "An Inventory tab\nthat only displays consumable items.",
+	"An Inventory tab\nthat only displays crafting items.", "An Inventory tab\nthat only displays quest items.",
+]
+
+var hud: Control
+var game: DfoGame
+var sheet := {}
+var side := 0
+var tab := 0
+var page := 0
+var picture := TextureRect.new()
+var figure: DfoPuppet
+var side_buttons: Array[TextureButton] = []
+var tab_buttons: Array[TextureButton] = []
+var cells: Array[Control] = []
+var worn := {}
+var sort: Button
+## The lower part with weight and money, which only the first page has room for.
+var purse := Control.new()
+var weight := Art.label("", CORNER + Vector2(29, 293))
+var weight_bar := Control.new()
+var waiting := Art.label("", CORNER + Vector2(4, 305), Art.GOLD, 10)
+var pages := Art.label("", CORNER + Vector2(100, 347), Art.DIM)
+var turns: Array[TextureButton] = []
+var tokens := money(Vector2(28, 320), 66, "Current Tokens:\nTokens enable you to resume the game\nupon death while in a dungeon.")
+var medals := money(Vector2(138, 320), 98, "Current Victory Points:\nYou can gain these points\nby winning matches in PvP Arena.")
+var gold := money(Vector2(138, 344), 98, "Current Gold:\nYou can obtain Gold by picking it up in dungeons\nor by selling items.")
+
+
+static func money(at: Vector2, wide: float, hint: String) -> Label:
+	var label := Art.label("", CORNER + at, Color(0.975, 0.914, 0.745))
+	label.size = Vector2(wide, 14)
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	label.mouse_filter = Control.MOUSE_FILTER_STOP
+	label.tooltip_text = hint
+	return label
+
+
+func _ready() -> void:
+	Art.furnish(self, "Item Inventory", Vector2(372, 12), Vector2(262, 372))
+	picture.mouse_filter = MOUSE_FILTER_IGNORE
+	add_child(picture)
+	figure = DfoPuppet.new()
+	add_child(figure)
+	purse.mouse_filter = MOUSE_FILTER_IGNORE
+	purse.add_child(Art.pic(PICTURE, 13, CORNER + Vector2(-3, 315)))
+	add_child(purse)
+	for i in SIDES.size():
+		side_buttons.append(tab_button(SIDES[i][0], [86, 87, 88], CORNER + Vector2(i * 70, 20), func(): turn(i, 0, 0)))
+	for i in TABS.size():
+		var button := tab_button(TABS[i], [29, 30, 31], CORNER + Vector2(i * 60, 140), func(): turn(0, i, 0))
+		button.tooltip_text = TAB_HINTS[i]
+		tab_buttons.append(button)
+	for i in PER_PAGE:
+		var cell := Cell.make(game, "bag", 0, Vector2.ZERO)
+		cell.clicked.connect(func(): clicked(cell))
+		cell.used.connect(func(): use(cell))
+		cell.dropped.connect(func(from): drop(from, cell))
+		cell.more = hints
+		cells.append(cell)
+		add_child(cell)
+	for one: Array in SIDES:
+		for slot: String in one[4]:
+			var cell := Cell.make(game, "worn", slot, CORNER + one[4][slot])
+			cell.used.connect(func(): use(cell))
+			cell.clicked.connect(func(): clicked(cell))
+			cell.dropped.connect(func(from): drop(from, cell))
+			cell.more = hints
+			worn[slot] = cell
+			add_child(cell)
+	purse.add_child(Art.label("Kgs.", CORNER + Vector2(4, 293)))
+	purse.add_child(Art.pic(PICTURE, 2, CORNER + Vector2(29, 295)))
+	weight_bar.position = CORNER + Vector2(29, 295)
+	weight_bar.size = Vector2(0, 8)
+	weight_bar.clip_contents = true
+	weight_bar.mouse_filter = MOUSE_FILTER_IGNORE
+	weight_bar.add_child(Art.pic(PICTURE, 1))
+	purse.add_child(weight_bar)
+	sort = Art.button("Sort", CORNER + Vector2(184, 288), 55)
+	sort.tooltip_text = "Sort items under each Inventory tab\nin ascending order,\nleaving no space in between."
+	sort.pressed.connect(func(): game.sort_bag(first()))
+	for node in [weight, waiting, tokens, medals, gold]:
+		purse.add_child(node)
+	add_child(pages)
+	add_child(sort)
+	weight.mouse_filter = MOUSE_FILTER_STOP
+	weight.size = Vector2(150, 14)
+	for way in [[-1, 34, 84], [1, 38, 136]]:
+		var frame: int = way[1]
+		var button := Art.picture_button(Art.COMMON, [frame, frame + 1, frame + 2, frame + 3], CORNER + Vector2(way[2], 350))
+		button.pressed.connect(func(): turn(side, tab, page + way[0]))
+		turns.append(button)
+		add_child(button)
+	turn(0, 0, 0)
+
+
+func tab_button(text: String, frames: Array, at: Vector2, act: Callable) -> TextureButton:
+	var button := Art.picture_button(Art.COMMON, frames, at)
+	button.toggle_mode = true
+	var label := Art.label(text)
+	label.set_anchors_preset(PRESET_FULL_RECT)
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	button.add_child(label)
+	button.pressed.connect(act)
+	add_child(button)
+	return button
+
+
+## The first place of the bag that this tab shows.
+func first() -> int:
+	return SIDES[side][2] + tab * PER_PAGE if side == 0 else SIDES[side][2]
+
+
+func page_count() -> int:
+	return ceili(SIDES[side][3] / float(PER_PAGE))
+
+
+func turn(to_side: int, to_tab: int, to_page: int) -> void:
+	side = to_side
+	tab = to_tab
+	page = clampi(to_page, 0, page_count() - 1)
+	for i in side_buttons.size():
+		side_buttons[i].set_pressed_no_signal(i == side)
+	for i in tab_buttons.size():
+		tab_buttons[i].visible = side == 0
+		tab_buttons[i].set_pressed_no_signal(i == tab)
+	var frame: int = SIDES[side][1]
+	picture.texture = Art.tex(PICTURE, frame)
+	picture.position = CORNER + Vector2(-3, 39)
+	figure.position = CORNER + (Vector2(119, 132) if side == 0 else Vector2(70, 160))
+	figure.visible = side < 2
+	for slot: String in worn:
+		worn[slot].visible = SIDES[side][4].has(slot)
+	purse.visible = side == 0
+	sort.position.y = 288 if side == 0 else 346
+	for button in turns:
+		button.visible = page_count() > 1
+	pages.visible = page_count() > 1
+	pages.text = "%d / %d" % [page + 1, page_count()]
+	# The avatars' and creatures' pictures have their grids further down.
+	var top := 166 if side == 0 else (223 if side == 1 else 203)
+	for i in PER_PAGE:
+		cells[i].position = CORNER + Vector2((i % COLUMNS) * 30, top + (i / COLUMNS) * 30)
+		cells[i].place = first() + page * PER_PAGE + i
+		cells[i].visible = page * PER_PAGE + i < SIDES[side][3]
+	fill()
+
+
+func show_sheet(now: Dictionary) -> void:
+	sheet = now
+	if is_node_ready():
+		fill()
+
+
+func fill() -> void:
+	if not sheet:
+		return
+	for cell in cells:
+		cell.put(sheet.bag.get(cell.place, {}))
+	for slot: String in worn:
+		worn[slot].put(sheet.worn.get(slot, {}))
+	var most := maxf(sheet.weight.y, 1.0)
+	weight_bar.size.x = 149 * clampf(sheet.weight.x / most, 0, 1)
+	weight.tooltip_text = "The maximum weight of items that can be carried.\n%.3f / %.3f kg" % [sheet.weight.x / 1000.0, most / 1000.0]
+	waiting.text = "%d more wait for room" % sheet.waiting if sheet.waiting else ""
+	tokens.text = commas(sheet.tokens)
+	medals.text = commas(sheet.medals)
+	gold.text = commas(sheet.gold)
+	if sheet.job >= 0:
+		figure.dress(game, sheet.job, sheet.outfit)
+
+
+## What the cards of things in the bag end with.
+func hints(item: Dictionary) -> Array:
+	var info := game.item(item.index)
+	var out := []
+	if hud.shop.visible and info.value > 0:
+		out.append(["Sells for %s Gold" % commas(game.offer(item.index, item.wear) * item.count), Art.GOLD])
+		if item.wear > 0:
+			out.append(["Repair: %s Gold" % commas(game.repair_cost(item.index, item.wear, item.upgrade)), Art.GOLD])
+	if info.has("slot") or info.usable:
+		out.append(["<Right Click to Use>", Tip.LIME])
+	return out
+
+
+func use(cell: Control) -> void:
+	if hud.shop.visible and hud.shop.mode:
+		return
+	if cell.kind == "worn":
+		game.unequip(cell.place)
+	elif game.item(cell.item.index).has("slot"):
+		game.equip(cell.place)
+	else:
+		game.use_item(cell.place)
+
+
+func clicked(cell: Control) -> void:
+	if hud.shop.visible:
+		hud.shop.deal(cell)
+
+
+func drop(from: Control, to: Control) -> void:
+	game.play_sound("ICON_DROP")
+	if from.kind == "shop":
+		hud.shop.buy(from)
+	elif from.kind == "worn":
+		if to.kind != "worn":
+			game.unequip(from.place)
+	elif to.kind == "worn":
+		game.equip(from.place)
+	else:
+		move(from, to)
+
+
+## To another place in the bag; with Shift only some of them.
+func move(from: Control, to: Control) -> void:
+	var many: int = from.item.count
+	if many > 1 and Input.is_key_pressed(KEY_SHIFT):
+		var there: int = to.place
+		var here: int = from.place
+		Ask.about(hud, func(n): return "Move %d of %d?" % [n, many], func(n): game.move_item(here, there, n), many)
+	else:
+		game.move_item(from.place, to.place, many)
+
+
+## Dragged out of every window: throw it away.
+func throw_away(from: Control) -> void:
+	var here: int = from.place
+	var many: int = from.item.count
+	var name: String = game.item(from.item.index).name
+	var words := func(n):
+		if many == 1:
+			return "%s will be discarded.\nAre you sure that you want to discard this item? The discarded item will disappear." % name
+		return "%d %ss will be discarded.\nAre you sure that you want to discard these items?" % [n, name]
+	Ask.about(hud, words, func(n): game.discard(here, n), many, many)
+
+
+static func commas(number: int) -> String:
+	var text := str(number)
+	for i in range(text.length() - 3, 0, -3):
+		text = text.insert(i, ",")
+	return text

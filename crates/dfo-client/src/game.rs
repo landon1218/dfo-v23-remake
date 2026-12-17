@@ -1,0 +1,1577 @@
+//! The node that is the game: it talks to the server and draws the world.
+//! Menus and windows are GDScript scenes that use its methods and signals.
+
+mod quests;
+
+use crate::{
+    assets::{Assets, BODY_ORDER, Costume, Ink},
+    effects::{Effects, Host, Mood, SPEECH_MS, Shot, Whose, paint_statuses, status_loop, status_particles, status_sound},
+    paint::{Band, Painter, Spot, material},
+    stage::{Stage, VIEW, band},
+};
+use dfo_data::{Ani, Character, Effect, Goods, GraphicEffect, Stackable, Tab};
+use dfo_protocol::{
+    ActorCard, ActorFrame, Drop, Ending, Item, Look, Loot, PORT, Place, PlaceKind, Prize, QuestBook, Repair, Score,
+    Sheet, ToClient, ToServer,
+    connect, receive, send,
+};
+use dfo_sim::{Control, Event, Id, Motion, Press, Show, Spark, State, Status};
+use godot::{
+    classes::{AudioStreamPlayer, INode2D, Node2D, canvas_item::TextureFilter},
+    prelude::*,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::ErrorKind,
+    net::{Shutdown, TcpStream},
+    path::PathBuf,
+    rc::Rc,
+    sync::mpsc::{Receiver, TryRecvError, channel},
+    time::Duration,
+};
+
+/// Milliseconds between the server's snapshots, over which movement is smoothed.
+const SNAPSHOT_MS: f64 = 1000.0 / 30.0;
+const VOICES: usize = 24;
+/// How long a dungeon's name shows on entering it.
+const TITLE_MS: f64 = 2800.0;
+
+struct Fighter {
+    card: ActorCard,
+    costume: Option<Rc<Costume>>,
+    was: [f32; 3],
+    now: Option<ActorFrame>,
+    /// Effects of the skill in use that wait for its first striking frame.
+    waiting: Vec<Rc<Ani>>,
+    /// When it appeared and when its present frame began.
+    appeared: f64,
+    since: f64,
+    /// It has said what its kind says after a while.
+    talked: bool,
+    /// Its running attack has hit someone.
+    dash_landed: bool,
+    /// How it was struck last.
+    struck: Spark,
+    mood: Mood,
+}
+
+impl Fighter {
+    fn new(card: ActorCard, costume: Option<Rc<Costume>>, clock: f64) -> Self {
+        Self {
+            card,
+            costume,
+            was: [0.0; 3],
+            now: None,
+            waiting: Vec::new(),
+            appeared: clock,
+            since: clock,
+            talked: false,
+            dash_landed: false,
+            struck: Spark::default(),
+            mood: Mood::default(),
+        }
+    }
+
+    fn is_monster(&self) -> bool {
+        matches!(self.card.look, Look::Monster { .. })
+    }
+
+    fn voice(&self, when: &str) -> Option<String> {
+        self.costume.as_ref()?.voices.get(when).map(str::to_owned)
+    }
+
+    /// Its death is a scene of its own rather than just falling apart.
+    fn dies_slowly(&self, assets: &Assets) -> bool {
+        self.costume.as_ref().is_some_and(|c| c.body(assets, Motion::Last).is_some())
+    }
+}
+
+#[derive(GodotClass)]
+#[class(base = Node2D)]
+pub struct DfoGame {
+    base: Base<Node2D>,
+    /// Damage numbers.
+    #[var]
+    show_damage: bool,
+    assets: Option<Rc<Assets>>,
+    stream: Option<TcpStream>,
+    inbox: Option<Receiver<ToClient>>,
+    clock: f64,
+    heard: f64,
+    place: Option<Place>,
+    stage: Option<Stage>,
+    /// The world position of the screen's corner.
+    camera: Vector2,
+    fighters: BTreeMap<Id, Fighter>,
+    drops: BTreeMap<Id, (Drop, f64)>,
+    effects: Effects,
+    /// Sounds that go on until nothing asks for them any more.
+    loops: BTreeMap<String, Gd<AudioStreamPlayer>>,
+    /// A dungeon's name in the middle of the screen, and when it starts.
+    title: Option<(Rc<Ani>, f64)>,
+    target: Option<Id>,
+    /// Blows one landed and the damage they did, in all.
+    dealt: (i64, f64),
+    /// How much health one pixel of an enemy's bar stands for.
+    health_scale: f32,
+    sheet: Sheet,
+    quests: QuestBook,
+    /// Offered before, so nothing new.
+    quests_seen: BTreeSet<i32>,
+    /// Skill and when it can be used again.
+    cooldowns: BTreeMap<u16, (f64, f64)>,
+    /// The same for items, by [`cooling`].
+    cooling: BTreeMap<(bool, i32), (f64, f64)>,
+    control: Control,
+    voices: Vec<Gd<AudioStreamPlayer>>,
+    /// Fighters whose animation went on: the frame before, if it is the same one, and the new one.
+    reached: Vec<(Id, Option<u16>, u16)>,
+    next_voice: usize,
+    music: Option<Gd<AudioStreamPlayer>>,
+    playing: String,
+}
+
+#[godot_api]
+impl INode2D for DfoGame {
+    fn init(base: Base<Node2D>) -> Self {
+        Self {
+            base,
+            show_damage: true,
+            assets: None,
+            stream: None,
+            inbox: None,
+            clock: 0.0,
+            heard: 0.0,
+            place: None,
+            stage: None,
+            camera: Stage::CORNER,
+            fighters: BTreeMap::new(),
+            drops: BTreeMap::new(),
+            effects: Effects::default(),
+            loops: BTreeMap::new(),
+            title: None,
+            target: None,
+            health_scale: 1.0,
+            dealt: (0, 0.0),
+            sheet: Sheet::default(),
+            quests: QuestBook::default(),
+            quests_seen: BTreeSet::new(),
+            cooldowns: BTreeMap::new(),
+            cooling: BTreeMap::new(),
+            control: Control::default(),
+            voices: Vec::new(),
+            reached: Vec::new(),
+            next_voice: 0,
+            music: None,
+            playing: String::new(),
+        }
+    }
+
+    fn ready(&mut self) {
+        self.base_mut().set_material(&material());
+        self.base_mut().set_texture_filter(TextureFilter::NEAREST);
+        for i in 0..=VOICES {
+            let player = AudioStreamPlayer::new_alloc();
+            self.base_mut().add_child(&player);
+            if i == VOICES { self.music = Some(player) } else { self.voices.push(player) }
+        }
+    }
+
+    fn process(&mut self, delta: f64) {
+        self.clock += delta * 1000.0;
+        for _ in 0..500 {
+            let Some(inbox) = &self.inbox else { break };
+            match inbox.try_recv() {
+                Ok(message) => self.hear(message),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.close();
+                    self.signals().disconnected().emit();
+                }
+            }
+        }
+        if let Some((stage, me)) = self.stage.as_ref().zip(self.me().filter(|f| f.now.is_some())) {
+            let [x, y, _] = self.position(me);
+            self.camera = stage.follow(self.camera, [x, y]);
+        }
+        self.start_waiting_effects();
+        let hosts = self.hosts();
+        let sounds = self.effects.step(delta as f32, self.clock, |id| hosts.get(&id).copied());
+        sounds.iter().for_each(|s| self.play_sound(s.into()));
+        self.let_monsters_talk();
+        self.keep_loops();
+        self.base_mut().queue_redraw();
+    }
+
+    fn draw(&mut self) {
+        let (Some(assets), Some(stage)) = (self.assets.clone(), &self.stage) else { return };
+        let camera = self.camera + self.effects.quake(self.clock);
+        let mut painter = Painter::default();
+        stage.paint(&assets, &mut painter, camera, self.clock);
+        self.paint_fighters(&assets, &mut painter, camera);
+        self.paint_drops(&assets, &mut painter, camera);
+        let hosts = self.hosts();
+        let host = |id| hosts.get(&id).copied();
+        self.effects.paint(&assets, &mut painter, camera, self.clock, host, self.show_damage);
+        if let Some((ani, since)) = self.title.as_ref().filter(|(_, since)| (0.0..TITLE_MS).contains(&(self.clock - since))) {
+            let spot = Spot::new(Band::Over, 1.0, Vector2::new(VIEW.x / 2.0, 170.0));
+            painter.play(&assets, ani, (self.clock - since) as f32, true, &[], spot);
+        }
+        painter.finish(&mut self.base_mut());
+    }
+
+    fn exit_tree(&mut self) {
+        self.close();
+    }
+}
+
+/// What has to cool down together with an item: whether it is a group, and the number of it.
+fn cooling(index: i32, goods: &Goods) -> (bool, i32) {
+    match goods {
+        Goods::Stackable(s) if s.cooldown_group > 0 => (true, s.cooldown_group),
+        _ => (false, index),
+    }
+}
+
+fn shops_of(npc: &dfo_data::Npc) -> PackedInt32Array {
+    npc.roles.iter().filter(|(role, _)| role.replace(' ', "") == "itemshop").map(|(_, shop)| *shop).collect()
+}
+
+fn class_name(class: &Character) -> GString {
+    GString::from(class.growth_names.first().filter(|n| !n.is_empty()).unwrap_or(&class.job))
+}
+
+/// What using an item does, in the original's words (its texts 0x1555 to 0x1567).
+fn effect_lines(item: &Stackable) -> Vec<String> {
+    let title = |s: &str| {
+        let words = s.split(' ').map(|w| w[..1].to_uppercase() + &w[1..]);
+        words.collect::<Vec<_>>().join(" ")
+    };
+    let mut lines = Vec::new();
+    for (effect, _) in &item.effects {
+        lines.push(match effect {
+            Effect::Recover { mana, percent, amount, .. } => {
+                let what = if *mana { "MP" } else { "HP" };
+                if *percent { format!("Restore {amount}% of {what}.") } else { format!("Restore {what} {amount}.") }
+            }
+            Effect::Cure { status: None, .. } => "Cancel all abnormal status effects.".into(),
+            Effect::Cure { status: Some(s), level: ..=0 } => format!("Cancel the {} effect.", title(s)),
+            Effect::Cure { status: Some(s), level } => {
+                format!("Cancels {} abnormal status effects up to level {level}.", title(s))
+            }
+            Effect::Afflict { status, numbers } => {
+                let chance = numbers.first().copied().unwrap_or(100.0);
+                format!("Add a {chance}% chance of casting the {} effect on you.", title(status))
+            }
+            Effect::Change { changes, ms } => {
+                let one = |(stat, percent, n): &(String, bool, f32)| {
+                    format!("{} {n:+}{}", title(stat), if *percent { "%" } else { "" })
+                };
+                let changes: Vec<String> = changes.iter().map(one).collect();
+                format!("{} for {} seconds.", changes.join(", "), ms / 1000.0)
+            }
+            Effect::SuperArmor { ms } => format!("Cast the Super Armor effect on you for {} seconds.", ms / 1000.0),
+            Effect::Unbreakable { ms } => format!("Cast the Invincibility effect on you for {} seconds.", ms / 1000.0),
+            Effect::Summon { .. } | Effect::Throw { .. } => continue,
+        });
+    }
+    if !lines.is_empty() && item.effects.iter().all(|(_, party)| *party) {
+        lines.push("This item's effect applies to your entire Party.".into());
+    }
+    lines
+}
+
+/// Parts of the bag in the order of their tabs.
+fn tab_number(tab: Tab) -> i32 {
+    match tab {
+        Tab::Equipment => 0,
+        Tab::Use => 1,
+        Tab::Material => 2,
+        Tab::Quest => 3,
+        Tab::Avatar => 4,
+        Tab::Creature => 5,
+    }
+}
+
+fn on_screen(pos: [f32; 3], camera: Vector2) -> Vector2 {
+    Vector2::new(pos[0], pos[1] - pos[2]) - camera
+}
+
+// ---- drawing ----
+
+impl DfoGame {
+    fn me(&self) -> Option<&Fighter> {
+        self.fighters.get(&self.place.as_ref()?.you)
+    }
+
+    /// Where a fighter is now, between the last two snapshots.
+    fn position(&self, f: &Fighter) -> [f32; 3] {
+        let Some(now) = f.now else { return f.was };
+        let part = ((self.clock - self.heard) / SNAPSHOT_MS).clamp(0.0, 1.0) as f32;
+        [0, 1, 2].map(|i| f.was[i] + (now.pos[i] - f.was[i]) * part)
+    }
+
+    /// Where everyone is, for effects that stay with them.
+    fn hosts(&self) -> BTreeMap<Id, Host> {
+        let host = |f: &Fighter| Some(Host { pos: self.position(f), left: f.now?.left, statuses: f.now?.statuses });
+        self.fighters.iter().filter_map(|(id, f)| Some((*id, host(f)?))).collect()
+    }
+
+    fn paint_fighters(&self, assets: &Assets, painter: &mut Painter, camera: Vector2) {
+        for f in self.fighters.values() {
+            let (Some(costume), Some(now)) = (&f.costume, f.now) else { continue };
+            // Monsters fall apart when they die; players stay down until they get up or leave.
+            let gone = now.state == State::Dead && now.motion != Motion::Last && f.is_monster();
+            if now.hidden || gone {
+                continue;
+            }
+            let pos = self.position(f);
+            let (tint, size) = f.mood.look(self.clock);
+            let mut spot = Spot::new(costume.layer.map_or(Band::Stand, band), pos[1], on_screen(pos, camera));
+            (spot.left, spot.tint, spot.scale) = (now.left, tint, Vector2::ONE * size);
+            spot.turn = now.tilt.to_radians();
+            let ground = Vector2::new(pos[0], pos[1]) - camera;
+
+            // How far into its present frame it is, and into the whole animation.
+            let body = costume.body(assets, now.motion);
+            let frame = usize::from(now.frame);
+            let (mut part, mut ms, mut frames) = (0.0, 0.0, 0);
+            if let Some(body) = &body {
+                let delay = body.frames.get(frame).map_or(0.0, |f| f.delay as f32);
+                part = ((self.clock - f.since) as f32 / delay.max(1.0)).min(0.999);
+                ms = body.frames.iter().take(frame).map(|f| f.delay as f32).sum::<f32>() + delay * part;
+                frames = body.frames.len();
+                if body.shadow {
+                    let numbers = costume.numbers();
+                    let flat = Spot { band: Band::Shadow, at: ground, turn: 0.0, ..spot };
+                    painter.shadow(assets, body, frame, numbers, flat);
+                }
+            }
+            let parts = costume.parts(assets, now.motion);
+            let mut draw = |spot: Spot| {
+                for (i, p) in parts.iter().enumerate() {
+                    let glows = |f: &dfo_data::AniFrame| matches!(f.effect, GraphicEffect::LinearDodge | GraphicEffect::Dodge);
+                    if spot.ink == Some(Ink::Shape) && p.ani.frames.get(frame).is_some_and(glows) {
+                        continue;
+                    }
+                    let aside = if spot.left { -p.offset[0] } else { p.offset[0] };
+                    let at = spot.at + Vector2::new(aside, p.offset[1]);
+                    let spot = Spot { at, depth: spot.depth + i as f32 * 0.001, ..spot };
+                    // Whatever has as many frames as the body keeps in step with it.
+                    if p.ani.frames.len() == frames {
+                        painter.blend(assets, &p.ani, frame, part, p.numbers, spot);
+                    } else {
+                        painter.play(assets, &p.ani, ms, p.ani.looped, p.numbers, spot);
+                    }
+                }
+            };
+            if let Some(tint) = f.mood.edge(now.statuses, self.clock) {
+                for (x, y) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+                    let at = spot.at + Vector2::new(x, y);
+                    draw(Spot { at, tint, ink: Some(Ink::Shape), depth: spot.depth - 0.05, ..spot });
+                }
+            }
+            draw(spot);
+            for (file, order) in &costume.always {
+                let Some(ani) = assets.ani(file) else { continue };
+                let order = (*order - if *order >= BODY_ORDER { BODY_ORDER } else { 0 }) as f32;
+                let spot = Spot { depth: spot.depth + order.clamp(-100.0, 100.0) * 0.0005, ..spot };
+                painter.play_on(assets, &ani, (self.clock - f.appeared) as f32, &[0], spot);
+            }
+            let lying = matches!(now.state, State::Lying | State::Bound);
+            paint_statuses(assets, painter, costume, (now.statuses, lying), spot, ground, self.clock);
+            self.paint_casting(assets, painter, f, spot, costume.height(assets));
+        }
+    }
+
+    /// The bar over the head of someone who is casting.
+    fn paint_casting(&self, assets: &Assets, painter: &mut Painter, f: &Fighter, spot: Spot, height: f32) {
+        const GAUGE: &str = "common/etc/castinggage.img";
+        let Some((since, length)) = f.mood.casting else { return };
+        let part = (self.clock - since) as f32 / length.max(1.0);
+        let pictures = (assets.picture(GAUGE, 0, Ink::Plain), assets.picture(GAUGE, 1, Ink::Plain));
+        let ((0.0..1.0), (Some(frame), Some(fill))) = (part, pictures) else { return };
+        let corner = spot.at - Vector2::new((frame.size.x / 2.0).round(), height + 12.0);
+        painter.picture_at(&frame, Vector2::ZERO, Spot::new(Band::Over, 0.0, corner));
+        let mut bar = Spot::new(Band::Over, 1.0, corner + (frame.size - fill.size) / 2.0);
+        bar.scale.x = part;
+        painter.picture_at(&fill, Vector2::ZERO, bar);
+    }
+
+    fn paint_drops(&self, assets: &Assets, painter: &mut Painter, camera: Vector2) {
+        for (drop, since) in self.drops.values() {
+            // A short hop on landing.
+            let t = ((self.clock - since) / 350.0).clamp(0.0, 1.0) as f32;
+            let hop = 40.0 * 4.0 * t * (1.0 - t);
+            let at = on_screen([drop.pos[0], drop.pos[1], hop], camera).round();
+            let image = match drop.what {
+                Loot::Gold(_) => Some(("item/fieldimage.img".to_owned(), 0)),
+                Loot::Item(item) => assets.item(item).and_then(|e| e.field_image().or(e.icon()).cloned()),
+            };
+            let Some(picture) = image.and_then(|(name, frame)| assets.picture(&name, frame, Ink::Plain)) else { continue };
+            let middle = at - Vector2::new(picture.offset.x + picture.size.x / 2.0, picture.offset.y + picture.size.y);
+            painter.picture(&picture, Spot::new(Band::Stand, drop.pos[1] - 1.0, middle));
+        }
+    }
+
+    /// A skill's slash should appear with the blow, not while winding up for it.
+    fn start_waiting_effects(&mut self) {
+        let Some(assets) = self.assets.clone() else { return };
+        let clock = self.clock;
+        for (id, f) in &mut self.fighters {
+            let (Some(costume), Some(now)) = (&f.costume, f.now) else { continue };
+            if f.waiting.is_empty() {
+                continue;
+            }
+            let parts = costume.parts(&assets, now.motion);
+            let strikes = |i: usize| parts.iter().any(|p| p.ani.frames.get(i).is_some_and(|f| !f.attack_boxes.is_empty()));
+            let first = (0..parts.first().map_or(0, |p| p.ani.frames.len())).find(|&i| strikes(i)).unwrap_or(0);
+            if usize::from(now.frame) >= first {
+                for ani in f.waiting.drain(..) {
+                    self.effects.shot(Shot::with(ani, *id, now.left, clock));
+                }
+            }
+        }
+    }
+
+    /// Some monsters say something five seconds after one first sees them.
+    fn let_monsters_talk(&mut self) {
+        let clock = self.clock;
+        let due = |f: &&mut Fighter| !f.talked && clock - f.appeared > 5000.0 && f.now.is_some_and(|n| n.hp > 0.0);
+        let talking = self.fighters.values_mut().filter(due).filter_map(|f| {
+            f.talked = true;
+            f.voice("talk")
+        });
+        let voices: Vec<String> = talking.collect();
+        voices.iter().for_each(|v| self.play_sound(v.into()));
+    }
+
+    /// Footsteps, and what goes on while someone is poisoned or bleeds.
+    fn keep_loops(&mut self) {
+        let mut wanted = BTreeSet::new();
+        for (bits, _) in Status::ALL.iter().filter_map(|(s, _)| Some((s.bit(), status_loop(*s)?))).map(|p| (p, ())) {
+            if self.fighters.values().any(|f| f.now.is_some_and(|n| n.statuses & bits.0 != 0)) {
+                wanted.insert(bits.1);
+            }
+        }
+        if self.me().and_then(|f| f.now).is_some_and(|n| matches!(n.state, State::Walk | State::Run)) {
+            let town = matches!(self.place.as_ref().map(|p| &p.kind), Some(PlaceKind::Town { .. }));
+            wanted.insert(if town { "G_WALK_FLOOR_LOOP" } else { "WALK_SOIL_LOOP" });
+        }
+        if self.stage.as_ref().is_some_and(Stage::has_fire) {
+            wanted.insert("CAMPFIRE_LOOP");
+        }
+        for tag in &wanted {
+            if self.loops.get(*tag).is_some_and(|p| p.is_playing()) {
+                continue;
+            }
+            let Some((stream, _)) = self.assets.as_ref().and_then(|a| a.stream(tag, 0.0)) else { continue };
+            let mut player = match self.loops.get(*tag) {
+                Some(player) => player.clone(),
+                None => {
+                    let player = AudioStreamPlayer::new_alloc();
+                    self.base_mut().add_child(&player);
+                    self.loops.insert((*tag).to_owned(), player.clone());
+                    player
+                }
+            };
+            player.set_stream(&stream);
+            player.play();
+        }
+        for (tag, player) in &mut self.loops {
+            if player.is_playing() && !wanted.contains(tag.as_str()) {
+                player.stop();
+            }
+        }
+    }
+}
+
+// ---- what the server says ----
+
+impl DfoGame {
+    fn hear(&mut self, message: ToClient) {
+        match message {
+            ToClient::Hello { .. } => {}
+            ToClient::Welcome => self.signals().welcomed().emit(),
+            ToClient::Refused { reason } => self.signals().refused().emit(&GString::from(&reason)),
+            ToClient::Characters(cards) => {
+                self.leave_place();
+                self.quests_seen.clear();
+                let list: Array<VarDictionary> = cards
+                    .iter()
+                    .map(|c| {
+                        let worn: PackedInt32Array = c.worn.iter().copied().collect();
+                        vdict! {
+                            "id" => c.id, "name" => &GString::from(&c.name), "job" => c.job,
+                            "level" => c.level, "worn" => &worn,
+                        }
+                    })
+                    .collect();
+                self.signals().characters().emit(&list);
+            }
+            ToClient::Place(place) => self.arrive(place),
+            ToClient::Appear(card) => {
+                let costume = self.assets.as_ref().and_then(|a| a.costume(&card.look));
+                match self.fighters.get_mut(&card.id) {
+                    Some(f) => (f.card, f.costume) = (card, costume),
+                    None => {
+                        self.fighters.insert(card.id, Fighter::new(card, costume, self.clock));
+                    }
+                }
+            }
+            ToClient::Vanish { id } => {
+                let Some(f) = self.fighters.remove(&id) else { return };
+                let Some(assets) = self.assets.clone() else { return };
+                if f.is_monster() && f.now.is_some_and(|n| n.state == State::Dead) && f.dies_slowly(&assets) {
+                    self.fall_apart(&assets, &f);
+                }
+            }
+            ToClient::Snapshot { actors, .. } => self.snapshot(actors),
+            ToClient::Events(events) => events.into_iter().for_each(|e| self.event(e)),
+            ToClient::Sheet(sheet) => {
+                self.sheet = sheet;
+                let info = self.sheet();
+                self.signals().sheet_changed().emit(&info);
+            }
+            ToClient::Used { item, ms } => {
+                let Some(goods) = self.assets.as_ref().and_then(|a| a.item(item)) else { return };
+                let ms = f64::from(ms);
+                self.cooling.insert(cooling(item, &goods), (self.clock + ms, ms));
+                if let Goods::Stackable(s) = &*goods
+                    && let Some(sound) = &s.use_wav
+                {
+                    self.play_sound(sound.into());
+                }
+            }
+            ToClient::Gate(choices) => {
+                let list: Array<VarDictionary> = choices
+                    .iter()
+                    .map(|c| {
+                        vdict! {
+                            "index" => c.index, "name" => &GString::from(&c.name), "level" => c.min_level,
+                            "difficulty" => c.difficulty.map_or(-1, i32::from),
+                        }
+                    })
+                    .collect();
+                self.signals().gate().emit(&list);
+            }
+            ToClient::DoorsOpen => {
+                if let Some(stage) = &mut self.stage {
+                    stage.open_since = Some(self.clock);
+                }
+                self.signals().doors_opened().emit();
+            }
+            ToClient::Quests(book) => {
+                // Only what comes up while playing is new.
+                if self.quests_seen.is_empty() {
+                    self.quests_seen.extend(&book.offered);
+                }
+                self.quests = book;
+                self.signals().quests_changed().emit();
+            }
+            ToClient::Drop(drop) => {
+                let you = self.place.as_ref().map(|p| p.you);
+                if drop.owner.is_none() || drop.owner == you {
+                    drop_in(&mut self.drops, drop, self.clock);
+                }
+            }
+            ToClient::DropTaken { id, by } => {
+                if self.drops.remove(&id).is_some() && self.place.as_ref().is_some_and(|p| p.you == by) {
+                    self.play_sound("GET_ITEM".into());
+                }
+            }
+            ToClient::Score(score) => self.signals().scored().emit(&score_info(&score)),
+            ToClient::DungeonCleared(ending) => self.signals().cleared().emit(&ending_info(&ending)),
+            ToClient::CardTurned { paid, place, by, prize } => {
+                let info = self.card_info(paid, place, by, prize);
+                self.signals().card_turned().emit(&info);
+            }
+            ToClient::Said { from, text } => {
+                self.signals().said().emit(&GString::from(&from), &GString::from(&text));
+            }
+            ToClient::Notice { text } => self.signals().notice().emit(&GString::from(&text)),
+        }
+    }
+
+    fn leave_place(&mut self) {
+        (self.place, self.stage, self.target) = (None, None, None);
+        self.fighters.clear();
+        self.drops.clear();
+        self.effects.clear();
+    }
+
+    fn arrive(&mut self, place: Place) {
+        let Some(assets) = self.assets.clone() else { return };
+        self.leave_place();
+        let stage = Stage::load(&assets, &place.map, &place.kind);
+        let stage = stage.inspect_err(|e| godot_error!("{}: {e:#}", place.map)).ok();
+        let mut info = vdict! {
+            "map" => &GString::from(&place.map),
+            "name" => &GString::from(stage.as_ref().map_or("", |s| s.map.name.as_str())),
+        };
+        match place.kind {
+            PlaceKind::Town { town, area } => {
+                info.set("name", &GString::from(&assets.town_name(town)));
+                info.set("town", town);
+                info.set("area", area);
+            }
+            PlaceKind::Dungeon { dungeon, difficulty, maze, cell, doors, boss, .. } => {
+                // An ordinary monster's bar is 160 pixels long, and others' in proportion.
+                let usual = assets.dungeon(dungeon).and_then(|d| assets.usual_health(d.basis_level));
+                self.health_scale = usual.map_or(1.0, |hp| hp as f32 / 160.0);
+                info.set("dungeon", dungeon);
+                info.set("difficulty", difficulty);
+                info.set("maze", maze);
+                info.set("cell", Vector2i::new(cell[0].into(), cell[1].into()));
+                info.set("doors", doors);
+                info.set("boss", Vector2i::new(boss[0].into(), boss[1].into()));
+            }
+        }
+        for tag in stage.iter().flat_map(|s| &s.map.sounds) {
+            self.set_music(tag);
+        }
+        (self.stage, self.place, self.camera) = (stage, Some(place), Stage::CORNER);
+        self.signals().placed().emit(&info);
+    }
+
+    fn snapshot(&mut self, actors: Vec<ActorFrame>) {
+        let Some(assets) = self.assets.clone() else { return };
+        let (mut started, mut afflicted) = (Vec::new(), Vec::new());
+        for frame in actors {
+            let Some(f) = self.fighters.get_mut(&frame.id) else { continue };
+            let before = f.now;
+            if before.is_none_or(|b| (b.motion, b.frame) != (frame.motion, frame.frame)) {
+                f.since = self.clock;
+                self.reached.push((frame.id, before.filter(|b| b.motion == frame.motion).map(|b| b.frame), frame.frame));
+            }
+            let new = frame.statuses & !before.map_or(0, |b| b.statuses);
+            if new != 0 {
+                afflicted.push((frame.id, new));
+            }
+            f.was = before.map_or(frame.pos, |b| b.pos);
+            // Moving between places is a jump, not a glide.
+            if (0..2).any(|i| (f.was[i] - frame.pos[i]).abs() > 120.0) {
+                f.was = frame.pos;
+            }
+            f.now = Some(frame);
+            if before.is_none_or(|b| b.state != frame.state || (b.motion == frame.motion && b.frame > frame.frame)) {
+                started.push((frame.id, before.map(|b| b.state), frame.state));
+            }
+        }
+        self.heard = self.clock;
+        for (id, before, state) in started {
+            if before != Some(state) {
+                self.begin(&assets, id, before, state);
+            }
+        }
+        for (id, new) in afflicted {
+            for (status, _) in Status::ALL.iter().filter(|(s, _)| new & s.bit() != 0) {
+                for file in status_particles(*status) {
+                    self.effects.attach(&assets, file, id, *status, self.clock);
+                }
+                status_sound(*status).into_iter().for_each(|s| self.play_sound(s.into()));
+            }
+        }
+        self.hear_animations(&assets);
+    }
+
+    /// Sounds that stand in the animations themselves, at the frames just reached.
+    fn hear_animations(&mut self, assets: &Assets) {
+        let mut sounds = Vec::new();
+        for (id, before, frame) in std::mem::take(&mut self.reached) {
+            let Some(f) = self.fighters.get(&id) else { continue };
+            let found = f.costume.as_ref().zip(f.now).and_then(|(c, now)| c.body(assets, now.motion));
+            let first = before.filter(|b| *b < frame).map_or(if before.is_some() { 0 } else { frame }, |b| b + 1);
+            let passed = found.iter().flat_map(|a| a.frames.iter().take(usize::from(frame) + 1).skip(first.into()));
+            sounds.extend(passed.filter_map(|f| f.sound.clone()));
+        }
+        sounds.iter().for_each(|s| self.play_sound(s.into()));
+    }
+
+    /// Sounds and effects for a fighter that has just started doing something.
+    fn begin(&mut self, assets: &Assets, id: Id, before: Option<State>, state: State) {
+        let Some(f) = self.fighters.get_mut(&id) else { return };
+        f.waiting.clear();
+        f.dash_landed = false;
+        let mut sounds: Vec<String> = Vec::new();
+        match (state, &f.card.look) {
+            (State::Attack(_) | State::DashAttack | State::JumpAttack, Look::Player { .. }) => {
+                sounds.extend(f.costume.as_ref().and_then(|c| c.weapon_sounds.first().cloned()));
+                sounds.extend(f.voice(match state {
+                    State::DashAttack => "dash attack",
+                    State::JumpAttack => "jump attack",
+                    _ => "attack",
+                }));
+            }
+            (State::Attack(_), Look::Monster { .. }) => sounds.extend(f.voice("attack")),
+            (State::Jump, _) if before == Some(State::JumpReady) => {
+                sounds.push("JUMP_START".into());
+                sounds.extend(f.voice("jump"));
+            }
+            (State::Land, _) => sounds.push("JUMP_END".into()),
+            (State::Custom(_), Look::Player { .. }) if before == Some(State::DashAttack) => {
+                sounds.extend(f.voice("dash attack missed"));
+            }
+            (State::Lying, _) if before == Some(State::Thrown) => {
+                let weight = f.costume.as_ref().map_or(0.0, |c| c.weight);
+                sounds.push(if weight < 60_001.0 {
+                    "DOWN_LIGHT".into()
+                } else if weight < 100_001.0 {
+                    "DOWN_MIDDLE".into()
+                } else {
+                    "DOWN_HEAVY".into()
+                });
+            }
+            (State::Skill(skill, step), Look::Player { job, .. }) => {
+                let act = assets.act(*job, skill);
+                let step = act.as_ref().and_then(|a| a.blocks("step").nth(step.into()));
+                if let Some(tokens) = step {
+                    let step = dfo_formats::Script { tokens: tokens.to_vec() };
+                    let strings = |tag: &str| -> Vec<String> {
+                        let hits = step.tokens.iter().enumerate().filter(
+                            |(_, t)| matches!(t, dfo_formats::Token::Tag(name) if name == tag),
+                        );
+                        hits.flat_map(|(i, _)| step.tokens[i + 1..].iter().map_while(|t| Some(t.as_str()?.to_owned())))
+                            .collect()
+                    };
+                    sounds = strings("sound");
+                    f.waiting = strings("effect").iter().filter_map(|e| assets.ani(e)).collect();
+                }
+                if self.place.as_ref().is_some_and(|p| p.you == id) {
+                    if let Some(info) = assets.skill(*job, skill) {
+                        let ms = f64::from(info.dungeon.cooldown_ms[0]);
+                        self.cooldowns.insert(skill, (self.clock + ms, ms));
+                    }
+                }
+            }
+            _ => {}
+        }
+        sounds.iter().for_each(|s| self.play_sound(s.into()));
+    }
+
+    fn event(&mut self, event: Event) {
+        let Some(assets) = self.assets.clone() else { return };
+        match event {
+            Event::Hit { by, thrown, to, amount, critical, at, sound, spark, feats } => {
+                let you = self.place.as_ref().map(|p| p.you);
+                if Some(to) == you {
+                    self.signals().suffered().emit();
+                } else if Some(by) == you && amount > 0.0 && self.fighters.get(&to).is_some_and(Fighter::is_monster) {
+                    self.signals().landed().emit(&vdict! {
+                        "aerial" => feats.aerial, "counter" => feats.counter, "behind" => feats.behind,
+                        "overkill" => feats.overkill,
+                    });
+                }
+                let mut sounds = Vec::new();
+                if let Some(f) = self.fighters.get_mut(&to) {
+                    f.struck = spark;
+                    if Some(by) == you && f.is_monster() {
+                        self.target = Some(to);
+                        self.dealt = (self.dealt.0 + 1, self.dealt.1 + f64::from(amount));
+                    }
+                    sounds.extend(f.voice("hurt"));
+                }
+                if let Some(f) = self.fighters.get_mut(&by).filter(|_| !thrown)
+                    && f.now.is_some_and(|n| n.state == State::DashAttack)
+                    && !std::mem::replace(&mut f.dash_landed, true)
+                {
+                    sounds.extend(f.voice("dash attack landed"));
+                }
+                let attacker = self.fighters.get(&by).filter(|_| !thrown).and_then(|f| f.costume.as_ref());
+                sounds.extend(sound.or(attacker.and_then(|c| c.weapon_sounds.get(2).cloned())));
+                self.effects.spark(&assets, spark, at, self.clock);
+                let whose = self.whose(by, to);
+                let pos = self.fighters.get(&to).and_then(|f| f.now).map_or(at, |n| [at[0], at[1], n.pos[2] + 40.0]);
+                self.effects.number(amount, whose, critical, false, pos, self.clock);
+                sounds.iter().for_each(|s| self.play_sound(s.into()));
+            }
+            Event::Hurt { to, amount } => {
+                let Some(f) = self.fighters.get(&to) else { return };
+                let pos = self.position(f);
+                let above = f.costume.as_ref().map_or(100.0, |c| c.height(&assets)) + 15.0;
+                let whose = self.whose(to, to);
+                self.effects.number(amount, whose, false, true, [pos[0], pos[1], pos[2] + above], self.clock);
+            }
+            Event::Recovered { id, mana, amount } => {
+                let Some(f) = self.fighters.get(&id) else { return };
+                let pos = self.position(f);
+                let above = f.costume.as_ref().map_or(100.0, |c| c.height(&assets)) + 15.0;
+                let (colour, sound) = if mana { (Whose::Mana, "MP_RECOVERED") } else { (Whose::Health, "HP_RECOVERED") };
+                self.effects.number(amount, colour, false, true, [pos[0], pos[1], pos[2] + above], self.clock);
+                self.play_sound(sound.into());
+            }
+            Event::Died { id, .. } => {
+                let Some(f) = self.fighters.remove(&id) else { return };
+                f.voice("die").iter().for_each(|s| self.play_sound(s.into()));
+                if f.is_monster() && !f.dies_slowly(&assets) {
+                    self.fall_apart(&assets, &f);
+                }
+                self.fighters.insert(id, f);
+            }
+            Event::Show { by, show } => self.show(&assets, by, show),
+            // Snapshots say who has what, and cards who comes and goes.
+            Event::Status { .. } | Event::Arrived { .. } | Event::Gone { .. } => {}
+        }
+    }
+
+    fn card_info(&self, paid: bool, place: u8, by: Id, prize: Prize) -> VarDictionary {
+        let who = self.fighters.get(&by).map(|f| &f.card);
+        let job = who.map_or(0, |c| if let Look::Player { job, .. } = c.look { job } else { 0 });
+        let (item, count) = prize.item.unwrap_or((0, 0));
+        vdict! {
+            "paid" => paid, "place" => place, "mine" => self.place.as_ref().is_some_and(|p| p.you == by),
+            "name" => &GString::from(who.map_or("", |c| c.name.as_str())), "job" => job,
+            "item" => item, "count" => count, "gold" => prize.gold,
+        }
+    }
+
+    /// The colour of a number depends on who did it to whom.
+    fn whose(&self, by: Id, to: Id) -> Whose {
+        match self.place.as_ref().map(|p| p.you) {
+            you if you == Some(to) => Whose::AgainstMe,
+            you if you == Some(by) => Whose::Mine,
+            _ => Whose::Other,
+        }
+    }
+
+    fn fall_apart(&mut self, assets: &Assets, f: &Fighter) {
+        if let Some(corpse) = f.costume.as_ref().and_then(|c| c.corpse) {
+            self.effects.fall_apart(assets, corpse, f.struck, self.position(f), self.clock);
+        }
+    }
+
+    /// What scripts want to be seen and heard.
+    fn show(&mut self, assets: &Assets, by: Id, show: Show) {
+        let clock = self.clock;
+        match show {
+            Show::Shake { power, ms } => return self.effects.shake(power, ms, clock),
+            Show::Flash(flash) => return self.effects.flash(flash, clock),
+            Show::Particle { file, pos, left } => return self.effects.burst(assets, &file, pos, left, clock),
+            Show::Animation { file, pos, left } => {
+                let ani = assets.ani(&file);
+                return ani.into_iter().for_each(|ani| self.effects.shot(Shot::new(ani, pos, left, clock)));
+            }
+            Show::Sound(tag) => return self.play_sound((&tag).into()),
+            Show::Warning { at, size, ms } => return self.effects.warn(at, size, ms, clock),
+            _ => {}
+        }
+        let Some(f) = self.fighters.get_mut(&by) else { return };
+        match show {
+            Show::Say(line) => f.mood.says = Some((line, clock)),
+            Show::Tint { colour, size, change_ms, life_ms } => f.mood.change(colour, size, change_ms, life_ms, clock),
+            Show::Outline(colour) => f.mood.edge_with(colour),
+            Show::Casting(ms) => f.mood.casting = Some((clock, ms)),
+            _ => {}
+        }
+    }
+
+    fn set_music(&mut self, tag: &str) {
+        // The same tune carries on from room to room.
+        if self.playing == tag {
+            return;
+        }
+        let Some((stream, true)) = self.assets.as_ref().and_then(|a| a.stream(tag, godot::global::randf() as f32))
+        else {
+            return;
+        };
+        self.playing = tag.to_owned();
+        if let Some(player) = &mut self.music {
+            player.set_stream(&stream);
+            player.set_volume_db(-8.0);
+            player.play();
+        }
+    }
+}
+
+fn score_info(score: &Score) -> VarDictionary {
+    vdict! {
+        "style" => score.style, "technique" => score.technique, "loss" => score.loss, "total" => score.total,
+        "rank" => score.rank as i32,
+    }
+}
+
+fn ending_info(ending: &Ending) -> VarDictionary {
+    let mut info = score_info(&ending.score);
+    info.set("seconds", ending.seconds);
+    info.set("records", &ending.records.iter().map(|&r| Variant::from(r)).collect::<VarArray>());
+    info.set("exp", ending.exp);
+    info.set("bonuses", &ending.bonuses.iter().copied().collect::<PackedInt64Array>());
+    info.set("found", &ending.found.iter().copied().collect::<PackedInt32Array>());
+    info.set("price", ending.card_price);
+    info
+}
+
+fn drop_in(drops: &mut BTreeMap<Id, (Drop, f64)>, drop: Drop, clock: f64) {
+    drops.insert(drop.id, (drop, clock));
+}
+
+// ---- for GDScript ----
+
+#[godot_api]
+impl DfoGame {
+    #[signal]
+    fn welcomed();
+    #[signal]
+    fn refused(reason: GString);
+    #[signal]
+    fn characters(list: Array<VarDictionary>);
+    #[signal]
+    fn placed(info: VarDictionary);
+    #[signal]
+    fn sheet_changed(sheet: VarDictionary);
+    #[signal]
+    fn quests_changed();
+    #[signal]
+    fn gate(dungeons: Array<VarDictionary>);
+    #[signal]
+    fn doors_opened();
+    /// One's own blow landed on a monster.
+    #[signal]
+    fn landed(feats: VarDictionary);
+    /// A blow hit oneself.
+    #[signal]
+    fn suffered();
+    #[signal]
+    fn scored(score: VarDictionary);
+    #[signal]
+    fn cleared(ending: VarDictionary);
+    #[signal]
+    fn card_turned(card: VarDictionary);
+    #[signal]
+    fn said(from: GString, text: GString);
+    #[signal]
+    fn notice(text: GString);
+    #[signal]
+    fn disconnected();
+
+    /// Read the original client's data. Returns what went wrong, or nothing.
+    #[func]
+    fn open(&mut self, client: GString, mods: PackedStringArray) -> GString {
+        let mods = mods.as_slice().iter().map(|m| PathBuf::from(m.to_string())).collect();
+        match Assets::open(PathBuf::from(client.to_string()), mods) {
+            Ok(assets) => {
+                self.assets = Some(Rc::new(assets));
+                GString::new()
+            }
+            Err(e) => (&format!("{e:#}")).into(),
+        }
+    }
+
+    /// `address` may leave out the port.
+    #[func]
+    fn join(&mut self, address: GString) -> GString {
+        self.close();
+        let mut address = address.to_string().trim().to_owned();
+        if !address.contains(':') {
+            address = format!("{address}:{PORT}");
+        }
+        let stream = match connect(&address).and_then(|s| Ok((s.try_clone()?, s))) {
+            Ok((reading, writing)) => {
+                let (out, inbox) = channel();
+                let mut reading = reading;
+                std::thread::spawn(move || {
+                    while let Ok(message) = receive::<ToClient>(&mut reading) {
+                        if out.send(message).is_err() {
+                            break;
+                        }
+                    }
+                });
+                self.inbox = Some(inbox);
+                writing
+            }
+            Err(e) => {
+                let why = match e.kind() {
+                    ErrorKind::ConnectionRefused | ErrorKind::TimedOut => "nothing answers there".to_owned(),
+                    _ => e.to_string(),
+                };
+                return (&format!("Cannot reach {address}: {why}")).into();
+            }
+        };
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+        self.stream = Some(stream);
+        GString::new()
+    }
+
+    #[func]
+    fn close(&mut self) {
+        if let Some(stream) = self.stream.take() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+        self.inbox = None;
+        self.leave_place();
+    }
+
+    fn tell(&mut self, message: &ToServer) {
+        if let Some(stream) = &mut self.stream {
+            // A broken connection also ends the reading side, which reports it.
+            let _ = send(stream, message);
+        }
+    }
+
+    #[func]
+    fn register(&mut self, name: GString, password: GString) {
+        self.tell(&ToServer::Register { name: name.to_string(), password: password.to_string() });
+    }
+
+    #[func]
+    fn login(&mut self, name: GString, password: GString) {
+        self.tell(&ToServer::Login { name: name.to_string(), password: password.to_string() });
+    }
+
+    #[func]
+    fn create_character(&mut self, name: GString, job: i32) {
+        self.tell(&ToServer::CreateCharacter { name: name.to_string(), job });
+    }
+
+    #[func]
+    fn delete_character(&mut self, id: i64) {
+        self.tell(&ToServer::DeleteCharacter { id });
+    }
+
+    #[func]
+    fn play(&mut self, id: i64) {
+        self.tell(&ToServer::Play { id });
+    }
+
+    /// What is held down: -1, 0 or 1 each way.
+    #[func]
+    fn steer(&mut self, x: i32, y: i32, run: bool) {
+        let control = Control { x: x.signum() as i8, y: y.signum() as i8, run, ..Control::default() };
+        if control != self.control {
+            self.control = control.clone();
+            self.tell(&ToServer::Control(control));
+        }
+    }
+
+    fn press(&mut self, press: Press) {
+        let control = Control { presses: vec![press], ..self.control.clone() };
+        self.tell(&ToServer::Control(control));
+    }
+
+    #[func]
+    fn attack(&mut self) {
+        self.press(Press::Attack);
+    }
+
+    #[func]
+    fn jump(&mut self) {
+        self.press(Press::Jump);
+    }
+
+    #[func]
+    fn use_skill(&mut self, skill: u16) {
+        if let Some(f) = self.me()
+            && let (Some(assets), Look::Player { job, .. }, Some(now)) = (&self.assets, &f.card.look, f.now)
+            && let Some(info) = assets.skill(*job, skill)
+        {
+            let voice = if self.cooldown(skill) > 0.0 {
+                f.voice("cooling down")
+            } else if now.mp < info.dungeon.mp[0] {
+                f.voice("no mana")
+            } else {
+                None
+            };
+            voice.iter().for_each(|v| self.play_sound(v.into()));
+        }
+        self.press(Press::Skill(skill));
+    }
+
+    #[func]
+    fn enter_dungeon(&mut self, dungeon: i32, difficulty: u8) {
+        self.tell(&ToServer::EnterDungeon { dungeon, difficulty });
+    }
+
+    #[func]
+    fn leave_dungeon(&mut self) {
+        self.tell(&ToServer::LeaveDungeon);
+    }
+
+    /// Turn over a card at the end of a dungeon.
+    #[func]
+    fn pick_card(&mut self, paid: bool, place: u8) {
+        self.tell(&ToServer::PickCard { paid, place });
+    }
+
+    /// Into the same dungeon again, or to the gate for another one.
+    #[func]
+    fn go_on(&mut self, again: bool) {
+        self.tell(&ToServer::GoOn { again });
+    }
+
+    /// Light the camp fire that ends a dungeon.
+    #[func]
+    fn camp(&mut self) {
+        let Some(assets) = self.assets.clone() else { return };
+        let Some((pos, left)) = self.me().and_then(|f| Some((self.position(f), f.now?.left))) else { return };
+        if let Some(stage) = &mut self.stage {
+            stage.camp(&assets, [pos[0], pos[1]], left, self.clock);
+        }
+    }
+
+    /// Where one's own head is on the screen.
+    #[func]
+    fn head(&self) -> Vector2 {
+        let (Some(assets), Some(me)) = (&self.assets, self.me()) else { return Vector2::ZERO };
+        let height = me.costume.as_ref().map_or(100.0, |c| c.height(assets));
+        on_screen(self.position(me), self.camera) - Vector2::new(0.0, height)
+    }
+
+    #[func]
+    fn revive(&mut self) {
+        self.tell(&ToServer::Revive);
+    }
+
+    #[func]
+    fn learn_skill(&mut self, skill: u16) {
+        self.tell(&ToServer::LearnSkill { skill });
+    }
+
+    /// Put on what lies in this place of the bag.
+    #[func]
+    fn equip(&mut self, place: u16) {
+        self.tell(&ToServer::Equip { place });
+    }
+
+    #[func]
+    fn use_item(&mut self, place: u16) {
+        self.tell(&ToServer::Use { place });
+    }
+
+    #[func]
+    fn move_item(&mut self, from: u16, to: u16, count: u32) {
+        self.tell(&ToServer::Move { from, to, count });
+    }
+
+    /// Sorts the part of the bag that begins here.
+    #[func]
+    fn sort_bag(&mut self, first: u16) {
+        self.tell(&ToServer::Sort { first });
+    }
+
+    #[func]
+    fn discard(&mut self, place: u16, count: u32) {
+        self.tell(&ToServer::Discard { place, count });
+    }
+
+    #[func]
+    fn buy(&mut self, shop: i32, shelf: u16, count: u32) {
+        self.tell(&ToServer::Buy { shop, shelf, count });
+    }
+
+    #[func]
+    fn sell(&mut self, place: u16, count: u32) {
+        self.tell(&ToServer::Sell { place, count });
+    }
+
+    /// `what` is a place in the bag, the name of a slot worn, or nothing for everything worn.
+    #[func]
+    fn repair(&mut self, what: Variant) {
+        let what = match (what.try_to::<u16>(), what.try_to::<GString>()) {
+            (Ok(place), _) => Repair::Bag(place),
+            (_, Ok(slot)) => Repair::Worn(slot.to_string()),
+            _ => Repair::All,
+        };
+        self.tell(&ToServer::Repair(what));
+    }
+
+    #[func]
+    fn unequip(&mut self, slot: GString) {
+        self.tell(&ToServer::Unequip { slot: slot.to_string() });
+    }
+
+    #[func]
+    fn say(&mut self, text: GString) {
+        self.tell(&ToServer::Say { text: text.to_string() });
+    }
+
+    #[func]
+    fn leave(&mut self) {
+        self.tell(&ToServer::Leave);
+    }
+
+    // ---- looking things up ----
+
+    #[func]
+    fn sheet(&self) -> VarDictionary {
+        let s = &self.sheet;
+        let one = |i: &Item| vdict! { "index" => i.index, "count" => i.count, "wear" => i.wear, "upgrade" => i.upgrade };
+        let (mut bag, mut worn, mut skills) = (VarDictionary::new(), VarDictionary::new(), VarDictionary::new());
+        s.bag.iter().for_each(|(place, item)| bag.set(i64::from(*place), &one(item)));
+        s.worn.iter().for_each(|(slot, item)| worn.set(&GString::from(slot), &one(item)));
+        let outfit: PackedInt32Array = s.worn.iter().map(|(_, i)| i.index).collect();
+        s.skills.iter().for_each(|(skill, level)| skills.set(*skill, *level));
+        let job = match self.me().map(|f| &f.card.look) {
+            Some(Look::Player { job, .. }) => *job,
+            _ => -1,
+        };
+        vdict! {
+            "job" => job, "level" => s.level, "exp" => s.exp, "exp_from" => s.exp_from, "exp_to" => s.exp_to,
+            "gold" => s.gold, "bag" => &bag, "worn" => &worn, "outfit" => &outfit, "skills" => &skills,
+            "skill_points" => s.skill_points, "waiting" => s.waiting, "tokens" => s.tokens, "medals" => s.medals,
+            "weight" => Vector2::new(s.weight[0] as f32, s.weight[1] as f32),
+        }
+    }
+
+    /// Own health and mana, whether down, and position; empty outside the game.
+    #[func]
+    fn vitals(&self) -> VarDictionary {
+        let Some((f, now)) = self.me().and_then(|f| Some((f, f.now?))) else { return VarDictionary::new() };
+        vdict! {
+            "hp" => now.hp.max(0.0), "hp_max" => f.card.hp_max, "mp" => now.mp, "mp_max" => self.sheet.mp_max,
+            "hits" => self.dealt.0, "damage" => self.dealt.1,
+            "dead" => now.state == State::Dead, "x" => now.pos[0], "y" => now.pos[1],
+        }
+    }
+
+    /// The enemy last hit, for its health bar; empty when there is none.
+    /// `long` and `now` are its whole and present health in pixels.
+    #[func]
+    fn target(&self) -> VarDictionary {
+        let Some(f) = self.target.and_then(|id| self.fighters.get(&id)) else { return VarDictionary::new() };
+        let Look::Monster { rank, .. } = f.card.look else { return VarDictionary::new() };
+        let kinds = f.costume.iter().flat_map(|c| &c.kinds).map(|k| i64::from(*k)).collect::<PackedInt64Array>();
+        let hp = f.now.map_or(0.0, |n| n.hp.max(0.0));
+        vdict! {
+            "id" => f.card.id, "name" => &GString::from(&f.card.name), "level" => f.card.level,
+            "hp_max" => f.card.hp_max, "hp" => hp, "rank" => rank, "kinds" => &kinds,
+            "long" => (f.card.hp_max / self.health_scale).floor(), "now" => (hp / self.health_scale).ceil(),
+            "face" => &self.icon(f.costume.as_ref().and_then(|c| c.face.as_ref())),
+        }
+    }
+
+    /// Everyone's place, for tests and the minimap: id, name, x, y, hp and whether an enemy.
+    #[func]
+    fn fighters(&self) -> Array<VarDictionary> {
+        let one = |f: &Fighter| {
+            let now = f.now?;
+            Some(vdict! {
+                "id" => f.card.id, "name" => &GString::from(&f.card.name), "x" => now.pos[0], "y" => now.pos[1],
+                "hp" => now.hp, "enemy" => matches!(f.card.look, Look::Monster { .. }),
+                "alive" => now.state != State::Dead,
+            })
+        };
+        let people = self.fighters.values().filter(|f| !matches!(f.card.look, Look::Object { .. }));
+        people.filter_map(one).collect()
+    }
+
+    /// What stands over people's heads: a text, the place on screen of the middle of its
+    /// lower edge, and whether it is a player's name, someone else's, or something said.
+    #[func]
+    fn captions(&self) -> Array<VarDictionary> {
+        let mut out = Array::new();
+        let (Some(assets), Some(stage)) = (&self.assets, &self.stage) else { return out };
+        let camera = self.camera;
+        let mut add = |text: &str, at: Vector2, kind: &str| {
+            out.push(&vdict! { "text" => &GString::from(text), "at" => at, "kind" => &GString::from(kind) });
+        };
+        for f in self.fighters.values() {
+            let Some(costume) = f.costume.as_ref().filter(|_| f.now.is_some_and(|n| !n.hidden)) else { continue };
+            let mut at = on_screen(self.position(f), camera) - Vector2::new(0.0, costume.height(assets) + 4.0);
+            if matches!(f.card.look, Look::Player { .. }) {
+                add(&f.card.name, at, "player");
+                at.y -= 14.0;
+            }
+            if let Some((line, _)) = f.mood.says.as_ref().filter(|(_, since)| self.clock - since < SPEECH_MS) {
+                add(line, at, "speech");
+            }
+        }
+        for p in &stage.people {
+            let at = Vector2::new(p.pos[0], p.pos[1]) - camera - Vector2::new(0.0, p.height(assets) + 4.0);
+            add(&p.npc.name, at, "person");
+        }
+        out
+    }
+
+    /// Where loot lies.
+    #[func]
+    fn drops(&self) -> PackedVector2Array {
+        self.drops.values().map(|(d, _)| Vector2::new(d.pos[0], d.pos[1])).collect()
+    }
+
+    /// Left, right, up, down doors of this room; unused sides included.
+    #[func]
+    fn gates(&self) -> PackedVector2Array {
+        let gates = self.stage.as_ref().and_then(|s| s.map.gates).unwrap_or_default();
+        gates.iter().map(|g| Vector2::new(g[0], g[1])).collect()
+    }
+
+    /// Ways out of a part of town: the middle of each, and where it leads or `gate` to the dungeons.
+    #[func]
+    fn exits(&self) -> Array<VarDictionary> {
+        let areas = self.stage.iter().flat_map(|s| &s.map.move_areas);
+        let one = |a: &dfo_data::MoveArea| {
+            let [x, y, w, h] = a.rect;
+            let (town, area) = a.to.unwrap_or((-1, -1));
+            let at = Vector2::new(x + w / 2.0, y + h / 2.0);
+            vdict! { "at" => at, "gate" => a.to.is_none(), "town" => town, "area" => area }
+        };
+        areas.map(one).collect()
+    }
+
+    #[func]
+    fn doors_are_open(&self) -> bool {
+        self.stage.as_ref().is_some_and(|s| s.open_since.is_some())
+    }
+
+    /// 1 just after use, falling to 0 when ready.
+    #[func]
+    fn cooldown(&self, skill: u16) -> f32 {
+        self.cooldowns.get(&skill).map_or(0.0, |(end, all)| ((end - self.clock) / all.max(1.0)).clamp(0.0, 1.0) as f32)
+    }
+
+    #[func]
+    fn item_cooldown(&self, index: i32) -> f32 {
+        let key = self.assets.as_ref().and_then(|a| Some(cooling(index, &*a.item(index)?)));
+        let found = key.and_then(|key| self.cooling.get(&key));
+        found.map_or(0.0, |(end, all)| ((end - self.clock) / all.max(1.0)).clamp(0.0, 1.0) as f32)
+    }
+
+    /// Everyone who stands about here: where, and the shops they keep.
+    #[func]
+    fn people(&self) -> Array<VarDictionary> {
+        let people = self.stage.iter().flat_map(|s| &s.people);
+        let one = |p: &crate::stage::Person| {
+            let shops = shops_of(&p.npc);
+            vdict! {
+                "index" => p.index, "name" => &GString::from(&p.npc.name), "at" => Vector2::new(p.pos[0], p.pos[1]),
+                "shops" => &shops,
+            }
+        };
+        people.map(one).collect()
+    }
+
+    /// The person standing close by, if any.
+    #[func]
+    fn person_nearby(&self) -> VarDictionary {
+        let (Some(stage), Some(now)) = (&self.stage, self.me().and_then(|f| f.now)) else { return VarDictionary::new() };
+        let far = |p: &[f32; 2]| (p[0] - now.pos[0]).hypot(p[1] - now.pos[1]);
+        let near = stage.people.iter().filter(|p| far(&p.pos) < 90.0).min_by(|a, b| far(&a.pos).total_cmp(&far(&b.pos)));
+        let Some(p) = near else { return VarDictionary::new() };
+        let level = self.sheet.level as i32;
+        let speeches: Array<VarDictionary> = p
+            .npc
+            .speeches
+            .iter()
+            .filter(|s| s.levels == (0, 0) || (s.levels.0..=s.levels.1).contains(&level))
+            .map(|s| vdict! { "title" => &GString::from(&s.title), "text" => &GString::from(&s.text) })
+            .collect();
+        let shops = shops_of(&p.npc);
+        let face = self.icon(p.npc.big_face.as_ref());
+        let fits = |d: &&dfo_data::Dialog| {
+            !d.tired && (d.levels.0..=d.levels.1).contains(&level) && d.quests.iter().all(|q| self.quests.done.contains(q))
+        };
+        let line = |(who, text): &(i32, String)| {
+            let npc = self.assets.as_ref().and_then(|a| a.npc(*who));
+            let you = self.me().map_or("", |f| f.card.name.as_str());
+            let name = npc.as_ref().map_or(you, |n| n.name.as_str());
+            let face = self.icon(npc.as_ref().and_then(|n| n.big_face.as_ref()));
+            vdict! { "name" => &GString::from(name), "face" => &face, "text" => &GString::from(text) }
+        };
+        let dialogs: VarArray = p.npc.dialogs.iter().filter(fits)
+            .map(|d| d.lines.iter().map(line).collect::<Array<VarDictionary>>().to_variant())
+            .collect();
+        vdict! {
+            "index" => p.index, "name" => &GString::from(&p.npc.name), "speeches" => &speeches, "shops" => &shops,
+            "face" => &face, "greeting" => &GString::from(&p.npc.greeting), "dialogs" => &dialogs, "voice" => &GString::from(p.npc.voice.first().map_or("", |v| v.as_str())),
+        }
+    }
+
+    /// A picture from the original's files for use in the interface.
+    #[func]
+    fn texture(&self, name: GString, frame: u32) -> Variant {
+        let found = self.assets.as_ref().and_then(|a| a.plain_texture(&name.to_string(), frame));
+        found.map_or(Variant::nil(), |(texture, _)| texture.to_variant())
+    }
+
+    /// Where the original places that picture on its 640x480 screen or window.
+    #[func]
+    fn texture_offset(&self, name: GString, frame: u32) -> Vector2 {
+        self.assets.as_ref().and_then(|a| a.plain_texture(&name.to_string(), frame)).map_or(Vector2::ZERO, |(_, at)| at)
+    }
+
+    /// The size of that picture with the empty space around it.
+    #[func]
+    fn texture_canvas(&self, name: GString, frame: u32) -> Vector2 {
+        self.assets.as_ref().and_then(|a| a.canvas(&name.to_string(), frame)).unwrap_or_default()
+    }
+
+    fn icon(&self, icon: Option<&(String, u32)>) -> Variant {
+        icon.map_or(Variant::nil(), |(name, frame)| self.texture(name.into(), *frame))
+    }
+
+    /// Everything about an item that its tooltip and the windows need.
+    #[func]
+    fn item(&self, index: i32) -> VarDictionary {
+        let Some(assets) = &self.assets else { return VarDictionary::new() };
+        let Some(goods) = assets.item(index) else { return VarDictionary::new() };
+        let mut needs = VarDictionary::new();
+        goods.needs().iter().for_each(|(item, count)| needs.set(*item, *count));
+        let class = match self.me().map(|f| &f.card.look) {
+            Some(Look::Player { job, .. }) => assets.class(*job),
+            _ => None,
+        };
+        let mut jobs = PackedStringArray::new();
+        for class in assets.jobs().filter_map(|job| assets.class(job)).filter(|c| goods.suits(&c.job)) {
+            jobs.push(&class_name(&class));
+        }
+        let mut info = vdict! {
+            "name" => &GString::from(goods.name()), "rarity" => goods.rarity(), "grade" => goods.grade(),
+            "level" => goods.min_level(), "price" => goods.price(), "value" => goods.value(), "medals" => goods.medals(),
+            "weight" => goods.weight(), "needs" => &needs, "attach" => &GString::from(goods.attach()), "jobs" => &jobs,
+            "suits" => class.is_none_or(|c| goods.suits(&c.job)), "all" => jobs.len() == assets.jobs().count(),
+            "class" => &GString::from(goods.jobs().first().map_or("", |j| j.as_str())), "stack" => goods.stack_limit(),
+            "explain" => &GString::from(goods.explain()), "flavor" => &GString::from(goods.flavor()),
+            "icon" => &self.icon(goods.icon()), "tab" => tab_number(goods.tab()),
+            "sound" => &GString::from(goods.move_wav().unwrap_or_default()),
+        };
+        match &*goods {
+            Goods::Equipment(e) => {
+                let mut stats = VarDictionary::new();
+                for (stat, value) in &e.stats.0 {
+                    match e.ranges.get(stat) {
+                        Some((low, high)) => stats.set(&GString::from(stat), Vector2::new(*low as f32, *high as f32)),
+                        None => stats.set(&GString::from(stat), *value),
+                    }
+                }
+                info.set("slot", &GString::from(&e.slot));
+                info.set("sub_type", e.sub_type);
+                info.set("durability", e.durability);
+                info.set("stats", &stats);
+            }
+            Goods::Stackable(s) => {
+                info.set("kind", &GString::from(&s.kind));
+                info.set("cooldown", s.cooldown_ms / 1000.0);
+                info.set("usable", !s.effects.is_empty());
+                let does: PackedStringArray = effect_lines(s).iter().map(GString::from).collect();
+                info.set("does", &does);
+            }
+        }
+        info
+    }
+
+    /// What a shop has on its shelves, seven places wide, 0 being a gap.
+    #[func]
+    fn shop(&self, index: i32) -> VarDictionary {
+        let Some(shop) = self.assets.as_ref().and_then(|a| a.shop(index)) else { return VarDictionary::new() };
+        let shelf: PackedInt32Array = shop.shelf.iter().map(|i| i.unwrap_or(0)).collect();
+        vdict! { "shelf" => &shelf, "repairs" => shop.kind == "weapon shop" }
+    }
+
+    /// What a shop pays for one of these.
+    #[func]
+    fn offer(&self, index: i32, wear: u32) -> i64 {
+        let dungeon = self.place.as_ref().is_some_and(|p| matches!(p.kind, PlaceKind::Dungeon { .. }));
+        let Some((assets, goods)) = self.assets.as_ref().and_then(|a| Some((a, a.item(index)?))) else { return 0 };
+        assets.prices.offer(&goods, wear, dungeon)
+    }
+
+    /// What it costs to repair it.
+    #[func]
+    fn repair_cost(&self, index: i32, wear: u32, upgrade: u8) -> i64 {
+        let Some((assets, goods)) = self.assets.as_ref().and_then(|a| Some((a, a.item(index)?))) else { return 0 };
+        assets.prices.mend(&goods, wear, upgrade)
+    }
+
+    #[func]
+    fn skills_of(&self, job: i32) -> PackedInt32Array {
+        let Some(assets) = &self.assets else { return PackedInt32Array::new() };
+        assets.skill_indexes(job).into_iter().map(i32::from).collect()
+    }
+
+    #[func]
+    fn skill(&self, job: i32, index: u16) -> VarDictionary {
+        let Some(assets) = &self.assets else { return VarDictionary::new() };
+        let Some(s) = assets.skill(job, index) else { return VarDictionary::new() };
+        let jobs: PackedInt32Array = s.jobs.iter().map(|&j| j as i32).collect();
+        vdict! {
+            "name" => &GString::from(&s.name), "text" => &GString::from(&s.explain), "active" => s.active,
+            "max_level" => s.max_level, "level" => s.required_level, "level_step" => s.required_level_step,
+            "cost" => s.cost, "jobs" => &jobs, "icon" => &self.icon(s.icons.first()),
+            "icon_off" => &self.icon(s.icons.get(1)), "works" => !s.active || assets.act(job, index).is_some(),
+        }
+    }
+
+    /// The original's introduction to a class.
+    #[func]
+    fn job_text(&self, job: i32) -> GString {
+        let text = self.assets.as_ref().and_then(|a| {
+            let script = a.script("etc/jobexplanation.etc")?;
+            let wanted = script.blocks("job info").find(|b| b.first().and_then(|t| t.as_i64()) == Some(job.into()))?;
+            a.content.display(wanted.get(1)?)
+        });
+        GString::from(text.as_deref().unwrap_or_default())
+    }
+
+    #[func]
+    fn play_music(&mut self, tag: GString) {
+        self.set_music(&tag.to_string());
+    }
+
+    /// Classes one can play: their index and name.
+    #[func]
+    fn jobs(&self) -> VarDictionary {
+        let mut out = VarDictionary::new();
+        let Some(assets) = &self.assets else { return out };
+        for job in assets.jobs() {
+            if let Some(class) = assets.class(job) {
+                out.set(job, &class_name(&class));
+            }
+        }
+        out
+    }
+
+    /// What choosing and loading a dungeon looks like: its world map, sign and cutscene.
+    #[func]
+    fn dungeon(&self, index: i32) -> VarDictionary {
+        let Some(assets) = &self.assets else { return VarDictionary::new() };
+        let Some(d) = assets.dungeon(index) else { return VarDictionary::new() };
+        let map = assets.world_map(index);
+        let (sign, corner) = d.sign.unwrap_or_default();
+        vdict! {
+            "name" => &GString::from(&d.name), "text" => &GString::from(&d.explain), "level" => d.min_level,
+            "cutscene" => &self.icon(d.cutscene.as_ref()), "sign" => &GString::from(&sign),
+            "corner" => Vector2::new(corner[0] as f32, corner[1] as f32),
+            "region" => &GString::from(map.as_ref().map_or("", |m| m.name.as_str())),
+            "map" => &self.icon(map.as_ref().and_then(|m| m.image.as_ref())),
+        }
+    }
+
+    /// Show a dungeon's name in `delay` milliseconds.
+    #[func]
+    fn show_title(&mut self, index: i32, delay: f64) {
+        let Some(assets) = self.assets.clone() else { return };
+        let ani = assets.dungeon(index).and_then(|d| d.title).and_then(|t| assets.ani(&t));
+        self.title = ani.map(|ani| (ani, self.clock + delay));
+    }
+
+    /// The dungeon's rooms for its map: size, and door masks row by row.
+    #[func]
+    fn maze(&self, dungeon: i32, maze: i32) -> VarDictionary {
+        let found = self.assets.as_ref().and_then(|a| a.dungeon(dungeon));
+        let Some(d) = found else { return VarDictionary::new() };
+        let Some(m) = d.mazes.get(maze.max(0) as usize) else { return VarDictionary::new() };
+        let doors: PackedInt32Array = m.doors.iter().map(|&d| d.into()).collect();
+        vdict! {
+            "name" => &GString::from(&d.name), "size" => Vector2i::new(m.size[0] as i32, m.size[1] as i32),
+            "doors" => &doors,
+            "tiles" => &GString::from(d.minimap.as_deref().unwrap_or_default()),
+        }
+    }
+
+    /// Play one of the original's sound tags.
+    #[func]
+    fn play_sound(&mut self, tag: GString) {
+        let Some(assets) = &self.assets else { return };
+        let Some((stream, false)) = assets.stream(&tag.to_string(), godot::global::randf() as f32) else { return };
+        let count = self.voices.len().max(1);
+        self.next_voice = (self.next_voice + 1) % count;
+        if let Some(voice) = self.voices.get_mut(self.next_voice) {
+            voice.set_stream(&stream);
+            voice.play();
+        }
+    }
+
+    pub fn assets(&self) -> Option<Rc<Assets>> {
+        self.assets.clone()
+    }
+}

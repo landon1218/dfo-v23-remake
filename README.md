@@ -1,0 +1,63 @@
+# DFO V23 remake
+
+A new client (Godot 4.7 with a Rust extension) and a new server (Rust) for Dungeon Fighter Online
+as it was in version 23. They read the original's own data and aim to play the same, and are built
+so that the game can be changed: new classes, skills and monsters are text files.
+
+**This repository has no game files in it.** You need your own folder of DFO V23 (English). The
+setup takes the scripts, pictures, sounds and music from it. This is a fan project and has nothing
+to do with Neople, Nexon or anyone else who made or ran the game.
+
+## Playing (Windows)
+1. Download this repository (green **Code** button, **Download ZIP**) and unpack it, or clone it.
+2. Run `setup.bat` and choose your DFO V23 folder, the one with `Script.pvf` in it. You can also
+   drop the folder on `setup.bat`. It downloads the programs and the Godot engine, then copies
+   1.7 GB out of your folder into `client/game`. Your own folder is only read, never changed, and
+   is not needed afterwards.
+3. Run `play.bat`. It starts a server on your computer and the game. Make an account on the login
+   screen; it is kept in `dfo.sqlite` on the server's side.
+
+To play together, one person runs `play.bat -ServerOnly` (port 7050) and the others
+`play.bat -Server ADDRESS`. To update, download the new version over the old one and run
+`setup.bat` again. Accounts and game files stay.
+
+Keys: arrows move (twice to run), X attack, C jump, A S D F G H skills, 1 to 6 quick items,
+Space talk, I bag, K skills, Q quests, Enter chat, Esc menu.
+
+## How far it is
+Working: accounts and all six classes' basic fighting, the towns, dungeons with the original's
+monsters, scoring, reward cards, shops, items, equipment and about 1,000 quests. One dungeon,
+Lorien Forest, has been tested from start to end; the others load but have not been played through.
+
+Still to come: most skills, sub-classes and awakening, upgrading and storage, parties, guilds, PvP.
+
+`docs/PARITY.md` lists every rule taken from the original, with its source, and every guess.
+
+## Building it yourself
+Install [Rust](https://rustup.rs) with the Visual Studio C++ tools, then run `setup.bat -Build`.
+Later, `build.ps1` is enough. `build.ps1 -Test` also runs the tests, which need the game files.
+
+## Where things are
+| Folder | What it is |
+| --- | --- |
+| `crates/dfo-formats` | Reads the original's archives: scripts, pictures, sounds |
+| `crates/dfo-data` | Turns scripts into classes, items, monsters, maps, skills |
+| `crates/dfo-sim` | The rules of fighting, 60 steps a second. Used by the server only |
+| `crates/dfo-protocol` | What client and server say to each other |
+| `crates/dfo-server` | Accounts, towns, dungeons, loot, saving |
+| `crates/dfo-client` | Drawing, sound and network for Godot |
+| `crates/dfo-setup` | Takes the game files from the player's folder |
+| `client` | The Godot project: every screen and window, in GDScript |
+| `content` | Our own game files: anything here replaces or adds to the original's |
+| `re` | Tools for studying the original |
+
+## Changing the game
+The server and client both read `content` after the original archive, using the same paths. To
+change a goblin, put your own `monster/goblin/goblin.mob` there. A new class is a `.chr` file with
+a line in `character/character.usa.lst`, plus `remake/class/NAME.cls` and its skills as `.act`
+files. Nothing needs rebuilding. A built client also loads every
+folder inside `mods` next to its program; give the server the same folders with more `--content`.
+
+## Testing the real client
+`bash re/play.sh OUT_FOLDER NAME --windows 1` starts a private server and lets a bot log in,
+walk to Lorien, clear it and take pictures.

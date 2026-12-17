@@ -1,0 +1,110 @@
+//! Using the original's items in a fight.
+
+use dfo_data::{Content, Effect, Stackable};
+use dfo_sim::*;
+use std::{
+    path::PathBuf,
+    sync::{Arc, LazyLock},
+};
+
+static LIBRARY: LazyLock<Arc<Library>> = LazyLock::new(|| {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let client = std::env::var_os("DFO_CLIENT")
+        .map_or_else(|| root.join("client/game"), PathBuf::from);
+    Arc::new(Library::new(Arc::new(Content::open(client, vec![root.join("content")]).unwrap())).unwrap())
+});
+static LIST: LazyLock<dfo_data::List> =
+    LazyLock::new(|| LIBRARY.content.list("stackable/stackable.usa.lst").unwrap());
+
+fn item(index: i32) -> Stackable {
+    Stackable::load(&LIBRARY.content, &LIST[&index]).unwrap()
+}
+
+/// A player of this class, 1, and 200 pixels ahead a goblin that only stands there, 2.
+fn arena(job: i32) -> Room {
+    let mut r = Room::new(Ground::open(2000.0, 400.0), 1).with_library(LIBRARY.clone(), 0);
+    r.add(Actor::new(1, CHARACTERS, Arc::new(LIBRARY.player(job, 0, 10, &[]).unwrap()), [300.0, 200.0, 0.0]));
+    let goblin = Arc::new(Body { habits: None, ..(*LIBRARY.monster(1, 60, 0).unwrap()).clone() });
+    r.add(Actor::new(2, MONSTERS, goblin, [500.0, 200.0, 0.0]));
+    r
+}
+
+fn run(r: &mut Room, ms: f32) {
+    (0..(ms * 0.001 / TICK).round() as u32).for_each(|_| r.step());
+}
+
+#[test]
+fn potions_heal_bit_by_bit() {
+    let mut r = arena(0);
+    r.actors.get_mut(&1).unwrap().hp = 1.0;
+    let potion = item(1001);
+    let Effect::Recover { mana: false, percent: false, amount, ms } = potion.effects[0].0 else {
+        panic!("{:?}", potion.effects)
+    };
+    assert!(r.use_item(1, &potion.effects));
+    run(&mut r, ms / 2.0);
+    let half = r.actors[&1].hp;
+    assert!((half - 1.0 - amount / 2.0).abs() < amount * 0.1, "{half} of {amount}");
+    run(&mut r, ms);
+    let whole = r.actors[&1].hp;
+    assert!((whole - 1.0 - amount).abs() < amount * 0.1, "{whole} of {amount}");
+    assert!(r.events.contains(&Event::Recovered { id: 1, mana: false, amount }));
+}
+
+#[test]
+fn cures_shields_and_speed_do_what_they_say() {
+    let mut r = arena(0);
+    r.afflict(Some(2), 1, "freeze", &[1000.0, 10.0, 60_000.0]);
+    assert_eq!(r.actors[&1].state, State::Bound);
+    assert!(r.use_item(1, &item(1008).effects), "an antidote");
+    assert_eq!(r.actors[&1].state, State::Bound);
+    assert!(r.use_item(1, &item(1005).effects), "a defrosting potion");
+    assert_eq!(r.actors[&1].state, State::Stand);
+
+    let before = r.actors[&1].stats.move_speed;
+    let haste = item(1006).effects;
+    assert!(r.use_item(1, &haste) && r.use_item(1, &haste));
+    assert_eq!(r.actors[&1].stats.move_speed, before + 150.0, "twice does not add up");
+    run(&mut r, 20_100.0);
+    assert_eq!(r.actors[&1].stats.move_speed, before);
+
+    assert!(r.use_item(1, &item(1104).effects));
+    assert_eq!(r.actors[&1].armor(), dfo_data::DamageType::SuperArmor);
+    run(&mut r, 10_100.0);
+    assert_eq!(r.actors[&1].armor(), dfo_data::DamageType::Normal);
+}
+
+#[test]
+fn every_class_can_throw_stones() {
+    for job in 0..6 {
+        let mut r = arena(job);
+        assert!(r.use_item(1, &item(6003).effects));
+        assert!(!r.use_item(1, &item(6003).effects), "still busy with the first");
+        run(&mut r, 2500.0);
+        let hits = r.events.iter().filter(|e| matches!(e, Event::Hit { by: 1, thrown: true, to: 2, .. })).count();
+        assert_eq!(hits, 1, "class {job}: {:?}", r.events);
+        assert_eq!(r.actors[&1].state, State::Stand);
+    }
+}
+
+/// Nothing the original has breaks the room, and everything thrown appears.
+#[test]
+fn every_item_can_be_used() {
+    let (mut used, mut silent) = (0, Vec::new());
+    for (&index, path) in LIST.iter() {
+        let Ok(item) = Stackable::load(&LIBRARY.content, path) else { continue };
+        if item.effects.is_empty() {
+            continue;
+        }
+        used += 1;
+        let mut r = arena(0);
+        assert!(r.use_item(1, &item.effects), "{index} {}", item.name);
+        let makes = |e: &Effect| matches!(e, Effect::Throw { .. } | Effect::Summon { .. });
+        run(&mut r, 2000.0);
+        if item.effects.iter().any(|(e, _)| makes(e)) && !r.events.iter().any(|e| matches!(e, Event::Arrived { .. })) {
+            silent.push((index, item.name));
+        }
+    }
+    println!("{used} items used; nothing appeared for {silent:?}");
+    assert!(used > 150 && silent.is_empty());
+}

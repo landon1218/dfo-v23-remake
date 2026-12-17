@@ -1,0 +1,642 @@
+//! Everything about a kind of fighter that never changes during play:
+//! its animations with their boxes, its attacks and its stats.
+
+use crate::{guns::GunKit, rules::Stats, status::Status};
+use anyhow::{Context, Result};
+use dfo_data::{
+    Action, Ani, AttackInfo, Box3, Character, Command, Content, DamageType, Deed, Difficulty, EquipLayer, Equipment,
+    Leap, Looks, Minds, Monster, Object, Particle, TARGETING, Tables, Throw, Voices, WeaponHit, normalize_job,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, HashMap},
+    hash::Hash,
+    sync::{Arc, Mutex},
+};
+
+/// Which animation plays. The client and server agree on these, and a skill
+/// names one, so nothing needs to know file paths during play.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Motion {
+    Waiting,
+    Move,
+    Sit,
+    Damage(u8),
+    Down,
+    Overturn,
+    Jump,
+    JumpAttack,
+    Dash,
+    DashAttack,
+    GetItem,
+    Rest,
+    SimpleRest,
+    SimpleMove,
+    Attack(u8),
+    Etc(u8),
+    /// Getting ready to throw and then throwing, in four ways.
+    Throw(u8),
+    /// A script that takes the place of another one during play.
+    Extra(u8),
+    /// What an object does last.
+    Last,
+}
+
+impl From<Deed> for Motion {
+    /// What a fighter plays for something a script names.
+    fn from(deed: Deed) -> Self {
+        match deed {
+            Deed::Move => Self::Move,
+            Deed::Damage(n) => Self::Damage(n.saturating_sub(1)),
+            Deed::Down | Deed::Hold => Self::Down,
+            Deed::Sit => Self::Sit,
+            Deed::Overturn => Self::Overturn,
+            Deed::Die => Self::Last,
+            Deed::Attack(n) => Self::Attack(n),
+            Deed::Custom(n) => Self::Etc(n),
+            Deed::Stand | Deed::Guard | Deed::Default => Self::Waiting,
+        }
+    }
+}
+
+const NAMED: [(Motion, &str); 14] = [
+    (Motion::Waiting, "waiting"),
+    (Motion::Move, "move"),
+    (Motion::Sit, "sit"),
+    (Motion::Damage(0), "damage 1"),
+    (Motion::Damage(1), "damage 2"),
+    (Motion::Down, "down"),
+    (Motion::Overturn, "overturn"),
+    (Motion::Jump, "jump"),
+    (Motion::JumpAttack, "jumpattack"),
+    (Motion::Dash, "dash"),
+    (Motion::DashAttack, "dashattack"),
+    (Motion::GetItem, "getitem"),
+    (Motion::SimpleRest, "simple rest"),
+    (Motion::SimpleMove, "simple move"),
+];
+
+const THROWS: [(Motion, &str); 8] = [
+    (Motion::Throw(0), "throw 1-1"),
+    (Motion::Throw(1), "throw 1-2"),
+    (Motion::Throw(2), "throw 2-1"),
+    (Motion::Throw(3), "throw 2-2"),
+    (Motion::Throw(4), "throw 3-1"),
+    (Motion::Throw(5), "throw 3-2"),
+    (Motion::Throw(6), "throw 4-1"),
+    (Motion::Throw(7), "throw 4-2"),
+];
+
+/// Pick a motion's file out of a character, monster or equipment layer.
+pub fn motion_files<'a>(
+    motions: &'a std::collections::BTreeMap<String, String>,
+    attacks: &'a [Option<String>],
+    etc: &'a [Option<String>],
+) -> impl Iterator<Item = (Motion, &'a str)> {
+    let list = |files: &'a [Option<String>], make: fn(u8) -> Motion| {
+        files.iter().enumerate().filter_map(move |(i, f)| Some((make(u8::try_from(i).ok()?), f.as_deref()?)))
+    };
+    NAMED
+        .iter()
+        .chain(std::iter::once(&(Motion::Rest, "rest")))
+        .chain(&THROWS)
+        .filter_map(|(m, name)| Some((*m, motions.get(*name)?.as_str())))
+        .chain(list(attacks, Motion::Attack))
+        .chain(list(etc, Motion::Etc))
+}
+
+/// The scripts behind a monster's or object's motions.
+pub type Scripts = BTreeMap<Motion, Arc<Action>>;
+
+fn numbered(list: &[Option<Arc<Action>>], make: fn(u8) -> Motion) -> impl Iterator<Item = (Motion, Arc<Action>)> {
+    list.iter().enumerate().filter_map(move |(i, a)| Some((make(u8::try_from(i).ok()?), a.clone()?)))
+}
+
+pub fn monster_scripts(m: &Monster) -> Scripts {
+    let named = NAMED.iter().filter_map(|(motion, name)| Some((*motion, m.actions.get(*name)?.clone())));
+    let attacks = numbered(&m.attack_actions, Motion::Attack);
+    let last = m.actions.get("die").map(|a| (Motion::Last, a.clone()));
+    named.chain(attacks).chain(numbered(&m.etc_actions, Motion::Etc)).chain(last).collect()
+}
+
+pub fn object_scripts(o: &Object) -> Scripts {
+    let first = o.action.clone().map(|a| (Motion::Waiting, a));
+    let last = o.last_action.clone().map(|a| (Motion::Last, a));
+    first.into_iter().chain(numbered(&o.etc_actions, Motion::Etc)).chain(last).collect()
+}
+
+/// Scripts that others switch to, in the order they are first named. The client
+/// and server both count them this way, so `Motion::Extra` means the same to both.
+pub fn extra_scripts(content: &Content, scripts: &Scripts) -> Vec<(String, Arc<Action>)> {
+    let mut found: Vec<(String, Arc<Action>)> = Vec::new();
+    let mut open: Vec<Arc<Action>> = scripts.values().cloned().collect();
+    while let Some(action) = open.pop() {
+        for command in action.behaviors.iter().flatten() {
+            let Command::ChangeAction { file, .. } = command else { continue };
+            if found.iter().any(|(f, _)| f == file) || !content.exists(file) || found.len() > 250 {
+                continue;
+            }
+            if let Ok(next) = Action::load(content, file).map(Arc::new) {
+                found.push((file.clone(), next.clone()));
+                open.push(next);
+            }
+        }
+    }
+    found
+}
+
+/// Frames this long are "hold until something happens".
+const HOLD_MS: u32 = 10_000;
+
+#[derive(Debug, Clone)]
+pub struct ClipFrame {
+    pub ms: f32,
+    pub hits: Vec<Box3>,
+    pub body: Vec<Box3>,
+    pub armor: DamageType,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Clip {
+    pub frames: Vec<ClipFrame>,
+    pub looped: bool,
+}
+
+impl Clip {
+    fn new(ani: &Ani) -> Self {
+        let frames = ani.frames.iter().map(|f| ClipFrame {
+            ms: f.delay as f32,
+            hits: f.attack_boxes.clone(),
+            body: f.damage_boxes.clone(),
+            armor: f.damage_type,
+        });
+        Self { frames: frames.collect(), looped: ani.looped }
+    }
+
+    pub fn duration_ms(&self) -> f32 {
+        self.frames.iter().map(|f| f.ms).sum()
+    }
+
+    fn after_holds(&self) -> impl Iterator<Item = usize> {
+        let last = self.frames.len().saturating_sub(1);
+        self.frames.iter().enumerate().filter(|(_, f)| f.ms >= HOLD_MS as f32).map(move |(i, _)| (i + 1).min(last))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Sort {
+    #[default]
+    Player,
+    Monster,
+    Object,
+}
+
+/// What becomes of a running attack that needs to land: on `frame` it goes on at
+/// `then` if it did, and else ends in one of the fighter's own motions.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DashMiss {
+    pub frame: usize,
+    pub then: usize,
+    pub motion: u8,
+    pub speed: f32,
+    pub brake: f32,
+}
+
+impl DashMiss {
+    fn read(n: &[f64]) -> Option<Self> {
+        let &[frame, then, motion, speed, brake] = n else { return None };
+        Some(Self { frame: frame as usize, then: then as usize, motion: motion as u8, speed: speed as f32, brake: brake as f32 })
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Body {
+    pub name: String,
+    pub sort: Sort,
+    /// Its number in the list of monsters or objects, or a player's job.
+    pub index: i32,
+    pub categories: Vec<String>,
+    pub scripts: Scripts,
+    /// Which motion each replacing script is.
+    pub extras: HashMap<String, Motion>,
+    /// Attack infos that scripts switch to, by file.
+    pub other_attacks: HashMap<String, Arc<AttackInfo>>,
+    pub object: Option<Arc<Object>>,
+    /// How far it blocks to each side and in depth.
+    pub reach: [f32; 2],
+    /// How high above the ground it hovers.
+    pub floats: f32,
+    /// What it shouts when it first notices someone.
+    pub alarm: Option<String>,
+    pub clips: HashMap<Motion, Clip>,
+    pub attacks: HashMap<Motion, Arc<AttackInfo>>,
+    pub weapon_hit: Option<WeaponHit>,
+    /// For those who shoot instead of striking.
+    pub gun: Option<Arc<GunKit>>,
+    pub combo_frames: Vec<usize>,
+    /// Speed and slowdown of an attack's step, then the same with forward held.
+    pub attack_step: [f32; 4],
+    /// A running attack comes to a halt over this many frames.
+    pub dash_brake: usize,
+    pub dash_miss: Option<DashMiss>,
+    /// Frames of `jump`: take off, start falling, land.
+    pub jump_frames: [usize; 3],
+    /// Frames of `down`: falling, on the ground.
+    pub down_frames: [usize; 2],
+    pub stats: Stats,
+    /// Monsters only.
+    pub habits: Option<Habits>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Habits {
+    pub sight: f32,
+    /// 0 to 100: how readily it goes for a target.
+    pub warlike: f32,
+    pub attack_delay_ms: f32,
+    /// Attacks that can actually hit, for monsters that choose by weight.
+    pub attacks: Vec<Choice>,
+    pub superarmor_on_attack: bool,
+    /// Decision trees, for monsters that have them.
+    pub minds: Option<Arc<Minds>>,
+    pub think_ms: f32,
+    pub move_think_ms: f32,
+    pub cooldowns: Vec<f32>,
+    pub keep_distance: f32,
+    pub turns_to_target: bool,
+    pub keep_range: [f32; 4],
+    pub looks: Looks,
+    /// Percent chance to follow the movement plan, and how often that is rolled.
+    pub obedience: f32,
+    pub obedience_ms: f32,
+    /// How much each thing about a target counts, in the order of `TARGETING`.
+    pub targeting: [f32; TARGETING.len()],
+    pub throws: Vec<Throw>,
+    pub leaps: Vec<Leap>,
+}
+
+/// An attack of an older monster and when to use it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    pub attack: u8,
+    pub weight: f32,
+    /// Far and near to the front, back, above and below, if the script says so.
+    pub area: Option<[f32; 8]>,
+}
+
+type Cache<K, V> = Mutex<HashMap<K, Arc<V>>>;
+
+/// Keep what was loaded. Two threads may load the same thing once each; that is harmless.
+fn cached<K: Eq + Hash, V>(cache: &Cache<K, V>, key: K, load: impl FnOnce() -> Result<V>) -> Result<Arc<V>> {
+    if let Some(found) = cache.lock().expect("loading never panics").get(&key) {
+        return Ok(found.clone());
+    }
+    let loaded = Arc::new(load()?);
+    cache.lock().expect("loading never panics").insert(key, loaded.clone());
+    Ok(loaded)
+}
+
+/// Loads bodies and remembers the files they share.
+pub struct Library {
+    pub content: Arc<Content>,
+    pub tables: Tables,
+    pub monsters: dfo_data::List,
+    pub objects: dfo_data::List,
+    pub characters: dfo_data::List,
+    voices: HashMap<i32, Voices>,
+    bodies: Cache<(Sort, i32, u32, usize), Body>,
+    minds: Cache<(i32, usize), Minds>,
+    particles: Cache<String, Particle>,
+}
+
+impl Library {
+    pub fn new(content: Arc<Content>) -> Result<Self> {
+        Ok(Self {
+            tables: Tables::load(&content)?,
+            monsters: content.list("monster/monster.usa.lst")?,
+            objects: content.list("passiveobject/passiveobject.usa.lst")?,
+            characters: content.list("character/character.usa.lst")?,
+            voices: Voices::of_monsters(&content),
+            bodies: Cache::default(),
+            minds: Cache::default(),
+            particles: Cache::default(),
+            content,
+        })
+    }
+
+    fn clips<'a>(
+        &self,
+        files: impl Iterator<Item = (Motion, &'a str)>,
+        worn: &[(EquipLayer, bool)],
+    ) -> Result<HashMap<Motion, Clip>> {
+        let mut clips = HashMap::new();
+        for (motion, file) in files {
+            // A few shipped scripts name animations that were never shipped.
+            if self.content.exists(file) {
+                clips.insert(motion, Clip::new(&Ani::load(&self.content, file)?));
+            }
+        }
+        // A weapon's swing carries the attack boxes; take them from one layer
+        // only, since front and back layers repeat the same box.
+        for (layer, _) in worn.iter().filter(|(_, weapon)| *weapon) {
+            for (motion, file) in motion_files(&layer.motions, &layer.attack_motions, &layer.etc_motions) {
+                let Some(clip) = clips.get_mut(&motion).filter(|_| self.content.exists(file)) else { continue };
+                let swing = Ani::load(&self.content, file)?;
+                for (frame, extra) in clip.frames.iter_mut().zip(&swing.frames) {
+                    if frame.hits.is_empty() {
+                        frame.hits.clone_from(&extra.attack_boxes);
+                    }
+                }
+            }
+        }
+        Ok(clips)
+    }
+
+    pub fn particle(&self, file: &str) -> Result<Arc<Particle>> {
+        cached(&self.particles, file.to_owned(), || Particle::load(&self.content, file))
+    }
+
+    /// Add the scripts, and what they can switch to.
+    fn script(&self, body: &mut Body, scripts: Scripts) -> Result<()> {
+        let extras = extra_scripts(&self.content, &scripts);
+        let names = extras.iter().enumerate().map(|(i, (file, _))| (file.clone(), Motion::Extra(i as u8)));
+        body.extras = names.collect();
+        let extra = extras.into_iter().enumerate().map(|(i, (_, action))| (Motion::Extra(i as u8), action));
+        body.scripts = scripts.into_iter().chain(extra).collect();
+        let files = body.scripts.iter().filter(|(m, _)| !body.clips.contains_key(m));
+        let files: Vec<_> = files.filter_map(|(m, a)| Some((*m, a.ani.clone()?))).collect();
+        body.clips.extend(self.clips(files.iter().map(|(m, f)| (*m, f.as_str())), &[])?);
+        // Some actions have no animation and only start something else.
+        if let Some(still) = body.clips.get(&Motion::Waiting).cloned() {
+            for motion in body.scripts.keys() {
+                body.clips.entry(*motion).or_insert_with(|| still.clone());
+            }
+        }
+        for (motion, action) in &body.scripts {
+            body.attacks.extend(self.attack(&action.attack).map(|a| (*motion, a)));
+            for command in action.behaviors.iter().flatten() {
+                if let Command::ChangeAttack(Some(file)) = command {
+                    let attack = self.attack(&Some(file.clone()));
+                    body.other_attacks.extend(attack.map(|a| (file.clone(), a)));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn attack(&self, file: &Option<String>) -> Option<Arc<AttackInfo>> {
+        let file = file.as_ref().filter(|f| self.content.exists(f))?;
+        AttackInfo::load(&self.content, file).ok().map(Arc::new)
+    }
+
+    pub fn player(&self, job: i32, grow_type: usize, level: u32, worn: &[Equipment]) -> Result<Body> {
+        let file = self.characters.get(&job).with_context(|| format!("no character class {job}"))?;
+        let c = Character::load(&self.content, file)?;
+        let layers: Vec<_> =
+            worn.iter().flat_map(|e| e.layers.iter().map(|l| (l.clone(), e.slot == "weapon"))).collect();
+        let clips = self.clips(motion_files(&c.motions, &c.attack_motions, &c.etc_motions), &layers)?;
+
+        let mut attacks = HashMap::new();
+        let mut add = |motion, file: &Option<String>| attacks.extend(self.attack(file).map(|a| (motion, a)));
+        add(Motion::JumpAttack, &c.jump_attack);
+        add(Motion::DashAttack, &c.dash_attack);
+        c.attacks.iter().enumerate().for_each(|(i, f)| add(Motion::Attack(i as u8), f));
+
+        let mut s = c.stats_at(level, grow_type);
+        worn.iter().for_each(|e| s.add_scaled(&e.stats, 1.0));
+        let get = |stat: &str| s.get(stat) as f32;
+        let weapon = worn.iter().find(|e| e.slot == "weapon");
+        let swing = |stat: &str| {
+            weapon.and_then(|w| w.ranges.get(stat)).map_or((0.0, 0.0), |&(low, high)| (low as f32, high as f32))
+        };
+        let all = get("all elemental resistance");
+        let stats = Stats {
+            level,
+            hp_max: get("hp max"),
+            mp_max: get("mp max"),
+            hp_regen: get("hp regen speed"),
+            mp_regen: get("mp regen speed"),
+            strength: get("physical attack"),
+            vitality: get("physical defense"),
+            intelligence: get("magical attack"),
+            spirit: get("magical defense"),
+            physical_attack: swing("equipment physical attack"),
+            magical_attack: swing("equipment magical attack"),
+            physical_defense: get("equipment physical defense"),
+            magical_defense: get("equipment magical defense"),
+            physical_critical: get("physical critical hit"),
+            magical_critical: get("magical critical hit"),
+            weapon_level: weapon.map_or(0, |w| w.grade),
+            resistance: ["fire", "water", "dark", "light"].map(|e| get(&format!("{e} resistance")) + all),
+            tolerance: Status::ALL.map(|(_, name)| get(&format!("{name} resistance")) + get("all activestatus resistance")),
+            move_speed: get("move speed"),
+            attack_speed: get("attack speed"),
+            cast_speed: get("cast speed"),
+            hit_recovery: get("hit recovery"),
+            jump_power: get("jump power"),
+            weight: get("weight"),
+            carries: get("inventory limit"),
+        };
+        // Anything the original keeps in code lives in our own class files.
+        let class = format!("remake/class/{}.cls", normalize_job(&c.job));
+        let class = self.content.script(&class).unwrap_or_default();
+        let step = class.numbers("attack step").unwrap_or_default();
+        let gun = weapon.map(|w| GunKit::load(&self.content, &class, w)).transpose()?.flatten();
+        let hit = c.weapon_hits.get(weapon.map_or(0, |w| w.sub_type as usize)).cloned();
+        Ok(Body {
+            name: c.job,
+            reach: c.width.map(|w| w / 2.0),
+            attacks,
+            weapon_hit: hit,
+            gun,
+            combo_frames: class.numbers("combo frames").unwrap_or_default().iter().map(|&f| f as usize).collect(),
+            attack_step: std::array::from_fn(|i| step.get(i).copied().unwrap_or(0.0) as f32),
+            dash_brake: class.numbers("dash attack brake").and_then(|n| n.first().copied()).unwrap_or(0.0) as usize,
+            dash_miss: class.numbers("dash attack miss").and_then(|n| DashMiss::read(&n)),
+            stats,
+            ..Body::with_clips(clips)
+        })
+    }
+
+    /// `difficulty` is 0 (normal) to 3 (king).
+    pub fn monster(&self, index: i32, level: u32, difficulty: usize) -> Result<Arc<Body>> {
+        let key = (Sort::Monster, index, level, difficulty);
+        cached(&self.bodies, key, || self.load_monster(index, level, difficulty))
+    }
+
+    /// Something thrown or left behind. It hits as hard as whoever made it, so
+    /// its own stats only matter if nobody did.
+    pub fn object(&self, index: i32, level: u32) -> Result<Arc<Body>> {
+        cached(&self.bodies, (Sort::Object, index, level, 0), || self.load_object(index, level))
+    }
+
+    fn load_object(&self, index: i32, level: u32) -> Result<Body> {
+        let file = self.objects.get(&index).with_context(|| format!("no object {index}"))?;
+        let o = Object::load(&self.content, file)?;
+        let waiting = o.ani.as_deref().map(|f| (Motion::Waiting, f));
+        let etc = o.etc_anis.iter().enumerate().filter_map(|(i, f)| Some((Motion::Etc(i as u8), f.as_deref()?)));
+        let clips = self.clips(waiting.into_iter().chain(etc), &[])?;
+        let mut attacks: HashMap<_, _> = self.attack(&o.attack).map(|a| (Motion::Waiting, a)).into_iter().collect();
+        for (i, file) in o.etc_attacks.iter().enumerate() {
+            attacks.extend(self.attack(file).map(|a| (Motion::Etc(i as u8), a)));
+        }
+        let base = self.tables.monster(level);
+        let stats = Stats {
+            level,
+            hp_max: o.hp_max.unwrap_or(1.0),
+            strength: base.strength as f32,
+            intelligence: base.intelligence as f32,
+            physical_attack: (base.physical_attack as f32, base.physical_attack as f32),
+            magical_attack: (base.magical_attack as f32, base.magical_attack as f32),
+            weapon_level: level,
+            move_speed: 1000.0,
+            attack_speed: 1000.0,
+            cast_speed: 1000.0,
+            weight: 60_000.0,
+            carries: 0.0,
+            ..Stats::default()
+        };
+        let mut body = Body {
+            name: o.name.clone(),
+            sort: Sort::Object,
+            index,
+            reach: o.width.map(|w| w / 2.0),
+            attacks,
+            stats,
+            ..Body::with_clips(clips)
+        };
+        self.script(&mut body, object_scripts(&o))?;
+        body.object = Some(Arc::new(o));
+        Ok(body)
+    }
+
+    fn load_monster(&self, index: i32, level: u32, difficulty: usize) -> Result<Body> {
+        let file = self.monsters.get(&index).with_context(|| format!("no monster {index}"))?;
+        let m = Monster::load(&self.content, file)?;
+        let mut layers = Vec::new();
+        for item in &m.equipment {
+            let path = format!("equipment/{item}");
+            if self.content.exists(&path) {
+                let item = Equipment::load(&self.content, &path)?;
+                layers.extend(item.layers.into_iter().map(|l| (l, item.slot == "weapon")));
+            }
+        }
+        let clips = self.clips(motion_files(&m.motions, &m.attack_motions, &m.etc_motions), &layers)?;
+        let attacks: HashMap<_, _> = m
+            .attacks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| Some((Motion::Attack(i as u8), self.attack(f)?)))
+            .collect();
+        let hard: &Difficulty = &self.tables.difficulty[difficulty.min(3)];
+        let scripts = monster_scripts(&m);
+        let attacks_by_script = |i: usize| scripts.contains_key(&Motion::Attack(i as u8));
+        let usable = (0..m.attack_motions.len()).filter_map(|i| {
+            let motion = Motion::Attack(i as u8);
+            let can_hit = clips.get(&motion)?.frames.iter().any(|f| !f.hits.is_empty());
+            let row = m.attack_kinds.get(i);
+            let weight = row.and_then(|row| row.first()).copied().unwrap_or(1.0) as f32;
+            let area = row.and_then(|row| row.get(4..12)).map(|r| std::array::from_fn(|i| r[i] as f32));
+            let throws = m.throws.iter().any(|t| t.attack == i);
+            let works = attacks_by_script(i) || throws || (can_hit && attacks.contains_key(&motion));
+            works.then_some(Choice { attack: i as u8, weight, area })
+        });
+        let files = m.minds.get(difficulty.min(m.minds.len().saturating_sub(1)));
+        let minds = files.map(|files| cached(&self.minds, (index, difficulty), || files.load(&self.content))).transpose()?;
+        let habits = Habits {
+            sight: (m.sight + hard.add_sight) as f32,
+            warlike: (m.intelligence.map_or(m.warlike, |i| i[0].into()) + hard.add_warlike) as f32,
+            attack_delay_ms: m.attack_delay as f32,
+            attacks: usable.collect(),
+            superarmor_on_attack: m.superarmor_on_attack,
+            minds,
+            think_ms: m.think_ms,
+            move_think_ms: m.move_think_ms,
+            cooldowns: m.cooldowns.clone(),
+            keep_distance: m.keep_distance,
+            turns_to_target: m.turns_to_target,
+            keep_range: m.keep_range,
+            looks: m.looks,
+            obedience: m.intelligence.map_or(100.0, |i| i[1]),
+            obedience_ms: m.intelligence.map_or(1000.0, |i| i[2]),
+            targeting: m.targeting,
+            throws: m.throws.clone(),
+            leaps: m.leaps.clone(),
+        };
+        let mut body = Body {
+            name: m.name.clone(),
+            sort: Sort::Monster,
+            index,
+            categories: m.categories.clone(),
+            reach: m.width.map(|w| w / 2.0),
+            floats: m.floating_height,
+            alarm: self.voices.get(&index).and_then(|v| v.get("find")).map(str::to_owned),
+            attacks,
+            stats: self.monster_stats(&m, level, hard),
+            habits: Some(habits),
+            ..Body::with_clips(clips)
+        };
+        if let Some([_, falling, _, _, lying]) = m.lie_frames {
+            body.down_frames = [falling, lying];
+        }
+        self.script(&mut body, scripts)?;
+        Ok(body)
+    }
+
+    fn monster_stats(&self, m: &Monster, level: u32, hard: &Difficulty) -> Stats {
+        let base = self.tables.monster(level);
+        // `[ability category]` lists percentages of, or additions to, the level's own value.
+        let ability = |stat: &str, value: f64| -> f32 {
+            m.abilities.iter().filter(|(name, ..)| name == stat).fold(value, |v, (_, op, n)| match op {
+                '*' => v * n / 100.0,
+                _ => v + n,
+            }) as f32
+        };
+        let own = |stat: &str, default: f64| m.stat(stat, level).unwrap_or(default);
+        let flat = |v: f32| (v, v);
+        let (attack, defense) = (hard.rate_attack, hard.rate_defense);
+        Stats {
+            level,
+            hp_max: ability("hp max", base.hp * hard.rate_hp).floor(),
+            mp_max: ability("mp max", base.mp),
+            hp_regen: own("hp regen speed", 0.0) as f32,
+            mp_regen: own("mp regen speed", 0.0) as f32,
+            strength: ability("physical attack", base.strength),
+            vitality: ability("physical defense", base.vitality),
+            intelligence: ability("magical attack", base.intelligence),
+            spirit: ability("magical defense", base.spirit),
+            physical_attack: flat(ability("equipment physical attack", base.physical_attack * attack)),
+            magical_attack: flat(ability("equipment magical attack", base.magical_attack * attack)),
+            physical_defense: ability("equipment physical defense", base.physical_defense * defense),
+            magical_defense: ability("equipment magical defense", base.magical_defense * defense),
+            physical_critical: 0.0,
+            magical_critical: 0.0,
+            weapon_level: level,
+            resistance: ["fire", "water", "dark", "light"]
+                .map(|e| own(&format!("{e} resistance"), 0.0) as f32),
+            tolerance: Status::ALL
+                .map(|(_, name)| (own(&format!("{name} resistance"), 0.0) + hard.add_status_resistance) as f32),
+            move_speed: (own("move speed", 1000.0) + hard.add_move_speed) as f32,
+            attack_speed: (own("attack speed", 1000.0) * hard.rate_attack_speed) as f32,
+            cast_speed: own("cast speed", 1000.0) as f32,
+            hit_recovery: (own("hit recovery", 0.0) + hard.add_hit_recovery) as f32,
+            jump_power: own("jump power", 0.0) as f32,
+            weight: own("weight", 60_000.0) as f32,
+            carries: 0.0,
+        }
+    }
+}
+
+impl Body {
+    fn with_clips(clips: HashMap<Motion, Clip>) -> Self {
+        let holds = |motion| clips.get(&motion).map(|c| c.after_holds().collect::<Vec<_>>()).unwrap_or_default();
+        let at = |frames: &[usize], i: usize| frames.get(i).or(frames.last()).copied().unwrap_or(0);
+        let (jump, down) = (holds(Motion::Jump), holds(Motion::Down));
+        Self {
+            jump_frames: [1, at(&jump, 0), at(&jump, 1)],
+            down_frames: [at(&down, 0), at(&down, 1)],
+            clips,
+            ..Self::default()
+        }
+    }
+}

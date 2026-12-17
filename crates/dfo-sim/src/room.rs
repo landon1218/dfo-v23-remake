@@ -1,0 +1,820 @@
+//! A room: ground, fighters and the fixed-rate step that moves them and settles hits.
+
+use crate::{
+    actor::{Actor, Id, State, Swing, overlap},
+    ai::Mind,
+    body::{Library, Motion, Sort},
+    rules::{Damage, GRAVITY, Rng, damage, hit_stun_ms},
+    score::{Feats, OVERKILL},
+    script::{Arrival, NEUTRAL},
+    status::Status,
+};
+use anyhow::{Context, Result};
+use dfo_data::{
+    AttackInfo, CELL, Clause, Content, DamageType, Direction, Element, End, Happening, HitKind, Map, Pass, Reaction, Strike,
+    TILE_COLUMNS, Tile, WeaponHit,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap, HashMap},
+    f32::consts::{PI, TAU},
+    sync::Arc,
+};
+
+pub const TICKS_PER_SECOND: u32 = 60;
+pub const TICK: f32 = 1.0 / TICKS_PER_SECOND as f32;
+
+/// Where fighters may stand.
+#[derive(Debug, Clone, Default)]
+pub struct Ground {
+    columns: usize,
+    rows: usize,
+    cells: Vec<u8>,
+    /// Towns list rectangles (x, y, width, height) instead of cells.
+    areas: Vec<[f32; 4]>,
+}
+
+impl Ground {
+    pub fn load(content: &Content, map: &Map) -> Result<Self> {
+        let tiles = map.tiles.iter().map(|t| Tile::load(content, t)).collect::<Result<Vec<_>>>()?;
+        let below = map.extended_tiles.iter().map(|t| Tile::load(content, t)).collect::<Result<Vec<_>>>()?;
+        let height = |t: Option<&Tile>| t.map_or(0, |t| t.pass.len().div_ceil(TILE_COLUMNS));
+        // Extended tiles fill further rows of the same width under the main ones.
+        let mut bands = vec![(&tiles[..], height(tiles.first()))];
+        bands.extend(below.chunks(tiles.len().max(1)).map(|band| (band, height(band.first()))));
+        let (columns, rows) = (tiles.len() * TILE_COLUMNS, bands.iter().map(|(_, rows)| rows).sum());
+        let mut cells = Vec::with_capacity(columns * rows);
+        for (band, rows) in bands {
+            for row in 0..rows {
+                for column in 0..columns {
+                    cells.push(band.get(column / TILE_COLUMNS).map_or(2, |t| t.cell(column % TILE_COLUMNS, row)));
+                }
+            }
+        }
+        Ok(Self { columns, rows, cells, areas: map.walk_rects.clone() })
+    }
+
+    /// A plain floor for tests.
+    pub fn open(width: f32, depth: f32) -> Self {
+        Self { areas: vec![[0.0, 0.0, width, depth]], ..Self::default() }
+    }
+
+    pub fn width(&self) -> f32 {
+        self.columns as f32 * CELL[0]
+    }
+
+    pub fn fits(&self, at: [f32; 2], reach: [f32; 2], flying: bool) -> bool {
+        if !self.areas.is_empty() {
+            let inside = |r: &[f32; 4]| at[0] >= r[0] && at[1] >= r[1] && at[0] <= r[0] + r[2] && at[1] <= r[1] + r[3];
+            return self.areas.iter().any(inside);
+        }
+        let span = |axis: usize, count: usize| {
+            let cell = |v: f32| (v / CELL[axis]).floor().clamp(0.0, count.saturating_sub(1) as f32) as usize;
+            cell(at[axis] - reach[axis])..=cell(at[axis] + reach[axis])
+        };
+        let limit = u8::from(flying);
+        at[0] - reach[0] >= 0.0
+            && at[0] + reach[0] <= self.width()
+            && span(1, self.rows)
+                .all(|row| span(0, self.columns).all(|col| self.cells[row * self.columns + col] <= limit))
+    }
+}
+
+impl Ground {
+    /// The closest place to `at` where something this wide can stand.
+    pub fn nearest_free(&self, at: [f32; 2], reach: [f32; 2]) -> [f32; 2] {
+        if self.fits(at, reach, false) {
+            return at;
+        }
+        let far = |p: &[f32; 2]| (p[0] - at[0]).hypot(p[1] - at[1]);
+        if !self.areas.is_empty() {
+            let into = |r: &[f32; 4]| [at[0].clamp(r[0], r[0] + r[2]), at[1].clamp(r[1], r[1] + r[3])];
+            return self.areas.iter().map(into).min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(at);
+        }
+        let start = [at[0].clamp(reach[0], (self.width() - reach[0]).max(reach[0])), at[1]];
+        // Outwards in rings, one cell at a time.
+        for ring in 0..60_i32 {
+            let around = (-ring..=ring).flat_map(|i| [[i, -ring], [i, ring], [-ring, i], [ring, i]]);
+            let spots = around.map(|[x, y]| [start[0] + x as f32 * CELL[0], start[1] + y as f32 * CELL[1]]);
+            let free = spots.filter(|p| self.fits(*p, reach, false));
+            if let Some(spot) = free.min_by(|a, b| far(a).total_cmp(&far(b))) {
+                return spot;
+            }
+        }
+        at
+    }
+
+    fn clear(&self, from: [f32; 2], to: [f32; 2], reach: [f32; 2], flying: bool) -> bool {
+        let steps = ((to[0] - from[0]).abs() / CELL[0]).max((to[1] - from[1]).abs() / CELL[1]).ceil().max(1.0);
+        (1..=steps as u32).all(|i| {
+            let t = i as f32 / steps;
+            self.fits([from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t], reach, flying)
+        })
+    }
+
+    /// Corners to walk around on the way to a place, ending there or as near as possible.
+    pub fn path(&self, from: [f32; 2], to: [f32; 2], reach: [f32; 2], flying: bool) -> Vec<[f32; 2]> {
+        if !self.areas.is_empty() || self.clear(from, to, reach, flying) {
+            return vec![to];
+        }
+        let cell = |p: [f32; 2]| [(p[0] / CELL[0]).floor() as i32, (p[1] / CELL[1]).floor() as i32];
+        let middle = |c: [i32; 2]| [(c[0] as f32 + 0.5) * CELL[0], (c[1] as f32 + 0.5) * CELL[1]];
+        let goal = cell(if flying { to } else { self.nearest_free(to, reach) });
+        let start = cell(from);
+        let guess = |c: [i32; 2]| {
+            let [x, y] = [(c[0] - goal[0]).unsigned_abs(), (c[1] - goal[1]).unsigned_abs()];
+            10 * x.max(y) + 4 * x.min(y)
+        };
+        let mut open = BinaryHeap::from([(Reverse(guess(start)), start)]);
+        let mut known: HashMap<[i32; 2], (u32, [i32; 2])> = HashMap::from([(start, (0, start))]);
+        let mut best = start;
+        for _ in 0..3000 {
+            let Some((_, at)) = open.pop() else { break };
+            if guess(at) < guess(best) {
+                best = at;
+            }
+            if at == goal {
+                break;
+            }
+            let cost = known[&at].0;
+            for (x, y) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
+                let next = [at[0] + x, at[1] + y];
+                let cost = cost + if x != 0 && y != 0 { 14 } else { 10 };
+                let shorter = known.get(&next).is_none_or(|(old, _)| cost < *old);
+                if shorter && self.fits(middle(next), reach, flying) {
+                    known.insert(next, (cost, at));
+                    open.push((Reverse(cost + guess(next)), next));
+                }
+            }
+        }
+        let mut cells = vec![best];
+        while let Some((_, before)) = cells.last().and_then(|c| known.get(c)).filter(|(cost, _)| *cost > 0) {
+            cells.push(*before);
+        }
+        cells.reverse();
+        // Keep only where it has to turn.
+        let mut out: Vec<[f32; 2]> = Vec::new();
+        let mut at = from;
+        for pair in cells.windows(2) {
+            if !self.clear(at, middle(pair[1]), reach, flying) {
+                at = middle(pair[0]);
+                out.push(at);
+            }
+        }
+        out.push(middle(best));
+        out
+    }
+}
+
+/// Something to see or hear that changes nothing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Show {
+    Shake { power: f32, ms: f32 },
+    /// Fade in, hold and fade out in ms, strength in percent, colour.
+    Flash([f32; 7]),
+    Particle { file: String, pos: [f32; 3], left: bool },
+    /// An animation that plays once in a place.
+    Animation { file: String, pos: [f32; 3], left: bool },
+    Sound(String),
+    Say(String),
+    Tint { colour: [f32; 4], size: Option<f32>, change_ms: f32, life_ms: f32 },
+    Outline(Option<[f32; 4]>),
+    /// A circle where something is about to appear.
+    Warning { at: [f32; 3], size: f32, ms: f32 },
+    /// A bar over its head for this long.
+    Casting(f32),
+}
+
+/// What a hit leaves to be seen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Spark {
+    /// `None` leaves no mark.
+    pub cut: Option<bool>,
+    pub slant: Slant,
+    pub glow: Glow,
+    pub blood: bool,
+    /// The target was in the middle of its own attack.
+    pub counter: bool,
+    /// Which way the blow went.
+    pub left: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Slant {
+    Up,
+    #[default]
+    Level,
+    Down,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Glow {
+    #[default]
+    None,
+    /// Magic without an element.
+    Magic,
+    Fire,
+    Water,
+    Dark,
+    Light,
+}
+
+impl Spark {
+    fn new(info: &AttackInfo, weapon: Option<&WeaponHit>, counter: bool, left: bool) -> Self {
+        let strike = info.strike.or(weapon.map(|w| if w.cut { Strike::Cut } else { Strike::Blow }));
+        Self {
+            cut: strike.filter(|s| *s != Strike::Other).map(|s| s == Strike::Cut),
+            slant: match info.direction {
+                Direction::LiftUp => Slant::Up,
+                Direction::Horizon => Slant::Level,
+                Direction::Down => Slant::Down,
+            },
+            glow: match info.element {
+                Element::Fire => Glow::Fire,
+                Element::Water => Glow::Water,
+                Element::Dark => Glow::Dark,
+                Element::Light => Glow::Light,
+                Element::None if info.kind == HitKind::Magical => Glow::Magic,
+                Element::None => Glow::None,
+            },
+            blood: info.blood || (info.strike.is_none() && weapon.is_some_and(|w| w.blood)),
+            counter,
+            left,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Event {
+    /// `by` is whoever is behind it, also when a bullet or the like of theirs did it (`thrown`).
+    Hit {
+        by: Id,
+        thrown: bool,
+        to: Id,
+        amount: f32,
+        critical: bool,
+        at: [f32; 3],
+        spark: Spark,
+        feats: Feats,
+        sound: Option<String>,
+    },
+    /// Lost health without being hit.
+    Hurt { to: Id, amount: f32 },
+    Status { id: Id, status: Status, ms: f32 },
+    /// Health or mana from an item. It comes bit by bit.
+    Recovered { id: Id, mana: bool, amount: f32 },
+    Died { id: Id, by: Id },
+    /// The room made or summoned this one.
+    Arrived { id: Id },
+    /// Taken out of the room.
+    Gone { id: Id },
+    Show { by: Id, show: Show },
+}
+
+/// Numbers for what the room makes itself, so they never clash with the server's.
+const OWN_IDS: Id = 0x8000_0000;
+/// How long a dead monster lies there.
+const CORPSE_MS: f32 = 5000.0;
+
+pub struct Room {
+    pub ground: Ground,
+    pub actors: BTreeMap<Id, Actor>,
+    pub events: Vec<Event>,
+    pub tick: u64,
+    /// Where summoned monsters and thrown objects are looked up. Without it nothing is made.
+    pub library: Option<Arc<Library>>,
+    /// Of the dungeon, for what is summoned: 0 to 3.
+    pub difficulty: usize,
+    pub(crate) arrivals: Vec<Arrival>,
+    pub(crate) minds: BTreeMap<Id, Mind>,
+    pub(crate) rng: Rng,
+    next_id: Id,
+}
+
+/// Something in the way of those who cannot pass.
+struct Block {
+    id: Id,
+    pos: [f32; 2],
+    reach: [f32; 2],
+    pass: Pass,
+}
+
+impl Block {
+    fn touches(&self, at: [f32; 2], reach: [f32; 2]) -> bool {
+        (0..2).all(|i| (at[i] - self.pos[i]).abs() < self.reach[i] + reach[i])
+    }
+}
+
+impl Room {
+    pub fn new(ground: Ground, seed: u32) -> Self {
+        Self {
+            ground,
+            actors: BTreeMap::new(),
+            events: Vec::new(),
+            tick: 0,
+            library: None,
+            difficulty: 0,
+            arrivals: Vec::new(),
+            minds: BTreeMap::new(),
+            rng: Rng(seed),
+            next_id: OWN_IDS,
+        }
+    }
+
+    /// A room where monsters can summon and throw things.
+    pub fn with_library(mut self, library: Arc<Library>, difficulty: usize) -> Self {
+        (self.library, self.difficulty) = (Some(library), difficulty);
+        self
+    }
+
+    pub fn fresh_id(&mut self) -> Id {
+        self.next_id += 1;
+        self.next_id - 1
+    }
+
+    pub(crate) fn clock_ms(&self) -> f32 {
+        self.tick as f32 * TICK * 1000.0
+    }
+
+    pub fn add(&mut self, mut actor: Actor) {
+        if actor.body.habits.is_some() {
+            self.minds.insert(actor.id, Mind::new(&mut self.rng));
+        }
+        if actor.sort() != Sort::Player {
+            actor.start_script();
+        }
+        self.actors.insert(actor.id, actor);
+    }
+
+    /// Put something into the room that nobody threw, such as a barrel or a trap of the map.
+    pub fn place(&mut self, index: i32, level: u32, pos: [f32; 3]) -> Result<Id> {
+        let library = self.library.clone().context("the room has no library")?;
+        let body = library.object(index, level)?;
+        let team = body.object.as_ref().and_then(|o| o.team).map_or(NEUTRAL, |t| t.clamp(0, 255) as u8);
+        let id = self.fresh_id();
+        let pos = [pos[0], pos[1], pos[2] + body.object.as_ref().map_or(0.0, |o| o.floating_height)];
+        self.add(Actor::new(id, team, body, pos));
+        Ok(id)
+    }
+
+    pub fn remove(&mut self, id: Id) -> Option<Actor> {
+        self.minds.remove(&id);
+        self.actors.remove(&id)
+    }
+
+    /// Monsters that still have to be beaten.
+    pub fn enemies_left(&self, team: u8) -> usize {
+        let coming = self.arrivals.iter().filter(|a| a.sort == Sort::Monster && a.team != team).count();
+        let here = self.actors.values().filter(|a| a.sort() == Sort::Monster && a.team != team && a.alive()).count();
+        here + coming
+    }
+
+    pub fn step(&mut self) {
+        let dt_ms = TICK * 1000.0;
+        self.tick += 1;
+        self.welcome(dt_ms);
+        self.think(dt_ms);
+        self.home_in();
+        self.take_aim();
+        self.move_all(dt_ms);
+        self.fire();
+        self.launch();
+        self.hold(dt_ms);
+        self.throw_by_table();
+        self.run_scripts(dt_ms);
+        self.settle_hits();
+        self.run_ailments(dt_ms);
+        self.end_lives(dt_ms);
+    }
+
+    fn move_all(&mut self, dt_ms: f32) {
+        let solid = |a: &&Actor| a.alive() && a.body.object.as_ref().is_some_and(|o| o.pass != Pass::All);
+        let block = |a: &Actor| Block {
+            id: a.id,
+            pos: [a.pos[0], a.pos[1]],
+            reach: a.reach,
+            pass: a.body.object.as_ref().map_or(Pass::All, |o| o.pass),
+        };
+        let blocks: Vec<Block> = self.actors.values().filter(solid).map(block).collect();
+        for actor in self.actors.values_mut() {
+            actor.step(TICK);
+            let flying = actor.airborne() || actor.body.floats > 0.0;
+            let reach = actor.reach;
+            let from = [actor.pos[0], actor.pos[1]];
+            let frozen = actor.freeze_ms > 0.0;
+            let mut go = [0, 1].map(|axis| if frozen { 0.0 } else { actor.vel[axis] * TICK });
+            if actor.drift.1 > 0.0 {
+                actor.drift.1 -= dt_ms;
+                (0..2).for_each(|i| go[i] += actor.drift.0[i] * TICK);
+            }
+            actor.blocked = false;
+            if go == [0.0; 2] {
+                continue;
+            }
+            let object = actor.sort() == Sort::Object;
+            if object && !actor.minds_walls() {
+                (actor.pos[0], actor.pos[1]) = (from[0] + go[0], from[1] + go[1]);
+                continue;
+            }
+            let (id, team) = (actor.id, actor.team);
+            let in_way = |b: &&Block| {
+                b.id != id
+                    && !object
+                    && match b.pass {
+                        Pass::Fliers => !flying,
+                        Pass::Team(passes) => passes != team,
+                        Pass::Nobody => true,
+                        Pass::All => false,
+                    }
+            };
+            let free = |at: [f32; 2]| {
+                // What one is inside of already does not hold one back.
+                let walled = blocks.iter().filter(in_way).any(|b| b.touches(at, reach) && !b.touches(from, reach));
+                self.ground.fits(at, reach, flying) && !walled
+            };
+            let stuck = !self.ground.fits(from, reach, flying);
+            let mut to = from;
+            for axis in 0..2 {
+                let mut next = to;
+                next[axis] += go[axis];
+                // Someone already inside a wall may always walk, so nobody gets stuck.
+                if stuck || free(next) {
+                    to = next;
+                } else if go[axis] != 0.0 {
+                    actor.blocked = true;
+                }
+            }
+            (actor.pos[0], actor.pos[1]) = (to[0], to[1]);
+        }
+        let blocked = self.actors.values().filter(|a| a.blocked && a.waits_for(Happening::Blocked));
+        let blocked: Vec<Id> = blocked.map(|a| a.id).collect();
+        blocked.into_iter().for_each(|id| self.happens(id, Happening::Blocked, None));
+    }
+
+    /// Objects that steer towards someone.
+    fn home_in(&mut self) {
+        let homing = |a: &&Actor| a.alive() && a.body.object.as_ref().is_some_and(|o| o.homing.is_some());
+        let ids: Vec<Id> = self.actors.values().filter(homing).map(|a| a.id).collect();
+        for id in ids {
+            let Some(h) = self.actors[&id].body.object.as_ref().and_then(|o| o.homing) else { continue };
+            let goal = if h.to_me { self.actors[&id].master } else { self.target_of(id) };
+            let goal = goal.and_then(|g| self.actors.get(&g)).map(|g| g.pos);
+            let Some(a) = self.actors.get_mut(&id) else { continue };
+            let speed = (h.speed + h.acceleration * a.age_ms / 1000.0).max(0.0);
+            let ahead = if a.left { PI } else { 0.0 };
+            let mut heading = a.heading.unwrap_or(ahead + h.start.to_radians());
+            if let Some([x, y, _]) = goal {
+                let wanted = (y - a.pos[1]).atan2(x - a.pos[0]);
+                let turn = (wanted - heading + PI).rem_euclid(TAU) - PI;
+                if turn.abs() <= h.sight.to_radians() {
+                    let most = if h.turn > 0.0 { h.turn.to_radians() * TICK } else { f32::INFINITY };
+                    heading += turn.clamp(-most, most);
+                }
+            }
+            (a.heading, a.flight) = (Some(heading), None);
+            (a.vel[0], a.vel[1]) = (speed * heading.cos(), speed * heading.sin());
+            a.left = a.vel[0] < 0.0;
+        }
+    }
+
+    /// Older monsters list what their attacks throw, and which ones leap.
+    fn throw_by_table(&mut self) {
+        let mut arrivals = Vec::new();
+        let mut leaps = Vec::new();
+        for a in self.actors.values().filter(|a| a.freeze_ms <= 0.0) {
+            let (State::Attack(n), Some(habits)) = (a.state, a.body.habits.as_ref()) else { continue };
+            let reached = |frame: usize| a.run.passed.iter().any(|(f, _)| *f == frame);
+            for t in habits.throws.iter().filter(|t| t.attack == usize::from(n) && reached(t.frame)) {
+                let pos = [a.pos[0] + t.pos[0] * a.forward(), a.pos[1] + t.pos[1], a.pos[2] + t.pos[2]];
+                let arrival = Arrival {
+                    ms: 0.0,
+                    sort: Sort::Object,
+                    index: t.object,
+                    level: a.stats.level,
+                    team: a.team,
+                    pos,
+                    left: a.left,
+                    vel: [0.0; 3],
+                    path: None,
+                    life_ms: None,
+                    by: Some(a.id),
+                    shot: None,
+                };
+                let files: Vec<Option<String>> = if t.direct || t.particles.is_empty() {
+                    vec![None; t.count.max(1) as usize]
+                } else {
+                    t.particles.iter().cloned().map(Some).collect()
+                };
+                arrivals.extend(files.into_iter().map(|file| (file, arrival.clone())));
+            }
+            let leap = habits.leaps.iter().find(|l| l.attack == usize::from(n) && reached(l.frames[0]));
+            leaps.extend(leap.map(|l| (a.id, l.clone())));
+        }
+        for (file, arrival) in arrivals {
+            match file {
+                Some(file) => self.throw_out(&file, arrival),
+                None => self.arrivals.push(arrival),
+            }
+        }
+        for (id, leap) in leaps {
+            let goal = self.target_of(id).and_then(|t| self.actors.get(&t)).map(|t| t.pos);
+            let Some(a) = self.actors.get_mut(&id) else { continue };
+            let off = goal.map_or([leap.limit[0] * a.forward(), 0.0], |g| [g[0] - a.pos[0], g[1] - a.pos[1]]);
+            let off = [0, 1].map(|i| off[i].clamp(-leap.limit[i].abs(), leap.limit[i].abs()));
+            // Up and down again in the time the way takes.
+            let up = (2.0 * GRAVITY * leap.height.max(0.0)).sqrt();
+            let seconds = if up > 0.0 { 2.0 * up / GRAVITY } else { off[0].abs() / leap.speed.max(1.0) };
+            let seconds = seconds.max(TICK);
+            a.vel = [off[0] / seconds, off[1] / seconds, up];
+            a.lands_still = true;
+        }
+    }
+
+    fn settle_hits(&mut self) {
+        let mut hits = Vec::new();
+        for a in self.actors.values().filter(|a| a.freeze_ms <= 0.0 && !a.gone && !a.harmless) {
+            let Some(swing) = &a.swing else { continue };
+            let boxes: Vec<_> = a.clip_frame().into_iter().flat_map(|f| &f.hits).map(|b| a.place(b)).collect();
+            if boxes.is_empty() {
+                continue;
+            }
+            let turncoat = a.turncoat();
+            for t in self.actors.values() {
+                let wanted = if t.id == a.id {
+                    swing.info.hits_self
+                } else if t.team == a.team {
+                    swing.info.hits_friends || turncoat
+                } else {
+                    swing.info.hits_enemies
+                };
+                if !wanted || !t.alive() || t.gone || t.untouchable() || swing.done.contains(&t.id) {
+                    continue;
+                }
+                let touched = t.clip_frame().into_iter().flat_map(|f| &f.body).map(|b| t.place(b)).find_map(|body| {
+                    let hit = boxes.iter().find(|b| overlap(b, &body))?;
+                    // The middle of what the two boxes share.
+                    Some([0, 1, 2].map(|i| (hit[i][0].max(body[i][0]) + hit[i][1].min(body[i][1])) / 2.0))
+                });
+                hits.extend(touched.map(|at| (a.id, t.id, at)));
+            }
+        }
+        for (by, to, at) in hits {
+            // Something that stops at the first one it touches may have done so just now.
+            if self.actors.get(&by).is_some_and(|a| !a.gone) {
+                self.hit(by, to, at);
+            }
+        }
+    }
+
+    /// Whoever is behind it in the end: the one who threw it.
+    fn origin_of(&self, id: Id) -> Id {
+        let mut at = id;
+        for _ in 0..8 {
+            match self.actors.get(&at).filter(|a| a.sort() == Sort::Object).and_then(|a| a.master) {
+                Some(master) => at = master,
+                None => break,
+            }
+        }
+        at
+    }
+
+    /// Hit someone with one's current attack, wherever they are.
+    pub(crate) fn hurt(&mut self, to: Id, by: Id) {
+        let target = self.actors.get(&to).filter(|a| a.alive());
+        let Some(at) = target.map(|a| [a.pos[0], a.pos[1], a.pos[2] + 40.0]) else { return };
+        if let Some(a) = self.actors.get_mut(&by).filter(|a| a.swing.is_none()) {
+            a.swing = a.body.attacks.get(&a.motion).cloned().map(Swing::new);
+        }
+        self.hit(by, to, at);
+    }
+
+    fn hit(&mut self, by: Id, to: Id, at: [f32; 3]) {
+        let owner = self.origin_of(by);
+        let (Some(attacker), Some(target)) = (self.actors.get(&by), self.actors.get(&to)) else { return };
+        let Some(swing) = attacker.swing.clone() else { return };
+        let info = &swing.info;
+        // Whoever is blinded misses more often.
+        let missed = attacker.blur() > 0.0 && self.rng.percent(attacker.blur());
+        let Damage { amount, critical } = damage(info, swing.boost, &attacker.stats, &target.stats, &mut self.rng);
+        let weapon = attacker.weapon_hit.as_ref();
+        let stop = info.hit_stop.or(weapon.map(|w| w.hit_stop)).unwrap_or(0.0);
+        let stun = info.hit_delay.or(weapon.map(|w| w.hit_delay)).unwrap_or(1.0);
+        let forward = attacker.forward();
+        let spark = Spark::new(info, weapon, target.attacking(), attacker.left);
+        let feats = Feats {
+            aerial: target.state == State::Thrown && target.pos[2] >= 1.0,
+            counter: target.attacking(),
+            // Which way bullets came from counts, not how the shooter stands.
+            behind: target.left == attacker.left,
+            overkill: target.hp - amount <= -OVERKILL * target.stats.hp_max,
+        };
+        let variant = self.rng.below(2) as u8;
+        let goes_on = attacker.sort() != Sort::Object || attacker.piercing > self.rng.below(1000) as f32;
+        let sound = info.hit_sound.clone().or_else(|| attacker.hit_sound.clone());
+
+        if let Some(attacker) = self.actors.get_mut(&by) {
+            attacker.swing.as_mut().expect("checked above").done.push(to);
+            if missed {
+                return;
+            }
+            if attacker.sort() != Sort::Object {
+                attacker.freeze_ms = attacker.freeze_ms.max(stop);
+            }
+            attacker.last_struck = Some(to);
+            attacker.gone |= !goes_on;
+        }
+        let Some(target) = self.actors.get_mut(&to) else { return };
+        target.hp -= amount;
+        target.freeze_ms = target.freeze_ms.max(stop);
+        target.last_attacker = Some(owner);
+        target.last_hit = Some((info.kind, info.element));
+        target.wounds.push((0.0, amount));
+        *target.grudges.entry(owner).or_default() += amount;
+        let thrown = owner != by;
+        self.events.push(Event::Hit { by: owner, thrown, to, amount, critical, at, spark, feats, sound });
+        self.object_sound(by, "on attack");
+        self.object_sound(to, "on damage");
+        self.happens(by, Happening::Struck, Some(to));
+        self.react_to_striking(by);
+        let Some(target) = self.actors.get(&to) else { return };
+        if target.hp <= 0.0 {
+            return self.kill(to, Some(owner));
+        }
+        self.happens(to, Happening::Damaged, Some(by));
+        self.shock(to);
+        if let Some((status, numbers)) = &info.status {
+            self.afflict(Some(owner), to, status, numbers);
+        }
+        // Some answer a hit with an attack instead of reeling from it.
+        if self.react_to_hit(to) {
+            return;
+        }
+        let Some(target) = self.actors.get_mut(&to).filter(|t| t.alive()) else { return };
+        if target.armor() == DamageType::SuperArmor || target.sort() == Sort::Object || target.pinned() {
+            return;
+        }
+        let down = target.airborne() || target.state == State::Lying;
+        match info.reaction {
+            Reaction::None => {}
+            Reaction::Damage if !down => {
+                target.left = forward > 0.0;
+                target.flinch(hit_stun_ms(target.stats.hit_recovery, stun), forward, variant);
+            }
+            _ => {
+                target.left = forward > 0.0;
+                target.throw(swing.push * forward, swing.lift);
+            }
+        }
+    }
+
+    pub(crate) fn kill(&mut self, id: Id, by: Option<Id>) {
+        let Some(a) = self.actors.get_mut(&id).filter(|a| a.alive()) else { return };
+        match a.sort() {
+            Sort::Object => a.gone = true,
+            sort => {
+                a.die();
+                if sort == Sort::Monster {
+                    a.life_ms = Some(CORPSE_MS.max(a.clip().duration_ms() + 500.0));
+                }
+                self.events.push(Event::Died { id, by: by.unwrap_or(id) });
+            }
+        }
+    }
+
+    /// What an object's own file says is heard at some moment.
+    pub(crate) fn object_sound(&mut self, id: Id, when: &str) {
+        let Some(object) = self.actors.get(&id).and_then(|a| a.body.object.as_ref()) else { return };
+        let heard = object.sounds.iter().filter(|(at, _)| at == when);
+        self.events.extend(heard.map(|(_, tag)| Event::Show { by: id, show: Show::Sound(tag.clone()) }));
+    }
+
+    /// Make everyone of a team fall, without anyone to thank for it.
+    pub fn fell_all(&mut self, team: u8) {
+        self.arrivals.retain(|a| a.team != team || a.sort != Sort::Monster);
+        let fall = |a: &&Actor| a.team == team && a.sort() == Sort::Monster && a.alive();
+        let ids: Vec<Id> = self.actors.values().filter(fall).map(|a| a.id).collect();
+        ids.into_iter().for_each(|id| self.kill(id, None));
+    }
+
+    /// Objects and corpses whose time is over.
+    fn end_lives(&mut self, dt_ms: f32) {
+        let width = self.ground.width();
+        let ids: Vec<Id> = self.actors.keys().copied().collect();
+        for id in ids {
+            let Some(a) = self.actors.get_mut(&id) else { continue };
+            // Scripts can set health to nothing without a blow.
+            if a.alive() && a.hp <= 0.0 && !a.gone {
+                self.kill(id, None);
+            }
+            let Some(a) = self.actors.get_mut(&id) else { continue };
+            if let Some(life) = &mut a.life_ms {
+                *life -= dt_ms;
+                a.gone |= *life <= 0.0;
+            }
+            let away = width > 0.0 && !(-1000.0..=width + 1000.0).contains(&a.pos[0]);
+            a.gone |= a.sort() == Sort::Object && (away || a.is_over());
+            if a.gone {
+                self.finish(id);
+            }
+        }
+    }
+
+    fn finish(&mut self, id: Id) {
+        let Some(a) = self.actors.get(&id) else { return };
+        let object = a.body.object.clone().filter(|_| a.alive());
+        if let Some(object) = object {
+            self.object_sound(id, "on destroyobject");
+            self.happens(id, Happening::Destroyed, None);
+            let Some(a) = self.actors.get_mut(&id) else { return };
+            for &index in &object.becomes {
+                self.arrivals.push(Arrival {
+                    ms: 0.0,
+                    sort: Sort::Object,
+                    index,
+                    level: a.stats.level,
+                    team: a.team,
+                    pos: a.pos,
+                    left: a.left,
+                    vel: [0.0; 3],
+                    path: None,
+                    life_ms: None,
+                    by: a.master,
+                    shot: None,
+                });
+            }
+            if let Some(file) = object.destroy_particle.clone() {
+                let show = Show::Particle { file, pos: a.pos, left: a.left };
+                self.events.push(Event::Show { by: id, show });
+            }
+            if a.body.scripts.contains_key(&a.actual(Motion::Last)) {
+                // Its last script still has to play.
+                (a.gone, a.life_ms, a.flight, a.held, a.hp) = (false, None, None, None, 0.0);
+                a.vel = [0.0; 3];
+                a.set(State::Dead, Motion::Last);
+                return;
+            }
+        }
+        let master = self.remove(id).and_then(|a| a.master);
+        self.events.push(Event::Gone { id });
+        if let Some(master) = master {
+            self.happens(master, Happening::ChildDestroyed, None);
+        }
+    }
+}
+
+impl Actor {
+    /// The script that runs now has a rule for this.
+    fn waits_for(&self, what: Happening) -> bool {
+        let script = self.body.scripts.get(&self.motion);
+        script.is_some_and(|s| s.triggers.iter().any(|t| t.clauses.contains(&Clause::On(what))))
+    }
+
+    /// In the middle of something meant to hurt.
+    fn attacking(&self) -> bool {
+        use State::{Attack, Custom, DashAttack, JumpAttack, Shoot, Skill};
+        matches!(self.state, Attack(_) | Custom(_) | DashAttack | JumpAttack | Shoot(_) | Skill(..))
+    }
+
+    /// Most objects fly through walls; some stop or break there.
+    fn minds_walls(&self) -> bool {
+        let ends = self.body.object.as_ref().is_some_and(|o| o.ends.contains(&End::Blocked));
+        ends || self.waits_for(Happening::Blocked)
+    }
+
+    /// Chance in percent to miss because it cannot see.
+    fn blur(&self) -> f32 {
+        self.ailments.iter().find(|a| a.status == Status::Blind).map_or(0.0, |a| a.power[1])
+    }
+
+    /// Confused badly enough to hit its own side.
+    fn turncoat(&self) -> bool {
+        self.ailments.iter().any(|a| a.status == Status::Confuse && a.power[0] == 1.0)
+    }
+
+    /// Held so firmly that hits do not move it.
+    fn pinned(&self) -> bool {
+        self.held.is_some() || [Status::Freeze, Status::Stone, Status::Hold].into_iter().any(|s| self.has(s))
+    }
+
+    /// Whether an object has reached one of its ends.
+    fn is_over(&self) -> bool {
+        let Some(object) = &self.body.object else { return false };
+        let played = self.finished && self.run.then.is_none();
+        if self.state == State::Dead {
+            return played;
+        }
+        let reached = |end: &End| match *end {
+            End::AnimationOver => played,
+            End::After(ms) => self.age_ms >= ms,
+            End::Landed => self.age_ms > 50.0 && self.pos[2] <= 0.0,
+            End::Blocked => self.blocked,
+            End::Struck => self.last_struck.is_some(),
+            End::Hit => self.last_attacker.is_some(),
+        };
+        // Without any, it stays until its animation is over, unless it is something to break.
+        let lasts = !object.ends.is_empty() || object.hp_max.is_some() || self.life_ms.is_some();
+        let flying = self.flight.as_ref().is_some_and(|f| f.path.life_ms > 0.0) || self.held.is_some();
+        object.ends.iter().any(reached) || (!lasts && !flying && played)
+    }
+}

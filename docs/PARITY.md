@@ -1,0 +1,381 @@
+# What the original client does, and how we know
+
+Every rule the remake copies from the original is listed here with its source.
+"Code" means the decompiled client (`re/fn.py show ADDR`). "Data" means a script
+inside `Script.pvf` (searchable under `re/pvf`). Anything without one of those two
+is a guess and belongs under "Not yet recovered".
+
+## Damage (code 008b8650, constants in data `etc/etcparameter.etc`)
+
+Applied in this order, physical attacks. Magical ones swap strength for
+intelligence, vitality for spirit, and use the magical constants (same values).
+
+1. `base = (attack damage + weapon attack) * (1 + skill bonus%) * (1 + attack%) * (1 + strength / 250)`
+   (code 008b79c0). Weapon attack only counts when the `.atk` has `[weapon damage apply] 1`.
+2. `* 1.05` when an element number stored with the hit (byte 0x1b4; 4 = none) matches one of
+   the attack's elements (code 008b7970). Who sets that number is not known yet.
+3. Elemental attack: multiply by the best of `(105 - resistance) / 100` over the
+   attack's elements.
+4. Add a random amount in `±(3 + 0.28 * grade)`. Grade is one of two levels
+   passed with the hit: 0x18c for weapon-damage attacks, 0x18b otherwise. I read these as weapon
+   level and attacker level (code 008b7bf0).
+5. Unless the attack ignores defense:
+   `* (1 - def / (def + 200 * attacker level) - extra reduction)`, where
+   `def = defense * (1 + defense%)` (code 008b7c90), then `- vitality / 5`.
+6. `+ strength / 3`.
+7. `+ absolute damage * (1 + attack%) * (1 + skill bonus%)`, minus the target's flat reduction.
+8. Clamp at 0, then roll the critical hit.
+9. Multiply by the attack's overall rate and up to three conditional rates (byte flags
+   0xc3-0xc5; which target kinds they mean is an inference, not confirmed), clamp to at least 1.
+
+PvP multiplies several terms by a table (`[PVP equalization]`, code 00448c10).
+Outside PvP that factor is exactly 1.
+
+### Critical hits (code 008b7ab0)
+Chance in percent is `3 + attack's critical + attacker's physical or magical critical
+- target's critical resistance`, rolled as `chance * 100 > roll(0..9999)`. The multiplier is
+a protected variable at 0x10bfe90.
+
+### Random numbers (code 008ae160)
+Three steps of `x = x * 0x41C64E6D + 0x3039`, combined as
+`(x3 >> 16 & 0x3ff) ^ (((x2 >> 16 & 0x3ff) ^ ((x1 >> 16 & 0x7ff) << 10)) << 10)`.
+
+## Space
+- One unit is one pixel. x goes right, y goes towards the camera, z goes up.
+- Walkability cells are 16 wide and 12 deep (code 00485950), 14 columns and 30 rows per tile.
+- The view is 640x480. Ground and backdrop pictures start at y = -120, so the screen shows
+  y from -120 to 360. Checked by drawing `map/lorien/4.map`: trees meet the grass, the dip in
+  the ground matches the blocked cells, and both gates fall on the walkable edge.
+- A body blocks with its `[width]` centred on its position (code 00438810-00438890), so
+  `40 10` reaches 20 to each side and 5 in depth.
+
+## Class constants (set in each class's setup code; Slayer is 00720d40)
+Jump frames (take off, start falling, land), frames of `down` used while flying, falling and
+on landing, frames at which a basic attack may chain, and how far an attack steps in. They are
+copied into `content/remake/class/*.cls`.
+
+## Physics (code 004bad60, 004b9fa0, 004b98f0)
+
+- Gravity: -1500 px/s².
+- Launch speed, for jumps and for being lifted or pushed:
+  `power * 4000 / (2100 + 0.0121 * (weight - 10000))`.
+  Slayer: jump power 430, weight 68000 → 614 px/s, 126 px high.
+- Airborne peak height is `v² / (2 * 1500)`.
+- Walking speed is `base * move speed / 1000` (code 004b99c0, 004b9d80). Base is 143 px/s
+  across and 114 in depth, or 119 and 95 when both axes move at once (diagonal).
+- Running: 286 px/s across and 136 in depth, or 238 and 114 diagonally (code 004de370 state 11).
+  A jump out of a run keeps those speeds. For running attacks see below.
+- `[HP regen speed]` and `[MP regen speed]` are points per minute (data: the texts of item 28251 and others).
+- A basic attack steps in at 100 px/s, or 200 with forward held, slowing by 300 px/s²
+  (Slayer, Priest). Walk and attack animations and speeds scale with move and attack speed.
+- A knocked-down body bounces once at half the push and a quarter of the height
+  (code 004bad60 state 4).
+- Hit stun in ms: `max(0, 2000 - hit recovery) * 0.25 * attack's stun rate` (code 004ba620).
+  Goblin (500) → 375 ms, Slayer (600) → 350 ms.
+- Flinch push: starts at 400 px/s and slows evenly to 0 over `min(150 ms, hit stun)`, so
+  30 px in the normal case. Push type 1 is 800 px/s and type 2 is 400 px/s, both over
+  333 ms times the stun rate.
+- Landing sounds by weight: up to 60000 light, up to 100000 middle, above that heavy.
+
+### Object states (first argument of code 004bad60)
+0 walk (move animation, walking speed), 1 and 2 stand (waiting animation, no speed; the
+difference between the two is not known), 3 flinch, 4 knocked down, 5 dying, 6 jump.
+Players add more (code 004de370): 7 jump attack, 8 basic attack, 10 throw or cast, 11 run,
+12 running attack, 13 pick up, 14 buff charge.
+
+### Monster AI state names (strings used by the table near 00f5b5cc)
+STAND, HOLDPOSITION, BOIDS, SERIAL_THROW, TACKLE_READY, RECEIVE_COMMAND, QUESTION, T_GUARD,
+NOTHINK, FOLLOW, MOVE_SPECIFIC_POSITION, ZONEDEFENCE, ROAMING, END. Names only so far.
+
+## Monster scripts
+
+### Thinking (code 0074a500; computer-controlled players: 004c1980)
+Each tick, in this order:
+
+1. Every `[destination change term]` ms: pick where to go (00535f60).
+2. Without a target: pick one (00535e60).
+3. Every `[think term]` ms: pick a target again, then ask the Action tree which attack to use. It is
+   tried with `[warlike]` percent chance (00749fc0), and only 2000 ms after the monster appeared.
+   Then the Destination tree answers 0 to 13.
+
+`[intelligence] A B ms`: A replaces `[warlike]`. Every `ms` the monster rolls B percent to follow its
+plan; if that fails it flees, circles the target or wanders until the next roll (007499a0).
+
+When it is hit, the Event tree answers with an attack (00534130). Any answer skips the flinch.
+
+- **Target score** (00534c90), the order of `TARGETING`: nearest, last attacker, most damage, melee or
+  ranged attacker, low or high attack and defense of both kinds, low or high health, near in x, near in
+  depth, can be grabbed, super armor, height, states, statuses.
+- **Destinations**: 0 chase, 1 keep away, 2 flee (400 px), 3 circle the target, 4 wander, 5 friendly
+  character, 6 monster, 7 to 9 circle those or an object, 10 detour, 11 keep range, 12 its master,
+  13 friendly object. It has arrived within 6 px on both axes.
+- **States** the trees can ask for: 0 stand or move, 1 sit, 2 sit forever, 3 hurt, 4 down, 5 die, 6 jump,
+  7 jump attack, 8 attack, 9 held, 10 throw, 11 run, 12 running attack, 13 pick up, 14 own action.
+- Old `[attack kind]` rows have 12 numbers: weight, kind, unknown, usually 1, then how far it reaches
+  in front, behind, up and down (far and near for each).
+
+### `.act` triggers
+- A trigger has a limit, a count, and flags for enabled and fired. The count outlives a restart of the
+  action. The fired flag clears when the action starts and when its animation returns to frame 0.
+- `FRAME` triggers fire once per pass. All others are tested every tick.
+- Clauses run in order and the first failed test ends the trigger. `[WHICH]` replaces the set of those
+  looked at, which starts as the monster itself. `[DO BEHAVIOR]` runs if the set is not empty.
+- A summoned monster's level is added to the target's, unless the target is a player.
+- Teams: 0 characters, 100 monsters, 200 neutral.
+- An object without a destroy condition is gone when its animation ends, unless that loops.
+- `[throw attack]` rows throw once when `[throw frame]` is reached. Monsters that have this table and no
+  script exist (Lorien's Stone Thrower), so frames must be counted for them too.
+- Whatever flies covers 29% of its way in depth (table at 00faf2d8).
+
+## Status effects (code 00513280, 005137a0, 00514100; data `etc/activestatustable_ex.etc`)
+`[active status] name chance level ms strength...`, with `d = status level - target level`.
+
+- Chance: `chance * (1 + 0.05 * d) + 0.5 * d`. Level 0 means the attacker's level (inferred).
+- Duration times `1 + 0.05 * d` for freeze, stun, stone, sleep, confuse, hold, slow, blind and the breaks.
+- Slow and haste change move and attack speed in percent. Curse and bless change attack and defense by
+  fixed amounts. Blind makes attacks miss. Poison and bleeding spread their damage evenly and show it
+  every 500 ms. Burn also spreads to those within 200 px. Stone hurts when it ends. Lightning adds
+  damage to hits (spread over the time: inferred).
+- Numbers: 0 slow, 1 freeze, 2 poison, 3 stun, 4 curse, 5 blind, 6 lightning, 7 stone, 8 sleep, 9 burn,
+  10 weapon break, 11 bleeding, 12 haste, 13 bless, 14 element, 15 confuse, 16 hold, 17 armor break.
+- Outlines pulse with a period of 700 ms: magenta for poison, red for burning and bleeding.
+
+Not done: resistance lowering the chance, `[weakness]`, half damage between players, confused monsters
+walking the wrong way.
+
+## Guns (code 006be940, 006c3fb0, 006cfc30; data `etc/gunnerdefaultguninfo.etc`)
+- A string of shots: draw, shoot up to the gun's count, then one shot with the other hand and a reload.
+- **Holding forward shoots level. Holding down shoots low.** With neither, the nearer target decides,
+  or the one that needs the smaller turn. Small enemies are missed by a level shot.
+- Bullets bend up to 4 degrees towards someone within 480 px.
+- Bullets start at the muzzle, 70 to 124 px ahead of the feet, so whoever stands closer is not hit.
+- Attacking out of a run is a slide, not a shot.
+- In the air: the gun's own count of shots, each pushing back and up.
+- A hit by a bullet counts as the shooter's, with the shooter's number colour and health box.
+
+## Running attack (code 004de370 state 12)
+It starts at running speed and slows evenly to 0 over the first frames of the animation: Fighter 2,
+Mage 3, Slayer 4, Priest 6, Gunner 8 (field 0x24c4, set in each class's setup code).
+
+**Mage** (code 006ec208): on frame 3 she goes on only if the kick landed. If it missed she trips:
+her own motion 0, 250 px/s forward, slowing by 480 px/s², sound `WZ_DASH_FALL`. Skill 1 (`EnableFinishAttack`)
+counts as landed always, and gives her second attack a longer step (400 -1000, 500 -1000).
+
+## Hits and deaths
+
+### Damage numbers (code 00498980, 00498620, 008c1a30)
+Pictures from `common/etc/combo.img`, first digit at 143 for my hits, 54 for damage to me, 44 for others,
+64 for healing, 74 for mana. Over 500 ms: twice the size shrinking to normal in 100 ms, held for
+200, then rising 38 px and fading. Critical hits add `criticalhit.ani`.
+
+### Sparks (code 00494820, 004ecb00), under `common/hiteffect/animation`
+- Cuts `slash{large,small}{3 down, 2 level, 1 up}`, blows `knock{large,small}`. One even roll picks the size,
+  for the blood as well. Mirrored when the attacker faces left.
+- Hitting someone during their own attack is a counter: the spark is 1.5 times as big and `counter+` shows.
+- Elements and magic have their own pictures in `elementalhiteffect`. A plain hit has none.
+
+### Monsters' deaths (code 0081d2a0)
+`[die effect] a b c`: a 0 shows it, b is the picture of the pieces, c switches off 1 pieces, 2 blood,
+4 smoke, 8 the flash. Weight from 30000 to 170000 scales the pieces from 0.5 to 1, their number from 10
+to 30 and the area. This build has the pictures for adults (`m0001` to `m0029`), so those are used.
+
+Killing the boss ends the dungeon and kills what is left in the room.
+
+### Voices and sounds
+- A monster talks 5000 ms after it appears, shouts when it first notices someone, and has sounds for being
+  hurt, dying and starting an attack.
+- `JUMP_START` on take-off, `JUMP_END` on landing, `DOWN_LIGHT`, `_MIDDLE` or `_HEAVY` after being thrown.
+- Footsteps loop: floor in towns, soil in dungeons, stone or snow by a map type number not yet identified.
+
+### The enemy's health box (code 009b01f0, 009a5200, 009af8a0, 009afbe0, 009ad920)
+- `interface/base.img`: frame 92 for ordinary enemies, 106 for champions, 135 for bosses.
+- 160 px stand for the health of an ordinary monster of the dungeon's level. Above 475 px it goes on in
+  layers, with a count beside it.
+- What was just lost flashes white for 500 ms and then runs out.
+- It stays until the enemy dies or one leaves.
+
+## Camera (code 00484a30, 00486aa0, 004869d0)
+It moves only when the player leaves a window from 270 to 370 px across and from 160 to 240 px in depth.
+It stops at the map's sides and at 120 px for each extra row of tiles. Lower rows of the ground can lie
+behind the bar at the bottom, as in the original.
+
+## Score and rank (code 0051c2d0, 0051bca0, 0051b920, 0053d880)
+Every way through a dungeon is scored for the whole party together. `points = sum / monsters * most * rate`, never
+more than `most`; `monsters` is every monster that has turned up so far, summoned ones included.
+
+| Counted | Part of | most | rate | When |
+| --- | --- | --- | --- | --- |
+| Combo | Style | 30 | 0.3 | hits in a row, each within 1500 ms of the last; added at the end if 5 or more |
+| Aerial | Style | 30 | 0.5 | the same for hits on someone already thrown and off the ground; 1 is enough |
+| Double | Style | 10 | 0.5 | nothing in this version ever gives it |
+| Overkill | Technique | 30 | 1.5 | the last blow goes 30 % of the full health or more below 0 (004af140) |
+| Counter | Technique | 20 | 1.0 | the target is attacking (004e9160) |
+| Back attack | Technique | 20 | 1.0 | the target looks away (004e90f0) |
+
+Each blow taken costs `30 / monsters`, a third of that with fewer than 11 monsters. Total = style + technique - hits.
+Ranks: SSS from 105, SS 95, S 85, A 70, B 55, C 45, D 40, E 35, else F.
+
+On screen while fighting (pictures `common/etc/combo.img`): running score 0053aa40, "HitCombo!" 0053c590 (blue to 10
+hits, yellow to 20, then red; gone 3000 ms after the last), "Aerial" 1 s after the first such hit, "Style+",
+"Technique+" and "Hits-" 00538e20, 00538f90, 00539100 (1500 ms), words over the head 00539290 (in over 200 ms, 500 ms
+still, out over 200 ms) with the announcer's voice 500 ms later (0053d220).
+
+## After a dungeon (code 009f4690 to 009fb620)
+1. Score screen (009f4fc0): comes in over 800 ms, then total 800, style 800, technique 800, hits 1200, seal of the rank
+   (from B up it shrinks onto its place, below that it fades in), then each kind of extra experience for 1000 ms, a
+   flash, 2000 ms later it fades. Places are those in `data/ui/newresult.sd`. Order of the extras: rank, party, guild
+   member, avatar, creature, event, PC room, channel (names 00fdf708).
+2. Rewards (009fb620): 800 ms, everything picked up goes into the chest at 125 ms each and adds a sack of gold beside
+   it, the chest turns to light for 1800 ms, cards are dealt in 1700 ms.
+3. Always two rows of 4 cards (00428853): free above, gold below. 4000 ms to choose one of each, then 5000 ms to look.
+   Whoever did not choose is given a free one. Rules in `etc/itemdropinfo_clearreward.etc`: chance of an item 90 % up
+   to level 15 and 80 % above it for free cards, 90 % for gold ones, plus 3, 6 or 10 % for difficulty; rarity below
+   8000, 9649, 9999, 10000; item levels around the dungeon's from `[item drop ref table]`; prices by dungeon level.
+   An empty gold card should give gold card coupons (item 7279), which the US list of items leaves out, so it is empty.
+4. Object 48026, a camp fire, appears 80 px ahead of the host, at least 200 px from the map's sides, and NPCs 1000 to
+   1999, kept 1000 px up in the sky until now (0050e140), come down 100 px beside it. A menu at the top right
+   (009f81e0): same dungeon again, another dungeon, back to town.
+
+The share of experience for the rank comes from `etc/serverparameter.etc`: 5, 10, 15, 20 and 30 % for B to SSS.
+
+## Skills
+Each class has one function that starts every skill state: which animation, which attack, what
+speeds, which sounds and effects. Slayer's is code 007307b0 (about 35 states). Recurring calls:
+
+| Call | Meaning |
+| --- | --- |
+| slot 0x67c(n), 0x64c(n) | skill object n, and its learned level |
+| FUN_0054ff60(i) | entry i of the skill's `[static data]` |
+| FUN_00550080(i, level) | column i of its `[level info]` |
+| slot 0x488(axis, speed, speed diagonally, by input, slowdown, auto) | movement |
+| slot 0x494(a, b, ...) | speed source for movement and animation: 0 fixed, 1 move, 2 attack, 3-4 cast |
+| slot 0x38c(i) | `[etc motion]` i |
+| FUN_005270f0(i) then slot 0x198 | use `[etc attack info]` i |
+
+Ported skills are data in `content/remake/skill/<job>/*.act`, each naming the state it came from.
+
+## Experience and drops (data `etc/serverparameter.etc` and `etc/itemdropinfo_*.etc`, the publisher's server settings)
+- Party size XP: 1.0, 1.5, 2.0, 2.5. Difficulty XP: 1.0, 1.4, 1.8, 2.2.
+- Clear rank XP bonus B to SSS: 0.05, 0.1, 0.15, 0.2, 0.3.
+- `serverparameter.etc` also has older drop tables (one roll for any item). The newer `itemdropinfo` files replace them.
+- `itemdropinfo_monseter.etc [drop prob]` (the name has this mistake): first and last level, then out of
+  10000 the chances for gold, a consumable, equipment, a recipe and a creature's artifact. Each is rolled
+  by itself, so one kill can leave several. Levels 1 to 15: 1150, 60, 190, 15, 30.
+- `[basis of rarity dicision]`: for each of the four kinds of item the upper ends of common, uncommon, rare, unique.
+- `[monster type drop bonusrate]`: times 1, 2, 3, 4 for normal, champion, super champion, boss.
+  `[dungeon difficulty drop bonusrate]`: times 1, 1.2, 1.4, 1.6 for items, always 1 for gold.
+- `[item drop ref table]`: how far below and above the monster's level the item's level may be.
+- `itemdropinfo_common.etc [gold drop ref table]`: gold for each level, and by how many percent it varies.
+- `itemdropinfo_object.etc`: the same tables for crates and other things that break.
+- A monster's own `[item]` (item, chance out of 10000), `[common champion drop item]` for champions, and
+  `[independent drop]` (item, a chance for each difficulty, four counts, two unknown numbers) come on top.
+- Within a kind and rarity, `[creation rate]` is an item's weight. `worlddrop.etc` has only zeros.
+
+## Items (code 00871500, 00940ab0; data `stackable/`, `equipment/`, `itemshop/`)
+### Prices
+- `[value]` is `[price]` unless given, `[repair price]` is `[value]` unless given. Without a price it is not for sale.
+- `equipment/pricetable.tbl` begins with the shops' rates in parts of a thousand: 200 in town, 150 in a dungeon.
+  Worn equipment sells for as much less as it has lost durability.
+- Repair: `int((grade + 5) * repair price / 10) * 0.1 / durability * lost`, times `etc/upgrade.etc
+  [repair cost rate by upgrade level]` (all 1.00).
+- `etc/goldlimitbylevel.etc`: the most gold one can carry at each level.
+- Carrying limit in grams: the class's `[inventory limit]` (40000 + 300 a level) and that of what is worn.
+
+### Wear (data `etc/etcparameter.etc [durability decrease rate]`)
+A blow takes one point of durability with 8 chances in 1000 from the weapon (7 for guns) and 20 in 1000
+from one piece of armour of whoever is hit. Skills: 0.6 times. At 0 the piece does nothing until repaired.
+
+### Using things
+- `[my status]` is chance, time, level, strengths. Attacks write it chance, level, time.
+- `[stackable type] `[throw]` N`: N picks the thrower's motion, `[int data]` begins with the object, `[string data]` is its path.
+- Things with the same `[cooltime group]` cool down together.
+- The card of an item, its words and colours: code 00940ab0, texts 0x3da to 0x44f and 0x1555 to 0x1567. A weapon's
+  speed is in words: from 100 up very fast, from 30 fast, to -29 average, to -99 slow.
+
+### The bag (window at 372,12)
+Places: 3 to 8 are the keys 1 to 6, then 32 each for equipment, use, material and quest from 9, 41, 73 and 105.
+Avatars have 105 places, creatures 238, storage up to 120. Cells are 30 px apart, 8 in a row, from (0, 166);
+the tabs stand at y 140. Worn: title (207,78), weapon (175,78), shoulder (5,46), coat (37,46), trousers (69,46),
+shoes (5,78), belt (37,78), bracelet (143,46), necklace (175,46), ring (207,46).
+
+### Shops (code 008fc990)
+Seven places in a row, -1 leaves a gap. Who keeps a shop stands in the person's `[role] `[item shop]` N`; the shop's
+own `[npc]` is wrong for shops 15, 21 and 28. Only weapon shops repair. Delilah (shop 1000) comes after a boss.
+
+## Quests (code 00541780, 00542120, 00496890, 00905d00; data `quest/`)
+- 1,407 quests, of which 1,016 can still be had; `[exposed by npc] 0` marks withdrawn ones and
+  `[event]` those of events. Ten at once. Daily ones once a day.
+- `[pre required quest]`: every number in a block, and any one of several blocks.
+  `[collision quest]`: hidden while one of these is under way.
+- Gold = `[gold reward table][quest level]` x letter % (S300 A250 B200 C150 M10 Z750 Y625 X500 W375
+  O25, else 100) x level % (7 to 11 levels above the quest: green, 12 or more: grey) x
+  `[gold multiple]` %, rounded down at each step. It only comes if item 0 is among the rewards, and
+  the number beside that is ignored. Experience is the same from its own table, without the multiple.
+- `[condition under clear]`: dungeon, lowest difficulty, then by `[sub type]`: 0 seconds at most,
+  1 blows taken at most, 2 technique, 3 style, 4 no token used, 5 party (1 is alone), 6 just clear
+  it, 7 score.
+- `[monster reward item]`: monster, dungeon, difficulty (exactly), item, count, percent, most held.
+  `[enemy reward item]` has a kind after the first number: 1 monster, 2 computer player, 3 object.
+  `[clear reward item]` comes with the end of the dungeon, straight into the bag (message 35).
+- `[appear map]`: a room that shows up in the dungeon while on the quest.
+- World maps name a quest behind some dungeons: they show once it has been accepted.
+- Names by how far one is above the quest: under 3 levels red, under 7 yellow, under 12 green, then
+  grey. Signs over heads in `common/etc/npcquest.img`: a light that comes and goes, then the sign.
+  The order in which they count: done, event, sub-class, awakening, creature, daily, epic, ordinary.
+  Epic and ordinary have a second sign for quests one has not been told of yet. An offer more than
+  ten levels below hides all but daily and epic ones.
+- Someone for whom a quest is done says so as soon as they are spoken to.
+- People's `[dialog]`: levels, classes, only for the tired, how these combine, the text, and quests
+  that must be done. `<npc::2>` in a text says who speaks.
+
+## Dungeon layout letters (data, checked over all dungeons)
+`[greed]` letters are door masks from `A` = none to `P` = all:
+1 right, 2 up, 4 left, 8 down. 1,952 doors checked; all connect except in the tutorial.
+
+A maze lists several start and boss rooms and each run uses one of each. Data: Lorien has `bn` maps,
+ordinary rooms with the shape of a boss room, for the places not chosen.
+
+Minimap pictures (data `[minimap image]`): eight per door mask at `(mask - 1) * 8`, four dark then
+four lit; 120 is an unknown room. Gate picture names end in `%d%d`, the tens and ones of the number
+beside them in `[int data]`.
+
+## Drawing
+- A negative `[IMAGE RATE]` mirrors the picture about the animation's origin, its place included.
+- Worn things have orders: hair back 400, weapon back 650, shoes 1200/1400, trousers 1300/1500,
+  coat 500/900/1800, hair 2000, weapon front 2600 (data). The bare body goes at 1000: a guess from
+  the gap between "back" and "front" parts, checked only by eye.
+
+## Guesses in use
+These work but did not come from the original. Replace them when the real rule is found.
+
+| Where | What we do |
+| --- | --- |
+| Critical hit | 1.5 times the damage |
+| Clear experience | That of ten monsters; the rank's share counts all experience from the dungeon |
+| Gold under free cards | That of five monsters, times the original's rates for party and difficulty |
+| Score screen | Comes 3 s after the boss falls |
+| Controls | A press counts for 250 ms if it comes too early; free steering in the air |
+| Falling | Bounces only above 100 px/s; lying targets are launched at full lift; time to get up |
+| Death | At once at 0 health; revival costs a token and gives full health |
+| Tokens | Everyone has at least 5 at the start of each day |
+| Monsters | Arrival circles and how they walk around walls |
+| Skills | Mana and cooldown change evenly between level 1 and the last level |
+| Upward Slash | Uses the third sword swing: the only one whose boxes rise |
+| Experience | `needed / (25 + 5 * level)` per kill, times 1, 2, 2, 5 by rank; clearing gives ten kills |
+| Loot | Potions and the like have no `[creation rate]`: those with a price weigh 1000. A recipe's level is its grade |
+| Throwing by hand | Things leave the hand 20 px ahead and 60 px up, as with goblins |
+| Limits | 30 skill points a level, level 70, 12 characters |
+| Difficulty | Opens by clearing the one before |
+| Quest items | What monsters have for a quest falls like other loot, but only its owner sees it |
+| Dungeons | One whose quest has been withdrawn is shown to everyone |
+| Doors, pickup | How close one must stand; the attack key picks things up |
+| Champions | No stronger than ordinary monsters |
+
+## Not yet recovered
+- Critical multiplier value (its writer was not found), hit stop.
+- What monsters do as they die (their third tree), and monsters written in code instead of scripts.
+- How equipment weight changes move speed.
+- Computer-controlled players (`aicharacter/`), whom about 30 quests want beaten or saved.
+- Goals for duels (`pvp rank`); quests for creatures, and those that need dungeons this version lacks.
+  None of these is offered yet.
+- Each skill's hard-coded behaviour.

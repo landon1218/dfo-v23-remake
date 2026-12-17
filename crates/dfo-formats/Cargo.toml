@@ -1,0 +1,14 @@
+[package]
+name = "dfo-formats"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+encoding_rs.workspace = true
+flate2.workspace = true
+memmap2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+rayon.workspace = true

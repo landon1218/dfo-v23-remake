@@ -1,0 +1,99 @@
+use crate::{Content, tag_name};
+use anyhow::Result;
+use dfo_formats::{Script, Token, normalize_path};
+
+/// Numbers that can differ between dungeons, PvP and the other modes.
+#[derive(Debug, Clone, Default)]
+pub struct SkillMode {
+    /// At level 1 and at the maximum level.
+    pub mp: [f32; 2],
+    pub cooldown_ms: [f32; 2],
+    pub static_data: Vec<f32>,
+    /// One row per skill level.
+    pub levels: Vec<Vec<f32>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Skill {
+    pub name: String,
+    pub explain: String,
+    pub active: bool,
+    pub max_level: u32,
+    pub max_level_by_job: Vec<u32>,
+    pub jobs: Vec<u32>,
+    pub required_level: u32,
+    pub required_level_step: u32,
+    pub cost: u32,
+    pub required_skills: Vec<(i32, i32)>,
+    pub magical: bool,
+    pub icons: Vec<(String, u32)>,
+    /// Directional input, e.g. `["(UP)", "&", "(SKILL)"]`.
+    pub command: Vec<String>,
+    pub dungeon: SkillMode,
+    pub pvp: Option<SkillMode>,
+}
+
+/// Values of `[tag]`, whether or not it has a closing tag.
+fn values<'a>(s: &'a Script, tag: &str) -> &'a [Token] {
+    s.block(tag).or_else(|| s.get(tag)).unwrap_or_default()
+}
+
+impl SkillMode {
+    fn parse(tokens: &[Token]) -> Self {
+        let s = Script { tokens: tokens.to_vec() };
+        let floats = |tag: &str| -> Vec<f32> {
+            values(&s, tag).iter().filter_map(|t| Some(t.as_f64()? as f32)).collect()
+        };
+        let pair = |tag: &str| {
+            let v = floats(tag);
+            let first = v.first().copied().unwrap_or(0.0);
+            [first, v.get(1).copied().unwrap_or(first)]
+        };
+        let info = floats("level info");
+        let columns = info.first().map_or(0, |&n| n.max(0.0) as usize);
+        Self {
+            mp: pair("consume mp"),
+            cooldown_ms: pair("cool time"),
+            static_data: floats("static data"),
+            levels: if columns == 0 { vec![] } else { info[1..].chunks_exact(columns).map(<[f32]>::to_vec).collect() },
+        }
+    }
+}
+
+impl Skill {
+    pub fn load(content: &Content, file: &str) -> Result<Self> {
+        let s = content.script(file)?;
+        let ints = |tag: &str| -> Vec<i32> {
+            values(&s, tag).iter().filter_map(|t| Some(t.as_i64()? as i32)).collect()
+        };
+        let counts = |tag: &str| -> Vec<u32> { ints(tag).iter().map(|&v| v.max(0) as u32).collect() };
+        let first = |tag: &str, default: u32| counts(tag).first().copied().unwrap_or(default);
+        Ok(Self {
+            name: content.tag_text(&s, "name"),
+            explain: content.tag_text(&s, "explain"),
+            active: tag_name(&s, "type").as_deref() == Some("active"),
+            max_level: first("maximum level", 1),
+            max_level_by_job: counts("growtype maximum level"),
+            jobs: counts("skill fitness growtype"),
+            required_level: first("required level", 1),
+            required_level_step: first("required level range", 0),
+            cost: first("purchase cost", 0),
+            required_skills: ints("pre required skill").chunks_exact(2).map(|p| (p[0], p[1])).collect(),
+            magical: tag_name(&s, "weapon effect type").as_deref() == Some("magical"),
+            icons: values(&s, "icon")
+                .windows(2)
+                .filter_map(|w| Some((normalize_path(w[0].as_str()?), w[1].as_i64()? as u32)))
+                .collect(),
+            command: values(&s, "command")
+                .iter()
+                .filter_map(|t| match t {
+                    Token::Word(word) => Some(word.clone()),
+                    _ => None,
+                })
+                .collect(),
+            // Some skills put their numbers at the top level instead.
+            dungeon: SkillMode::parse(s.block("dungeon").filter(|b| !b.is_empty()).unwrap_or(&s.tokens)),
+            pvp: s.block("pvp").filter(|b| !b.is_empty()).map(SkillMode::parse),
+        })
+    }
+}

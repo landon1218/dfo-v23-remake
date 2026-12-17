@@ -1,0 +1,186 @@
+use crate::{Content, Stats, character::motion_name, normalize_path, resolve, tag_name};
+use anyhow::Result;
+use dfo_formats::{Script, Token};
+use std::collections::BTreeMap;
+
+/// One drawn layer of a worn item. Layers with a higher order are in front.
+#[derive(Debug, Clone, Default)]
+pub struct EquipLayer {
+    pub order: i32,
+    pub motions: BTreeMap<String, String>,
+    pub attack_motions: Vec<Option<String>>,
+    pub etc_motions: Vec<Option<String>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Equipment {
+    pub name: String,
+    pub grade: u32,
+    pub rarity: u32,
+    /// `weapon`, `coat`, `hair avatar`…
+    pub slot: String,
+    pub sub_type: u32,
+    pub jobs: Vec<String>,
+    pub min_level: u32,
+    pub weight: f64,
+    pub durability: u32,
+    pub price: i64,
+    pub value: i64,
+    pub repair_price: i64,
+    /// What shops want for it besides gold.
+    pub needs: Vec<(i32, u32)>,
+    pub medals: u32,
+    /// `free`, `trade`, `trade delete` or `sealing`.
+    pub attach: String,
+    pub explain: String,
+    pub flavor: String,
+    /// Relative chance to appear as loot; 0 never drops.
+    pub creation_rate: u32,
+    pub icon: Option<(String, u32)>,
+    pub field_image: Option<(String, u32)>,
+    pub stats: Stats,
+    /// `equipment physical attack` and friends as a lowest to highest range.
+    pub ranges: BTreeMap<String, (f64, f64)>,
+    /// Fills the `%02d` or `%04d` parts of the layers' image names.
+    pub variation: Vec<u32>,
+    pub layers: Vec<EquipLayer>,
+    pub move_wav: Option<String>,
+    /// What the class's own code makes of them, such as how a gun shoots.
+    pub int_data: Vec<i64>,
+    pub string_data: Vec<String>,
+}
+
+const NOT_STATS: &[&str] = &[
+    "grade", "rarity", "sub type", "minimum level", "durability", "price", "value", "cash", "cool time",
+    "variation", "creation rate", "weight", "layer", "layer variation", "repair price", "medal",
+    "finish point price", "required skill", "packagable", "int data", "string data",
+    "need material",
+];
+
+pub(crate) fn image(s: &Script, tag: &str) -> Option<(String, u32)> {
+    let v = s.get(tag)?;
+    let file = v.first()?.as_str().filter(|f| !f.trim().is_empty())?;
+    Some((normalize_path(file), v.get(1).and_then(Token::as_i64).unwrap_or(0).max(0) as u32))
+}
+
+impl Equipment {
+    pub fn load(content: &Content, file: &str) -> Result<Self> {
+        let text = content.text(file)?;
+        let s = Script::parse(&text);
+        let int = |tag: &str| s.i64(tag).unwrap_or(0);
+        let price = int("price");
+        let value = s.i64("value").unwrap_or(price);
+        let (mut stats, mut ranges) = (Stats::default(), BTreeMap::new());
+        for (i, token) in s.tokens.iter().enumerate() {
+            let Token::Tag(tag) = token else { continue };
+            if NOT_STATS.contains(&tag.as_str()) {
+                continue;
+            }
+            let number = |n: usize| s.tokens.get(i + n).and_then(Token::as_f64);
+            if let Some(low) = number(1) {
+                *stats.0.entry(tag.clone()).or_default() += low;
+                if let Some(high) = number(2) {
+                    ranges.insert(tag.clone(), (low, high));
+                }
+            }
+        }
+        Ok(Self {
+            name: content.tag_text(&s, "name"),
+            grade: int("grade").max(0) as u32,
+            rarity: int("rarity").max(0) as u32,
+            slot: tag_name(&s, "equipment type").unwrap_or_default(),
+            sub_type: int("sub type").max(0) as u32,
+            jobs: s.block("usable job").unwrap_or_default().iter().filter_map(crate::name).collect(),
+            min_level: int("minimum level").max(0) as u32,
+            weight: s.f64("weight").unwrap_or(0.0),
+            durability: int("durability").max(0) as u32,
+            price,
+            value,
+            repair_price: s.i64("repair price").unwrap_or(value),
+            needs: crate::stackable::counted(s.get("need material").unwrap_or_default()),
+            medals: int("medal").max(0) as u32,
+            attach: tag_name(&s, "attach type").unwrap_or_default(),
+            explain: content.tag_text(&s, "explain"),
+            flavor: content.tag_text(&s, "flavor text"),
+            creation_rate: int("creation rate").max(0) as u32,
+            icon: image(&s, "icon"),
+            field_image: image(&s, "field image"),
+            stats,
+            ranges,
+            variation: s.numbers("variation").unwrap_or_default().iter().map(|&v| v as u32).collect(),
+            layers: layers(content, file, &s),
+            move_wav: s.str("move wav").map(str::to_owned),
+            int_data: s.get("int data").unwrap_or_default().iter().filter_map(Token::as_i64).collect(),
+            string_data: s.get("string data").unwrap_or_default().iter().filter_map(Token::as_str).map(str::to_owned).collect(),
+        })
+    }
+}
+
+/// Layers come either written out after `[layer]`, or as `[layer variation]`
+/// naming a folder that an included template fills in for `%s`.
+fn layers(content: &Content, file: &str, s: &Script) -> Vec<EquipLayer> {
+    let is_layer = |t: &Token| matches!(t, Token::Tag(n) if n == "layer" || n == "layer variation");
+    let starts: Vec<usize> = (0..s.tokens.len()).filter(|&i| is_layer(&s.tokens[i])).collect();
+    let mut out = Vec::new();
+    for (n, &start) in starts.iter().enumerate() {
+        let body = &s.tokens[start + 1..starts.get(n + 1).copied().unwrap_or(s.tokens.len())];
+        let Some(order) = body.first().and_then(Token::as_i64) else { continue };
+        let folder = body.get(1).and_then(Token::as_str);
+        let include = body.windows(2).find_map(|w| match w {
+            [Token::Word(word), Token::Str(path)] if word == "<include>" => content.script(path).ok(),
+            _ => None,
+        });
+        let template = include.map_or_else(|| body.to_vec(), |s| s.tokens);
+        out.push(layer(file, order as i32, folder, template));
+    }
+    out
+}
+
+fn layer(file: &str, order: i32, folder: Option<&str>, tokens: Vec<Token>) -> EquipLayer {
+    let s = Script { tokens };
+    let place = |p: &str| {
+        let p = folder.map_or_else(|| p.to_owned(), |f| p.replace("%s", f));
+        (!p.trim().is_empty()).then(|| resolve(file, &p))
+    };
+    let many = |tag: &str| -> Vec<Option<String>> {
+        s.block(tag).unwrap_or_default().iter().filter_map(Token::as_str).map(place).collect()
+    };
+    let mut motions = BTreeMap::new();
+    for pair in s.tokens.windows(2) {
+        if let [Token::Tag(tag), Token::Str(path)] = pair {
+            motions.extend(motion_name(tag).and_then(|name| Some((name, place(path)?))));
+        }
+    }
+    EquipLayer { order, motions, attack_motions: many("attack motion"), etc_motions: many("etc motion") }
+}
+
+/// Fill `%02d`-style holes in an image name, in order.
+pub fn fill_image_name(pattern: &str, numbers: &[u32]) -> String {
+    let (mut out, mut rest, mut numbers) = (String::new(), pattern, numbers.iter());
+    while let Some(at) = rest.find('%') {
+        out.push_str(&rest[..at]);
+        let body = &rest[at + 1..];
+        let Some(end) = body.find('d').filter(|&e| body[..e].bytes().all(|b| b.is_ascii_digit())) else {
+            out.push('%');
+            rest = body;
+            continue;
+        };
+        let width = body[..end].parse().unwrap_or(0);
+        out.push_str(&format!("{:0width$}", numbers.next().copied().unwrap_or(0)));
+        rest = &body[end + 1..];
+    }
+    out + rest
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fills_image_names() {
+        assert_eq!(fill_image_name("sswd%02d%02dc.img", &[3, 12]), "sswd0312c.img");
+        assert_eq!(fill_image_name("sm_body%04d.img", &[]), "sm_body0000.img");
+        assert_eq!(fill_image_name("plain.img", &[1]), "plain.img");
+        assert_eq!(fill_image_name("100%.img", &[1]), "100%.img");
+    }
+}

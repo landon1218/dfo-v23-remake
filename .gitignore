@@ -1,0 +1,22 @@
+# The player's own game files, taken from their folder by setup.bat. Never publish these.
+/client/game/
+# What was studied out of the original.
+/re/pvf/
+/re/out/
+/re/*.log
+# Programs, downloads and Godot's cache
+/target/
+/bin/
+/client/bin/
+/client/.godot/
+/tools/
+# Accounts and characters
+*.sqlite*
+# In case a game file is ever put elsewhere
+*.pvf
+*.npk
+*.NPK
+*.img
+*.ani
+*.ogg
+*.wav

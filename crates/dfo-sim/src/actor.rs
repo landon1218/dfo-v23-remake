@@ -1,0 +1,863 @@
+//! One fighter's state machine: what it is doing, its animation and its movement.
+
+use crate::{
+    body::{Body, Clip, ClipFrame, Motion, Sort},
+    guns::{GunStep, Shooting},
+    items::Mending,
+    rules::{Boost, GRAVITY, Stats, launch_speed},
+    script::{Flight, Held, Rule, Run},
+    status::{Ailment, Status},
+};
+use dfo_data::{AttackInfo, Box3, DamageType, Element, HitKind, WeaponHit};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
+
+pub type Id = u32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Press {
+    Attack,
+    Jump,
+    Skill(u16),
+}
+
+/// What a player holds down this tick, plus new presses.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Control {
+    /// -1 left or up, 1 right or down.
+    pub x: i8,
+    pub y: i8,
+    pub run: bool,
+    pub presses: Vec<Press>,
+    /// Keep facing the same way while walking, as monsters do around a target.
+    pub backwards: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum State {
+    Stand,
+    Walk,
+    Run,
+    /// Crouching before take-off, then in the air.
+    JumpReady,
+    Jump,
+    JumpAttack,
+    Land,
+    Attack(u8),
+    /// What those with guns do instead of attacking.
+    Shoot(GunStep),
+    DashAttack,
+    /// Using a skill; the number is the step of its act.
+    Skill(u16, u8),
+    /// One of a monster's or object's other scripts.
+    Custom(u8),
+    Flinch,
+    /// Thrown through the air, then lying.
+    Thrown,
+    Lying,
+    GetUp,
+    /// Frozen, stunned, asleep or held.
+    Bound,
+    Dead,
+}
+
+impl State {
+    pub fn is_free(self) -> bool {
+        matches!(self, Self::Stand | Self::Walk | Self::Run)
+    }
+}
+
+/// The attack a fighter is carrying out and whom it has already touched.
+#[derive(Debug, Clone)]
+pub struct Swing {
+    pub info: Arc<AttackInfo>,
+    pub boost: Boost,
+    pub lift: f32,
+    pub push: f32,
+    pub done: Vec<Id>,
+}
+
+impl Swing {
+    pub fn new(info: Arc<AttackInfo>) -> Self {
+        Self { lift: info.lift_up, push: info.push_aside, boost: Boost::default(), done: Vec::new(), info }
+    }
+}
+
+/// One part of a skill, with its numbers already looked up for the skill's level.
+#[derive(Debug, Clone)]
+pub struct ActStep {
+    pub motion: Motion,
+    pub swing: Option<Swing>,
+    /// Speed and slowdown, then the same with forward held.
+    pub slide: [f32; 4],
+    /// Play at cast speed rather than attack speed.
+    pub cast: bool,
+    pub superarmor: bool,
+    /// An object that is thrown as it begins, and the particle file that says how.
+    pub launch: Option<(i32, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Act {
+    pub skill: u16,
+    pub mp: f32,
+    pub cooldown_ms: f32,
+    pub steps: Vec<ActStep>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Actor {
+    pub id: Id,
+    pub body: Arc<Body>,
+    /// Actors of one team do not hurt each other.
+    pub team: u8,
+    pub pos: [f32; 3],
+    pub vel: [f32; 3],
+    pub left: bool,
+    pub state: State,
+    pub motion: Motion,
+    pub frame: usize,
+    pub hp: f32,
+    pub mp: f32,
+    /// Hit stop: nothing about this actor moves until it runs out.
+    pub freeze_ms: f32,
+    pub control: Control,
+    pub acts: Vec<Arc<Act>>,
+    /// Milliseconds left per skill.
+    pub cooldowns: Vec<(u16, f32)>,
+    /// The body's stats with everything that changes them for a while.
+    pub stats: Stats,
+    /// Milliseconds left, then stat, whether the number is a percentage, and the number.
+    pub boosts: Vec<(f32, Vec<(String, bool, f32)>)>,
+    /// Who made or summoned this one.
+    pub master: Option<Id>,
+    pub target: Option<Id>,
+    pub last_attacker: Option<Id>,
+    pub last_struck: Option<Id>,
+    /// It disappears after this many milliseconds.
+    pub life_ms: Option<f32>,
+    pub age_ms: f32,
+    pub hidden_ms: f32,
+    pub invincible_ms: f32,
+    pub grabable: bool,
+    /// Hits take the weapon's feel from here: the body's own, or the maker's.
+    pub weapon_hit: Option<WeaponHit>,
+    /// Chance in a thousand that a thrown object goes on through whom it hits.
+    pub piercing: f32,
+    /// What it sounds like when a bullet hits.
+    pub(crate) hit_sound: Option<String>,
+    pub(crate) shooting: Shooting,
+    /// To be taken out of the room.
+    pub gone: bool,
+    /// Could not go where it was heading this tick.
+    pub blocked: bool,
+    /// What fellow fighters told it to do, and for how long that counts.
+    pub(crate) orders: Vec<(i32, f32)>,
+    /// Damage taken lately: how long ago in ms, and how much.
+    pub(crate) wounds: Vec<(f32, f32)>,
+    /// How much each attacker has done to it.
+    pub(crate) grudges: HashMap<Id, f32>,
+    /// Kind and element of the last hit taken.
+    pub(crate) last_hit: Option<(HitKind, Element)>,
+    pub(crate) ailments: Vec<Ailment>,
+    pub(crate) mending: Vec<Mending>,
+    /// Protection that does not depend on what it is doing, and for how long.
+    pub(crate) shields: Vec<(DamageType, f32)>,
+    pub(crate) launch: Option<(i32, String)>,
+    /// Pulled along at this speed for some ms.
+    pub(crate) drift: ([f32; 2], f32),
+    /// Which way a homing object goes, in radians.
+    pub(crate) heading: Option<f32>,
+    /// A leap ends where it comes down.
+    pub(crate) lands_still: bool,
+    pub(crate) flight: Option<Flight>,
+    pub(crate) held: Option<Held>,
+    pub(crate) run: Run,
+    /// Scripts that took the place of others.
+    pub(crate) swaps: HashMap<Motion, Motion>,
+    pub(crate) rules: HashMap<Motion, Vec<Rule>>,
+    pub(crate) variables: HashMap<(Motion, String), f32>,
+    pub(crate) saved: HashMap<i32, Vec<Id>>,
+    /// The attack boxes are switched off.
+    pub(crate) harmless: bool,
+    pub(crate) fall_speed: Option<f32>,
+    pub(crate) turns_to_target: Option<bool>,
+    pub(crate) reach: [f32; 2],
+    pub(crate) swing: Option<Swing>,
+    frame_ms: f32,
+    /// Counts down in states that last a set time.
+    pub(crate) timer_ms: f32,
+    brake: f32,
+    air_speed: [f32; 2],
+    bounced: bool,
+    pub(crate) finished: bool,
+    queue: VecDeque<(Press, f32)>,
+    act: Option<Arc<Act>>,
+}
+
+/// A press still counts this long after it was made.
+const PRESS_MS: f32 = 250.0;
+/// How fast something that hovers rises again after a fall. A guess.
+const HOVER_SPEED: f32 = 200.0;
+const WALK: [f32; 4] = [143.0, 119.0, 114.0, 95.0];
+const RUN: [f32; 4] = [286.0, 238.0, 136.0, 114.0];
+/// The flinch push starts at this speed and lasts at most this long.
+const FLINCH_SPEED: f32 = 400.0;
+const FLINCH_PUSH_MS: f32 = 150.0;
+
+static NO_CLIP: Clip = Clip { frames: Vec::new(), looped: false };
+
+impl Actor {
+    pub fn new(id: Id, team: u8, body: Arc<Body>, pos: [f32; 3]) -> Self {
+        Self {
+            id,
+            team,
+            pos: [pos[0], pos[1], pos[2].max(body.floats)],
+            hp: body.stats.hp_max,
+            mp: body.stats.mp_max,
+            vel: [0.0; 3],
+            left: false,
+            state: State::Stand,
+            motion: Motion::Waiting,
+            frame: 0,
+            freeze_ms: 0.0,
+            control: Control::default(),
+            acts: Vec::new(),
+            cooldowns: Vec::new(),
+            swing: None,
+            stats: body.stats.clone(),
+            boosts: Vec::new(),
+            master: None,
+            target: None,
+            last_attacker: None,
+            last_struck: None,
+            life_ms: None,
+            age_ms: 0.0,
+            hidden_ms: 0.0,
+            invincible_ms: 0.0,
+            grabable: true,
+            weapon_hit: body.weapon_hit.clone(),
+            piercing: body.object.as_ref().map_or(0.0, |o| o.piercing),
+            hit_sound: None,
+            shooting: Shooting::default(),
+            gone: false,
+            blocked: false,
+            orders: Vec::new(),
+            wounds: Vec::new(),
+            grudges: HashMap::new(),
+            last_hit: None,
+            ailments: Vec::new(),
+            mending: Vec::new(),
+            shields: Vec::new(),
+            launch: None,
+            drift: ([0.0; 2], 0.0),
+            heading: None,
+            lands_still: false,
+            flight: None,
+            held: None,
+            run: Run::default(),
+            swaps: HashMap::new(),
+            rules: Rule::all(&body.scripts),
+            variables: HashMap::new(),
+            saved: HashMap::new(),
+            harmless: false,
+            fall_speed: None,
+            turns_to_target: None,
+            reach: body.reach,
+            frame_ms: 0.0,
+            timer_ms: 0.0,
+            brake: 0.0,
+            air_speed: [0.0; 2],
+            bounced: false,
+            finished: false,
+            queue: VecDeque::new(),
+            act: None,
+            body,
+        }
+    }
+
+    /// Degrees its picture is turned by, for objects that point where they fly.
+    pub fn tilt(&self) -> f32 {
+        let turns = self.body.object.as_ref().and_then(|o| o.homing).is_some_and(|h| h.turns_picture);
+        self.heading.filter(|_| turns).map_or(0.0, |h| {
+            let turned = h.to_degrees();
+            // It is mirrored when it faces left, so only turn what is left over.
+            if self.left { 180.0 - turned } else { turned }
+        })
+    }
+
+    pub fn alive(&self) -> bool {
+        self.state != State::Dead
+    }
+
+    pub fn sort(&self) -> Sort {
+        self.body.sort
+    }
+
+    pub fn airborne(&self) -> bool {
+        self.pos[2] > self.floor() || matches!(self.state, State::Jump | State::JumpAttack | State::Thrown)
+    }
+
+    /// Free to decide what to do next.
+    pub(crate) fn can_act(&self) -> bool {
+        self.alive() && self.state.is_free() && self.held.is_none() && self.freeze_ms <= 0.0
+    }
+
+    /// Kind and element of the last hit, as scripts name them.
+    pub(crate) fn last_hit_kinds(&self) -> [&'static str; 2] {
+        let Some((kind, element)) = self.last_hit else { return [""; 2] };
+        let kind = match kind {
+            HitKind::Physical => "physical",
+            HitKind::Magical => "magic",
+            HitKind::IgnoreDefense => "ignore defense",
+        };
+        let element = match element {
+            Element::None => "no element",
+            Element::Fire => "fire",
+            Element::Water => "water",
+            Element::Dark => "dark",
+            Element::Light => "light",
+        };
+        [kind, element]
+    }
+
+    /// Nothing can touch it.
+    pub fn untouchable(&self) -> bool {
+        let solid = self.body.object.as_ref().is_none_or(|o| o.hp_max.is_some());
+        !solid || self.invincible_ms > 0.0 || self.armor() == DamageType::Unbreakable
+    }
+
+    pub(crate) fn clip(&self) -> &Clip {
+        self.body.clips.get(&self.motion).unwrap_or(&NO_CLIP)
+    }
+
+    pub fn clip_frame(&self) -> Option<&ClipFrame> {
+        self.clip().frames.get(self.frame)
+    }
+
+    pub fn armor(&self) -> DamageType {
+        let by_skill = match (self.state, &self.act) {
+            (State::Skill(_, step), Some(act)) => act.steps.get(step as usize).is_some_and(|s| s.superarmor),
+            (State::Attack(_), _) => self.body.habits.as_ref().is_some_and(|h| h.superarmor_on_attack),
+            _ => false,
+        };
+        let frame = self.clip_frame().map_or(DamageType::Normal, |f| f.armor);
+        let shield = self.shield();
+        if shield == DamageType::Unbreakable {
+            shield
+        } else if (by_skill || shield == DamageType::SuperArmor) && frame == DamageType::Normal {
+            DamageType::SuperArmor
+        } else {
+            frame
+        }
+    }
+
+    pub(crate) fn forward(&self) -> f32 {
+        if self.left { -1.0 } else { 1.0 }
+    }
+
+    /// How fast the current animation plays and the fighter moves, as a multiple.
+    fn rate(&self) -> f32 {
+        let s = &self.stats;
+        let rate = match self.state {
+            State::Shoot(_) | State::JumpAttack if self.body.gun.is_some() => {
+                let kit = self.body.gun.as_ref().expect("checked above");
+                self.shooting.rate(self.state, &kit.gun, s.attack_speed * 0.001)
+            }
+            State::Walk | State::Run => s.move_speed * 0.001,
+            State::Attack(_) | State::DashAttack | State::JumpAttack => s.attack_speed * 0.001,
+            State::Skill(_, step) => {
+                let cast = self.act.as_ref().is_some_and(|a| a.steps.get(step as usize).is_some_and(|s| s.cast));
+                (if cast { s.cast_speed } else { s.attack_speed }) * 0.001
+            }
+            _ => 1.0,
+        };
+        rate.clamp(0.0, 10.0)
+    }
+
+    /// The motion that now takes this one's place.
+    pub(crate) fn actual(&self, motion: Motion) -> Motion {
+        self.swaps.get(&motion).copied().unwrap_or(motion)
+    }
+
+    pub(crate) fn play(&mut self, motion: Motion) {
+        self.motion = self.actual(motion);
+        (self.frame, self.frame_ms, self.finished) = (0, 0.0, false);
+        self.run.begin();
+        (self.harmless, self.fall_speed, self.turns_to_target) = (false, None, None);
+        for rule in self.rules.get_mut(&self.motion).into_iter().flatten() {
+            rule.fired = false;
+        }
+    }
+
+    pub(crate) fn set(&mut self, state: State, motion: Motion) {
+        self.state = state;
+        (self.brake, self.timer_ms) = (0.0, 0.0);
+        self.play(motion);
+        // Fighters only strike when told to; whatever a script or object shows can hurt.
+        let armed = self.sort() == Sort::Object || self.body.scripts.contains_key(&self.motion);
+        self.swing = self.attack_of(motion).filter(|_| armed).map(Swing::new);
+    }
+
+    fn attack_of(&self, motion: Motion) -> Option<Arc<AttackInfo>> {
+        let attacks = &self.body.attacks;
+        attacks.get(&self.actual(motion)).or_else(|| attacks.get(&motion)).cloned()
+    }
+
+    /// Go back to the start of the current motion without starting it anew.
+    pub(crate) fn set_frame(&mut self, frame: usize) {
+        (self.frame, self.frame_ms, self.finished) = (frame.min(self.clip().frames.len().saturating_sub(1)), 0.0, false);
+        self.run.passed.push((self.frame, true));
+    }
+
+    /// Objects begin with the script that stands for them.
+    pub(crate) fn start_script(&mut self) {
+        self.set(self.state, Motion::Waiting);
+    }
+
+    pub fn stand(&mut self) {
+        self.set(State::Stand, Motion::Waiting);
+        self.vel = [0.0; 3];
+    }
+
+    fn animate(&mut self, dt_ms: f32) {
+        self.frame_ms += dt_ms * self.rate();
+        let body = self.body.clone();
+        let clip = body.clips.get(&self.motion).unwrap_or(&NO_CLIP);
+        while let Some(frame) = clip.frames.get(self.frame).filter(|f| self.frame_ms >= f.ms && !self.finished) {
+            self.frame_ms -= frame.ms;
+            if self.frame + 1 < clip.frames.len() {
+                self.frame += 1;
+                self.run.passed.push((self.frame, false));
+            } else if clip.looped && clip.duration_ms() > 0.0 {
+                self.frame = 0;
+                self.run.passed.push((0, true));
+            } else {
+                self.finished = true;
+            }
+        }
+        self.finished |= clip.frames.is_empty();
+    }
+
+    pub(crate) fn take_press(&mut self, want: impl Fn(Press) -> bool) -> Option<Press> {
+        let at = self.queue.iter().position(|(p, _)| want(*p))?;
+        self.queue.remove(at).map(|(p, _)| p)
+    }
+
+    /// Advance one tick, apart from hitting others and blocking terrain.
+    pub fn step(&mut self, dt: f32) {
+        let dt_ms = dt * 1000.0;
+        for (_, left) in &mut self.cooldowns {
+            *left -= dt_ms;
+        }
+        self.cooldowns.retain(|(_, left)| *left > 0.0);
+        for (_, left) in &mut self.queue {
+            *left -= dt_ms;
+        }
+        self.queue.retain(|(_, left)| *left > 0.0);
+        self.queue.extend(std::mem::take(&mut self.control.presses).into_iter().map(|p| (p, PRESS_MS)));
+        self.age_ms += dt_ms;
+        self.hidden_ms = (self.hidden_ms - dt_ms).max(0.0);
+        self.invincible_ms = (self.invincible_ms - dt_ms).max(0.0);
+        self.orders.iter_mut().for_each(|(_, left)| *left -= dt_ms);
+        self.orders.retain(|(_, left)| *left > 0.0);
+        self.wounds.iter_mut().for_each(|(ago, _)| *ago += dt_ms);
+        self.wounds.retain(|(ago, _)| *ago < 2000.0);
+        if !self.boosts.is_empty() {
+            self.boosts.iter_mut().for_each(|(left, _)| *left -= dt_ms);
+            let before = self.boosts.len();
+            self.boosts.retain(|(left, _)| *left > 0.0);
+            if self.boosts.len() != before {
+                self.refresh_stats();
+            }
+        }
+        if self.alive() {
+            self.mend(dt_ms);
+        }
+        if self.freeze_ms > 0.0 {
+            self.freeze_ms -= dt_ms;
+            return;
+        }
+        if self.state == State::Dead {
+            // Only the script of its death goes on.
+            if self.motion == Motion::Last || self.sort() == Sort::Object {
+                self.animate(dt_ms);
+            }
+            return;
+        }
+        self.hp = (self.hp + self.stats.hp_regen * dt / 60.0).min(self.stats.hp_max.max(self.hp));
+        self.mp = (self.mp + self.stats.mp_regen * dt / 60.0).min(self.stats.mp_max.max(self.mp));
+        self.animate(dt_ms);
+        self.timer_ms -= dt_ms;
+        self.think_state();
+        self.slow_down(dt);
+        match self.flight.take() {
+            Some(flight) => self.fly(flight, dt),
+            None => self.fall(dt),
+        }
+    }
+
+    fn fly(&mut self, mut flight: Flight, dt: f32) {
+        self.vel = flight.speed(dt);
+        self.pos[2] += self.vel[2] * dt;
+        if flight.lands(self) {
+            return;
+        }
+        self.flight = Some(flight);
+    }
+
+    /// Work the stats out again after something about them changed.
+    pub(crate) fn refresh_stats(&mut self) {
+        self.stats = self.body.stats.clone();
+        for (_, changes) in &self.boosts {
+            for (stat, percent, amount) in changes {
+                self.stats.change(stat, *percent, *amount);
+            }
+        }
+        let mut stats = std::mem::take(&mut self.stats);
+        self.change_by_ailments(&mut stats);
+        self.stats = stats;
+        self.hp = self.hp.min(self.stats.hp_max);
+        self.mp = self.mp.min(self.stats.mp_max);
+    }
+
+    fn think_state(&mut self) {
+        match self.state {
+            State::Stand | State::Walk | State::Run if self.sort() == Sort::Object => {}
+            State::Stand | State::Walk | State::Run => self.free(),
+            State::JumpReady => {
+                if self.frame >= self.body.jump_frames[0] {
+                    self.state = State::Jump;
+                    self.vel[2] = launch_speed(self.stats.jump_power, self.stats.weight);
+                }
+            }
+            State::Jump => {
+                self.steer_in_air();
+                if self.take_press(|p| p == Press::Attack).is_some() {
+                    if self.body.gun.is_some() {
+                        self.begin_air_shooting();
+                    } else if let Some(info) = self.body.attacks.get(&Motion::JumpAttack).cloned() {
+                        self.state = State::JumpAttack;
+                        self.play(Motion::JumpAttack);
+                        self.swing = Some(Swing::new(info));
+                    }
+                }
+            }
+            State::JumpAttack => {
+                self.steer_in_air();
+                let over = if self.body.gun.is_some() { self.think_air_gun() } else { self.finished };
+                if over {
+                    self.state = State::Jump;
+                    self.swing = None;
+                    self.play(Motion::Jump);
+                    let [_, fall, _] = self.body.jump_frames;
+                    self.frame = if self.vel[2] > 0.0 { fall.saturating_sub(1) } else { fall };
+                }
+            }
+            State::Shoot(step) => self.think_gun(step),
+            State::Land | State::DashAttack if self.finished => self.stand(),
+            State::DashAttack => self.think_dash_attack(),
+            State::Attack(n) => {
+                let chain = self.body.combo_frames.get(n as usize).is_some_and(|&f| self.frame >= f);
+                let next = Motion::Attack(n + 1);
+                if self.try_skill() {
+                } else if chain && self.body.clips.contains_key(&next) && self.take_press(|p| p == Press::Attack).is_some()
+                {
+                    self.turn();
+                    self.begin_attack(n + 1);
+                } else if self.finished && self.run.then.is_none() {
+                    self.stand();
+                }
+            }
+            State::Skill(_, step) if self.finished => {
+                let act = self.act.clone();
+                match act.filter(|a| a.steps.len() > step as usize + 1) {
+                    Some(act) => self.begin_step(act, step + 1),
+                    None => self.stand(),
+                }
+            }
+            // What comes next may already have been decided by a script.
+            State::Custom(_) if self.finished && self.run.then.is_none() && self.sort() != Sort::Object => self.stand(),
+            State::Flinch if self.timer_ms <= 0.0 => self.stand(),
+            State::Lying if self.finished => self.set(State::GetUp, Motion::Sit),
+            // The crouch may be a held or looping frame, so it is timed as well.
+            State::GetUp if self.finished || self.timer_ms < -300.0 => self.stand(),
+            _ => {}
+        }
+    }
+
+    pub(crate) fn turn(&mut self) {
+        if self.control.x != 0 {
+            self.left = self.control.x < 0;
+        }
+    }
+
+    fn free(&mut self) {
+        if self.try_skill() {
+            return;
+        }
+        if self.take_press(|p| p == Press::Attack).is_some() {
+            if self.state == State::Run && self.body.attacks.contains_key(&Motion::DashAttack) {
+                return self.begin_dash_attack();
+            }
+            self.turn();
+            return if self.body.gun.is_some() { self.begin_shooting() } else { self.begin_attack(0) };
+        }
+        if self.take_press(|p| p == Press::Jump).is_some() && self.body.clips.contains_key(&Motion::Jump) {
+            let speed = if self.state == State::Run { RUN } else { WALK };
+            self.air_speed = [speed[0], speed[2]].map(|v| v * self.stats.move_speed * 0.001);
+            self.set(State::JumpReady, Motion::Jump);
+            self.vel = [0.0; 3];
+            self.shooting.jump();
+            return;
+        }
+        let Control { mut x, mut y, run, .. } = self.control;
+        // Confused players go the other way; monsters do so in their own way.
+        if self.sort() == Sort::Player && self.has(Status::Confuse) {
+            (x, y) = (-x, -y);
+        }
+        if x == 0 && y == 0 {
+            if self.state != State::Stand {
+                self.stand();
+            }
+            return;
+        }
+        // Running needs a sideways direction; turning around ends it.
+        let turned = x != 0 && self.left != (x < 0);
+        let facing = self.left;
+        let run = run && x != 0 && !(self.state == State::Run && turned) && self.body.clips.contains_key(&Motion::Dash);
+        let (state, motion, speed) =
+            if run { (State::Run, Motion::Dash, RUN) } else { (State::Walk, Motion::Move, WALK) };
+        self.turn();
+        if self.control.backwards {
+            self.left = facing;
+        }
+        if self.state != state {
+            self.set(state, motion);
+        }
+        let diagonal = usize::from(x != 0 && y != 0);
+        let rate = self.rate();
+        self.vel = [f32::from(x) * speed[diagonal] * rate, f32::from(y) * speed[2 + diagonal] * rate, 0.0];
+    }
+
+    /// Attack motion `n` with its own attack. Also how monsters strike.
+    pub fn begin_attack(&mut self, n: u8) {
+        let motion = Motion::Attack(n);
+        self.set(State::Attack(n), motion);
+        self.swing = self.attack_of(motion).map(Swing::new);
+        self.vel = [0.0; 3];
+        self.slide(self.body.attack_step);
+    }
+
+    /// Play another of its scripts.
+    pub(crate) fn begin_custom(&mut self, n: u8) {
+        self.set(State::Custom(n), Motion::Etc(n));
+        if self.sort() != Sort::Object {
+            self.vel = [0.0; 3];
+        }
+    }
+
+    fn begin_dash_attack(&mut self) {
+        let speed = self.vel[0];
+        self.set(State::DashAttack, Motion::DashAttack);
+        self.swing = self.body.attacks.get(&Motion::DashAttack).cloned().map(Swing::new);
+        let until = |n: &usize| self.clip().frames.iter().take(*n).map(|f| f.ms).sum::<f32>();
+        let halt = Some(self.body.dash_brake).filter(|n| *n > 0).as_ref().map_or(self.clip().duration_ms(), until);
+        let seconds = halt / 1000.0 / self.rate().max(0.01);
+        self.vel = [speed, 0.0, 0.0];
+        self.brake = speed.abs() / seconds.max(0.1);
+    }
+
+    fn think_dash_attack(&mut self) {
+        let Some(miss) = self.body.dash_miss.filter(|m| m.frame == self.frame) else { return };
+        if self.swing.as_ref().is_some_and(|s| !s.done.is_empty()) {
+            return self.set_frame(miss.then);
+        }
+        self.begin_custom(miss.motion);
+        self.vel = [miss.speed * self.forward(), 0.0, 0.0];
+        self.brake = miss.brake;
+    }
+
+    fn slide(&mut self, [speed, brake, forward_speed, forward_brake]: [f32; 4]) {
+        let forward = self.control.x != 0 && (self.control.x < 0) == self.left;
+        let (speed, brake) = if forward { (forward_speed, forward_brake) } else { (speed, brake) };
+        self.vel = [speed * self.forward() * self.rate(), 0.0, 0.0];
+        self.brake = brake.abs();
+    }
+
+    fn try_skill(&mut self) -> bool {
+        let Some(Press::Skill(skill)) = self.queue.iter().map(|(p, _)| *p).find(|p| matches!(p, Press::Skill(_)))
+        else {
+            return false;
+        };
+        let ready = !self.cooldowns.iter().any(|(s, _)| *s == skill);
+        let act = self.acts.iter().find(|a| a.skill == skill && a.mp <= self.mp).cloned();
+        let Some(act) = act.filter(|_| ready && self.state.is_free()) else { return false };
+        self.take_press(|p| p == Press::Skill(skill));
+        self.turn();
+        self.mp -= act.mp;
+        self.cooldowns.push((skill, act.cooldown_ms));
+        self.begin_step(act, 0);
+        true
+    }
+
+    pub(crate) fn begin_step(&mut self, act: Arc<Act>, n: u8) {
+        let Some(step) = act.steps.get(n as usize).cloned() else { return self.stand() };
+        self.act = Some(act.clone());
+        self.set(State::Skill(act.skill, n), step.motion);
+        self.swing = step.swing;
+        self.launch = step.launch;
+        self.slide(step.slide);
+    }
+
+    fn steer_in_air(&mut self) {
+        let Control { x, y, .. } = self.control;
+        let pushed = self.shooting.recoil().filter(|_| self.state == State::JumpAttack);
+        self.vel[0] = pushed.unwrap_or(f32::from(x) * self.air_speed[0]);
+        self.vel[1] = f32::from(y) * self.air_speed[1];
+        if self.state == State::Jump {
+            self.turn();
+        }
+    }
+
+    fn slow_down(&mut self, dt: f32) {
+        if self.brake > 0.0 {
+            let speed = (self.vel[0].abs() - self.brake * dt).max(0.0);
+            self.vel[0] = speed * self.vel[0].signum();
+        }
+    }
+
+    /// The height it stands at: some hover unless they were knocked down.
+    fn floor(&self) -> f32 {
+        let down = matches!(self.state, State::Thrown | State::Lying | State::GetUp | State::Dead);
+        if down { 0.0 } else { self.body.floats }
+    }
+
+    fn fall(&mut self, dt: f32) {
+        let floor = self.floor();
+        let flying = matches!(self.state, State::Jump | State::JumpAttack | State::Thrown);
+        // Scripts send fighters up and down too; only some objects fall by themselves.
+        let scripted = !flying && (self.pos[2] > floor || self.vel[2] > 0.0);
+        if !flying && !scripted {
+            // Back up after a fall.
+            self.pos[2] = (self.pos[2] + HOVER_SPEED * dt).min(floor).max(self.pos[2]);
+            return;
+        }
+        let gravity = self.fall_speed.unwrap_or(match self.body.object.as_ref() {
+            Some(o) if !o.falls => 0.0,
+            _ => GRAVITY,
+        });
+        self.pos[2] += self.vel[2] * dt - 0.5 * gravity * dt * dt;
+        self.vel[2] -= gravity * dt;
+        if scripted {
+            if self.pos[2] <= floor {
+                (self.pos[2], self.vel[2]) = (floor, 0.0);
+                if std::mem::take(&mut self.lands_still) {
+                    self.vel = [0.0; 3];
+                }
+            }
+            return;
+        }
+        if self.pos[2] > 0.0 {
+            return self.air_frame();
+        }
+        self.pos[2] = 0.0;
+        let hit_ground_at = -self.vel[2];
+        self.vel = [self.vel[0], self.vel[1], 0.0];
+        if self.state != State::Thrown {
+            self.set(State::Land, Motion::Jump);
+            self.frame = self.body.jump_frames[2];
+            self.vel = [0.0; 3];
+        } else if !self.bounced && hit_ground_at > 100.0 {
+            // Half the push; a quarter of the height is half the speed.
+            self.bounced = true;
+            self.vel = [self.vel[0] * 0.5, 0.0, hit_ground_at * 0.5];
+        } else {
+            self.vel = [0.0; 3];
+            let frame = self.body.down_frames[1];
+            self.set(if self.hp > 0.0 { State::Lying } else { State::Dead }, Motion::Down);
+            self.frame = frame;
+        }
+    }
+
+    /// Rising and falling have their own frames; the animation's holds wait for them.
+    fn air_frame(&mut self) {
+        let (last_rise, fall, last_fall) = match self.state {
+            State::Jump => {
+                let [_, fall, land] = self.body.jump_frames;
+                (fall.saturating_sub(1), fall, land.saturating_sub(1))
+            }
+            State::Thrown => {
+                let [fall, ground] = self.body.down_frames;
+                (fall.saturating_sub(1), fall, ground.saturating_sub(1))
+            }
+            _ => return,
+        };
+        if self.vel[2] > 0.0 {
+            self.frame = self.frame.min(last_rise);
+        } else if self.frame < fall {
+            (self.frame, self.frame_ms) = (fall, 0.0);
+        } else {
+            self.frame = self.frame.min(last_fall);
+        }
+    }
+
+    pub fn flinch(&mut self, stun_ms: f32, push: f32, variant: u8) {
+        if stun_ms <= 0.0 {
+            return;
+        }
+        let motion = Motion::Damage(variant);
+        self.set(State::Flinch, if self.body.clips.contains_key(&motion) { motion } else { Motion::Damage(0) });
+        self.timer_ms = stun_ms;
+        self.vel = [FLINCH_SPEED * push.signum(), 0.0, 0.0];
+        self.brake = FLINCH_SPEED * 1000.0 / stun_ms.min(FLINCH_PUSH_MS);
+    }
+
+    /// `push` is signed by direction.
+    pub fn throw(&mut self, push: f32, lift: f32) {
+        let weight = self.stats.weight;
+        self.set(State::Thrown, Motion::Down);
+        self.bounced = false;
+        self.vel = [launch_speed(push, weight), 0.0, launch_speed(lift, weight)];
+        self.pos[2] = self.pos[2].max(0.1);
+    }
+
+    pub fn die(&mut self) {
+        self.hp = 0.0;
+        (self.mending, self.shields) = (Vec::new(), Vec::new());
+        if self.body.scripts.contains_key(&self.actual(Motion::Last)) {
+            self.set(State::Dead, Motion::Last);
+        } else {
+            self.state = State::Dead;
+            self.swing = None;
+        }
+        self.vel = [0.0; 3];
+    }
+
+    pub fn revive(&mut self, share: f32) {
+        self.hp = (self.stats.hp_max * share).max(1.0);
+        self.mp = self.mp.max(self.stats.mp_max * share);
+        self.pos[2] = 0.0;
+        self.stand();
+    }
+
+    /// Swap to a body with new stats, such as after a level up or a new weapon.
+    pub fn set_body(&mut self, body: Arc<Body>) {
+        self.body = body;
+        self.refresh_stats();
+    }
+
+    /// A box of the current frame in room coordinates: low and high corners.
+    pub fn place(&self, b: &Box3) -> [[f32; 2]; 3] {
+        let x = if self.left { -b.pos[0] - b.size[0] } else { b.pos[0] };
+        [(self.pos[0] + x, b.size[0]), (self.pos[1] + b.pos[1], b.size[1]), (self.pos[2] + b.pos[2], b.size[2])]
+            .map(|(low, size)| [low, low + size])
+    }
+}
+
+pub fn overlap(a: &[[f32; 2]; 3], b: &[[f32; 2]; 3]) -> bool {
+    a.iter().zip(b).all(|(a, b)| a[0] < b[1] && b[0] < a[1])
+}
