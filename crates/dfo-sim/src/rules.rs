@@ -76,6 +76,23 @@ pub struct Stats {
     pub move_speed: f32,
     pub attack_speed: f32,
     pub cast_speed: f32,
+    /// Both in 0.1%: how much less often one's blows miss and others' hit.
+    pub hit_rate: f32,
+    pub evasion: f32,
+    /// More of the same against blows from behind, and against those that interrupt an attack.
+    pub evasion_behind: f32,
+    pub evasion_attacking: f32,
+    /// Physical and magical, in percent, when striking from behind.
+    pub critical_behind: [f32; 2],
+    /// Percent more damage by things one throws.
+    pub throw_attack: f32,
+    /// Chance in percent that blows do not interrupt the casting of a spell.
+    pub firm_casting: f32,
+    /// Percent less wear of the weapon and of armor.
+    pub weapon_care: f32,
+    pub armor_care: f32,
+    /// Percent more experience.
+    pub learning: f32,
     pub hit_recovery: f32,
     pub jump_power: f32,
     pub weight: f32,
@@ -95,30 +112,51 @@ impl Stats {
             "hp max" => on(&mut self.hp_max),
             "mp max" => on(&mut self.mp_max),
             "hp regen speed" => on(&mut self.hp_regen),
-            "mp regen speed" => on(&mut self.mp_regen),
-            "physical attack" => on(&mut self.strength),
-            "physical defense" => on(&mut self.vitality),
-            "magical attack" => on(&mut self.intelligence),
-            "magical defense" => on(&mut self.spirit),
+            "mp regen speed" | "mp regen rate" => on(&mut self.mp_regen),
+            "mp regen speed rate" => self.mp_regen *= 1.0 + amount / 100.0,
+            "physical attack" | "strength" => on(&mut self.strength),
+            "physical defense" | "vitality" => on(&mut self.vitality),
+            "magical attack" | "intelligence" => on(&mut self.intelligence),
+            "magical defense" | "spirit" => on(&mut self.spirit),
             "equipment physical attack" => both(&mut self.physical_attack),
             "equipment magical attack" => both(&mut self.magical_attack),
             "equipment physical defense" => on(&mut self.physical_defense),
             "equipment magical defense" => on(&mut self.magical_defense),
-            "physical critical hit" | "physical critical hit rate" => on(&mut self.physical_critical),
-            "magical critical hit" | "magical critical hit rate" => on(&mut self.magical_critical),
-            "fire resistance" => on(&mut self.resistance[0]),
-            "water resistance" => on(&mut self.resistance[1]),
-            "dark resistance" => on(&mut self.resistance[2]),
-            "light resistance" => on(&mut self.resistance[3]),
-            "all elemental resistance" => self.resistance.iter_mut().for_each(on),
+            // Chances are percents already, whichever way they are written.
+            "physical critical hit" | "physical critical hit rate" => self.physical_critical += amount,
+            "magical critical hit" | "magical critical hit rate" => self.magical_critical += amount,
+            "critical hit rate" => {
+                self.physical_critical += amount;
+                self.magical_critical += amount;
+            }
+            "physical back attack critical rate" => self.critical_behind[0] += amount,
+            "magical back attack critical rate" => self.critical_behind[1] += amount,
+            "fire resistance" | "fire element" => on(&mut self.resistance[0]),
+            "water resistance" | "water resistence" | "water element" => on(&mut self.resistance[1]),
+            "dark resistance" | "dark element" => on(&mut self.resistance[2]),
+            "light resistance" | "light element" => on(&mut self.resistance[3]),
+            "all elemental resistance" | "all element" => self.resistance.iter_mut().for_each(on),
             "move speed" => on(&mut self.move_speed),
             "attack speed" => on(&mut self.attack_speed),
             "cast speed" => on(&mut self.cast_speed),
+            "hit rate" => on(&mut self.hit_rate),
+            // Items count how often one misses, so less is better.
+            "stuck" => self.hit_rate -= amount * 10.0,
+            "evasion" | "stuck resistance" => on(&mut self.evasion),
+            "evasion behind" => on(&mut self.evasion_behind),
+            "evasion attacking" => on(&mut self.evasion_attacking),
+            "throw attack" => on(&mut self.throw_attack),
+            "firm casting" => on(&mut self.firm_casting),
+            "weapon care" => on(&mut self.weapon_care),
+            "armor care" => on(&mut self.armor_care),
+            "learning" => on(&mut self.learning),
+            "physical cut" => on(&mut self.physical_cut),
+            "magical cut" => on(&mut self.magical_cut),
             "hit recovery" => on(&mut self.hit_recovery),
             "jump power" => on(&mut self.jump_power),
             "weight" => on(&mut self.weight),
             "inventory limit" => on(&mut self.carries),
-            "all activestatus resistance" => self.tolerance.iter_mut().for_each(on),
+            "all activestatus resistance" | "all active status resistance" => self.tolerance.iter_mut().for_each(on),
             other => {
                 if let Some(status) = other.strip_suffix(" resistance").and_then(Status::named) {
                     on(&mut self.tolerance[status as usize]);
@@ -179,7 +217,9 @@ pub fn damage(info: &AttackInfo, boost: Boost, from: &Stats, to: &Stats, rng: &m
             HitKind::Magical => (to.spirit, to.magical_defense, to.magical_cut),
             _ => (to.vitality, to.physical_defense, to.physical_cut),
         };
-        let reduced = if defense < 0.0 && from.level < 10 {
+        let reduced = if info.pierces {
+            0.0
+        } else if defense < 0.0 && from.level < 10 {
             defense * 0.0025
         } else {
             defense / (defense + 200.0 * from.level as f32).max(1.0)

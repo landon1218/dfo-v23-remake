@@ -252,7 +252,18 @@ speeds, which sounds and effects. Slayer's is code 007307b0 (about 35 states). R
 | slot 0x38c(i) | `[etc motion]` i |
 | FUN_005270f0(i) then slot 0x198 | use `[etc attack info]` i |
 
-Ported skills are data in `content/remake/skill/<job>/*.act`, each naming the state it came from.
+Ported skills are programs in `content/remake/skill`, see [SKILLS.md](SKILLS.md). More that was found:
+- Weapon masteries give the attack and hit rate of their columns. Their extra effects also need Weapon Wielder's Zenith.
+- An armour mastery counts each piece by its share: coat 0.3, trousers 0.25, shoulders 0.2, shoes 0.15, belt 0.1.
+  A class's own mastery replaces the common one. Heavy and plate armour slow whoever never learned to wear them.
+- Chances of statuses are mostly in parts of a thousand, levels of masteries in whole ones.
+- Backstep is a jump of power 200 with 286 px a second backwards.
+- Guard takes place before the blow is worked out, so a guarded blow never makes one reel.
+
+## Powers of equipment (`[if]`, `[then]`, `[skill levelup]`, set files)
+Nearly all equipment says what it does in data, about 60 tags. `crates/dfo-data/src/powers.rs` reads them, and
+`crates/dfo-sim/src/gear.rs` carries them out: when they answer (striking, being hit, killing, using a skill, rising
+again), to whom, how likely, how often, and what they give (status, damage, healing, strength for a while).
 
 ## Experience and drops (data `etc/serverparameter.etc` and `etc/itemdropinfo_*.etc`, the publisher's server settings)
 - Party size XP: 1.0, 1.5, 2.0, 2.5. Difficulty XP: 1.0, 1.4, 1.8, 2.2.

@@ -50,18 +50,11 @@ impl Actor {
         let pair = |n: u8| [Motion::Throw(2 * n - 2), Motion::Throw(2 * n - 1)];
         let known = pair(motion).iter().all(|m| self.body.clips.contains_key(m));
         let [ready, go] = pair(if known { motion } else { 1 });
-        let step = |motion, launch| ActStep {
-            motion,
-            swing: None,
-            slide: [0.0; 4],
-            cast: false,
-            superarmor: false,
-            launch,
-        };
+        let step = |motion, launch| ActStep { motion, launch };
         let steps = vec![step(ready, None), step(go, Some((object, particle.to_owned())))];
         self.turn();
         self.vel = [0.0; 3];
-        self.begin_step(Arc::new(Act { skill: THROWING, mp: 0.0, cooldown_ms: 0.0, steps }), 0);
+        self.begin_step(Arc::new(Act { skill: THROWING, steps }), 0);
     }
 }
 
@@ -84,7 +77,7 @@ impl Room {
         true
     }
 
-    fn take_effect(&mut self, id: Id, effect: &Effect) {
+    pub(crate) fn take_effect(&mut self, id: Id, effect: &Effect) {
         let Some(a) = self.actors.get_mut(&id) else { return };
         match effect {
             Effect::Recover { mana, percent, amount, ms } => {
@@ -96,7 +89,8 @@ impl Room {
             Effect::Cure { status, level } => {
                 let wanted = status.as_deref().map(Status::named);
                 // A status without a name of ours, such as silence, cannot be had yet.
-                let cured = |s: Status| wanted.is_none_or(|w| w == Some(s)) && !matches!(s, Status::Haste | Status::Bless);
+                let cured =
+                    |s: Status| wanted.is_none_or(|w| w == Some(s)) && !matches!(s, Status::Haste | Status::Bless);
                 a.cure(cured, *level);
             }
             Effect::Afflict { status, numbers } => self.afflict(None, id, status, numbers),
@@ -108,8 +102,10 @@ impl Room {
             }
             Effect::SuperArmor { ms } => a.shields.push((DamageType::SuperArmor, *ms)),
             Effect::Unbreakable { ms } => a.shields.push((DamageType::Unbreakable, *ms)),
+            Effect::Hide { ms } => a.hidden_ms = a.hidden_ms.max(*ms),
             Effect::Summon { index, level, ms, count } => {
                 let first = Arrival {
+                    given: None,
                     ms: 0.0,
                     sort: Sort::Monster,
                     index: *index,
@@ -140,6 +136,7 @@ impl Room {
             let a = &self.actors[&id];
             let ahead = if a.left { -HAND[0] } else { HAND[0] };
             let first = Arrival {
+                given: None,
                 ms: 0.0,
                 sort: Sort::Object,
                 index,

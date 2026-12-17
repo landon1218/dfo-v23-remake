@@ -54,8 +54,8 @@ Later, `build.ps1` is enough. `build.ps1 -Test` also runs the tests, which need 
 ## Changing the game
 The server and client both read `content` after the original archive, using the same paths. To
 change a goblin, put your own `monster/goblin/goblin.mob` there. A new class is a `.chr` file with
-a line in `character/character.usa.lst`, plus `remake/class/NAME.cls` and its skills as `.act`
-files. Nothing needs rebuilding. A built client also loads every
+a line in `character/character.usa.lst`, plus `remake/class/NAME.cls` and its skills as small
+programs, which [docs/SKILLS.md](docs/SKILLS.md) explains. Nothing needs rebuilding. A built client also loads every
 folder inside `mods` next to its program; give the server the same folders with more `--content`.
 
 ## Testing the real client

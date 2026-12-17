@@ -25,5 +25,5 @@ if __name__ == "__main__":
             continue
         kind = tags.get("type", "")
         if "passive" in kind and not want: continue
-        done = "done" if os.path.exists("content/remake/skill/" + path.lower().replace(".skl", ".act")) else ""
+        done = "done" if os.path.exists("content/remake/skill/" + path.lower().replace(".skl", ".rhai")) else ""
         print(index, path.split("/")[-1], "Lv" + tags.get("required level", "?"), kind.strip("`[]"), tags.get("name", "").strip("`"), done, sep="\t")

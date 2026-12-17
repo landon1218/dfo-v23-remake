@@ -9,12 +9,10 @@ use std::{
 
 static LIBRARY: LazyLock<Arc<Library>> = LazyLock::new(|| {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let client = std::env::var_os("DFO_CLIENT")
-        .map_or_else(|| root.join("client/game"), PathBuf::from);
+    let client = std::env::var_os("DFO_CLIENT").map_or_else(|| root.join("client/game"), PathBuf::from);
     Arc::new(Library::new(Arc::new(Content::open(client, vec![root.join("content")]).unwrap())).unwrap())
 });
-static LIST: LazyLock<dfo_data::List> =
-    LazyLock::new(|| LIBRARY.content.list("stackable/stackable.usa.lst").unwrap());
+static LIST: LazyLock<dfo_data::List> = LazyLock::new(|| LIBRARY.content.list("stackable/stackable.usa.lst").unwrap());
 
 fn item(index: i32) -> Stackable {
     Stackable::load(&LIBRARY.content, &LIST[&index]).unwrap()

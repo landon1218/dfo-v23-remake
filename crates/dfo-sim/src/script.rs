@@ -4,14 +4,16 @@
 use crate::{
     actor::{Actor, Id, State},
     body::{Motion, Scripts, Sort},
+    code::Learned,
     guns::GunKit,
     room::{Event, Room, Show},
     rules::{Rng, hit_stun_ms},
 };
 use dfo_data::{
-    Clause, Command, Deed, Facing, Happening, Kind, Landing, Order, Origin, Particle, Place, Rank, Side, Spawn,
-    Switch, Term, Thrown, Value, Who,
+    Clause, Command, Deed, Facing, Happening, Kind, Landing, Order, Origin, Particle, Place, Rank, Side, Spawn, Switch,
+    Term, Thrown, Value, Who,
 };
+use rhai::Dynamic;
 use std::{collections::HashMap, sync::Arc};
 
 pub const CHARACTERS: u8 = 0;
@@ -125,7 +127,8 @@ impl Flight {
         let [x, y, z] = self.path.speed(self.ms).map(|v| v * self.rate);
         // Tilt it up or down first, then turn it towards or away from the viewer.
         let (along, up) = (x * self.tilt.cos() - z * self.tilt.sin(), x * self.tilt.sin() + z * self.tilt.cos());
-        let (ahead, aside) = (along * self.turn.cos() - y * self.turn.sin(), along * self.turn.sin() + y * self.turn.cos());
+        let (ahead, aside) =
+            (along * self.turn.cos() - y * self.turn.sin(), along * self.turn.sin() + y * self.turn.cos());
         [if self.left { -ahead } else { ahead }, aside * DEPTH, up - self.fall]
     }
 
@@ -176,6 +179,29 @@ pub(crate) struct Arrival {
     pub by: Option<Id>,
     /// For bullets: how they are aimed, and the gun that fired them.
     pub shot: Option<([f32; 2], Arc<GunKit>)>,
+    /// For what programs make: the skill behind it, and what they tell it.
+    pub given: Option<(Option<Arc<Learned>>, Dynamic)>,
+}
+
+impl Arrival {
+    /// Something that `maker` makes, where it stands.
+    pub fn of(maker: &Actor, sort: Sort, index: i32) -> Self {
+        Self {
+            ms: 0.0,
+            sort,
+            index,
+            level: maker.stats.level,
+            team: maker.team,
+            pos: maker.pos,
+            left: maker.left,
+            vel: [0.0; 3],
+            path: None,
+            life_ms: None,
+            by: Some(maker.id),
+            shot: None,
+            given: None,
+        }
+    }
 }
 
 /// Numbers that decision trees use for what someone is doing.
@@ -832,6 +858,7 @@ impl Room {
             life_ms: s.life_ms,
             by: Some(me),
             shot: None,
+            given: None,
         };
         match &s.particle {
             Some(file) => self.throw_out(file, arrival),
@@ -857,19 +884,10 @@ impl Room {
                 _ => continue,
             };
             let off = scatter(&path, &mut self.rng);
-            let pos = [
-                first.pos[0] + off[0] * toward(first.left),
-                first.pos[1] + off[1],
-                (first.pos[2] + off[2]).max(0.0),
-            ];
+            let pos =
+                [first.pos[0] + off[0] * toward(first.left), first.pos[1] + off[1], (first.pos[2] + off[2]).max(0.0)];
             let wait = path.rate.filter(|r| *r > 0.0).map_or(0.0, |rate| i as f32 * 1000.0 / rate);
-            self.arrivals.push(Arrival {
-                ms: first.ms + wait,
-                index,
-                pos,
-                path: Some(path.clone()),
-                ..first.clone()
-            });
+            self.arrivals.push(Arrival { ms: first.ms + wait, index, pos, path: Some(path.clone()), ..first.clone() });
         }
     }
 
@@ -906,8 +924,8 @@ impl Room {
             (a.left, a.vel, a.life_ms, a.master) = (arrival.left, arrival.vel, arrival.life_ms, arrival.by);
             a.flight = arrival.path.map(|path| Flight::new(path, arrival.left, &mut self.rng));
             a.piercing = a.body.object.as_ref().map_or(0.0, |o| o.piercing);
-            if let Some((aim, kit)) = arrival.shot {
-                a.flight.iter_mut().for_each(|f| f.bend(aim));
+            if let Some((aim, kit)) = &arrival.shot {
+                a.flight.iter_mut().for_each(|f| f.bend(*aim));
                 a.piercing = kit.gun.piercing;
                 a.hit_sound = Some(kit.gun.hit_sound.clone());
             }
@@ -918,11 +936,17 @@ impl Room {
                     let hp_max = a.stats.hp_max;
                     a.stats = crate::Stats { hp_max, move_speed: 1000.0, attack_speed: 1000.0, ..maker.stats.clone() };
                     a.weapon_hit.clone_from(&maker.weapon_hit);
+                    // Things out of the bag, which neither a skill nor a gun sends off.
+                    if let Some(swing) = a.swing.as_mut().filter(|_| arrival.given.is_none() && arrival.shot.is_none())
+                    {
+                        swing.boost.rate *= 1.0 + maker.stats.throw_attack * 0.01;
+                    }
                 }
             }
             if let Some(team) = a.body.object.as_ref().and_then(|o| o.team).filter(|_| arrival.by.is_none()) {
                 a.team = team.clamp(0, 255) as u8;
             }
+            a.given = arrival.given;
             self.add(a);
             self.events.push(Event::Arrived { id });
             self.object_sound(id, "after object create");

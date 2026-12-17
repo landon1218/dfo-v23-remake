@@ -67,8 +67,8 @@ impl GunKit {
         let [draw, delay] = pair("gun rates", 0);
         (gun.draw_speed, gun.delay_ms) = (gun.draw_speed * draw, gun.delay_ms * delay);
         let flash = class.get("flash").and_then(|f| f.get(kind)?.as_str()).unwrap_or_default();
-        let flashes = ["up", "down", "jump"]
-            .map(|way| format!("character/gunner/effect/animation/shooteffect/{way}{flash}.ani"));
+        let flashes =
+            ["up", "down", "jump"].map(|way| format!("character/gunner/effect/animation/shooteffect/{way}{flash}.ani"));
         Ok(Some(Arc::new(Self {
             gun,
             shoulder: pair("shoulder", 0),
@@ -205,11 +205,14 @@ impl Actor {
 
     fn air_step(&mut self, step: AirStep) {
         self.shooting.air = step;
-        self.set(State::JumpAttack, match step {
-            AirStep::Draw => Motion::JumpAttack,
-            AirStep::Right | AirStep::Left => Motion::Etc(5),
-            AirStep::End => Motion::Etc(8),
-        });
+        self.set(
+            State::JumpAttack,
+            match step {
+                AirStep::Draw => Motion::JumpAttack,
+                AirStep::Right | AirStep::Left => Motion::Etc(5),
+                AirStep::End => Motion::Etc(8),
+            },
+        );
         if matches!(step, AirStep::Right | AirStep::Left) {
             self.load_shot();
         }
@@ -309,7 +312,8 @@ impl Room {
         let path = self.library.as_ref()?.particle(&kit.gun.bullets[aim as usize]).ok()?;
         let cone = Cone { from, left, down: -path.angle[1] };
         let me = self.actors.get(&id)?;
-        let wanted = |a: &&Actor| a.sort() != Sort::Object && a.alive() && !a.gone && a.team != me.team && !a.untouchable();
+        let wanted =
+            |a: &&Actor| a.sort() != Sort::Object && a.alive() && !a.gone && a.team != me.team && !a.untouchable();
         let found = self.actors.values().filter(wanted).filter(|a| cone.holds(a));
         let target = found.min_by(|a, b| (a.pos[0] - from[0]).abs().total_cmp(&(b.pos[0] - from[0]).abs()))?;
         Some((target.id, (target.pos[0] - from[0]).abs(), cone.bend(target)))
@@ -333,6 +337,7 @@ impl Room {
                 _ => shot.bend,
             };
             let bullet = Arrival {
+                given: None,
                 ms: 0.0,
                 sort: Sort::Object,
                 index: 0,

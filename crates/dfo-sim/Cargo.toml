@@ -8,4 +8,5 @@ publish.workspace = true
 anyhow.workspace = true
 dfo-data.workspace = true
 dfo-formats.workspace = true
+rhai = { version = "1.27", default-features = false, features = ["std", "sync", "no_time", "no_custom_syntax"] }
 serde.workspace = true

@@ -4,6 +4,8 @@ use crate::{
     actor::{Actor, Id, State, Swing, overlap},
     ai::Mind,
     body::{Library, Motion, Sort},
+    code::Cast,
+    gear::Blow,
     rules::{Damage, GRAVITY, Rng, damage, hit_stun_ms},
     score::{Feats, OVERKILL},
     script::{Arrival, NEUTRAL},
@@ -11,15 +13,15 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use dfo_data::{
-    AttackInfo, CELL, Clause, Content, DamageType, Direction, Element, End, Happening, HitKind, Map, Pass, Reaction, Strike,
-    TILE_COLUMNS, Tile, WeaponHit,
+    AttackInfo, CELL, Clause, Content, DamageType, Direction, Element, End, Happening, HitKind, Map, Moment, Pass,
+    Reaction, Strike, TILE_COLUMNS, Tile, WeaponHit,
 };
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BinaryHeap, HashMap},
+    collections::{BTreeMap, BinaryHeap, HashMap, HashSet},
     f32::consts::{PI, TAU},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 pub const TICKS_PER_SECOND: u32 = 60;
@@ -170,20 +172,55 @@ impl Ground {
 /// Something to see or hear that changes nothing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Show {
-    Shake { power: f32, ms: f32 },
+    Shake {
+        power: f32,
+        ms: f32,
+    },
     /// Fade in, hold and fade out in ms, strength in percent, colour.
     Flash([f32; 7]),
-    Particle { file: String, pos: [f32; 3], left: bool },
+    Particle {
+        file: String,
+        pos: [f32; 3],
+        left: bool,
+    },
     /// An animation that plays once in a place.
-    Animation { file: String, pos: [f32; 3], left: bool },
+    Animation {
+        file: String,
+        pos: [f32; 3],
+        left: bool,
+    },
     Sound(String),
     Say(String),
-    Tint { colour: [f32; 4], size: Option<f32>, change_ms: f32, life_ms: f32 },
+    Tint {
+        colour: [f32; 4],
+        size: Option<f32>,
+        change_ms: f32,
+        life_ms: f32,
+    },
     Outline(Option<[f32; 4]>),
     /// A circle where something is about to appear.
-    Warning { at: [f32; 3], size: f32, ms: f32 },
+    Warning {
+        at: [f32; 3],
+        size: f32,
+        ms: f32,
+    },
     /// A bar over its head for this long.
     Casting(f32),
+    /// One of the sounds of the weapon in hand.
+    Swing(u8),
+    /// An animation that stays with the fighter, before (from 1) or behind (from -1) its body.
+    Attach {
+        file: String,
+        layer: i8,
+        at: [f32; 3],
+        /// How fast it plays.
+        rate: f32,
+        /// Again and again until it is taken off, and not only while the skill goes on.
+        stay: bool,
+        size: f32,
+    },
+    /// Take one off, or without a name all that do not stay.
+    Detach(String),
 }
 
 /// What a hit leaves to be seen.
@@ -260,22 +297,58 @@ pub enum Event {
         sound: Option<String>,
     },
     /// Lost health without being hit.
-    Hurt { to: Id, amount: f32 },
-    Status { id: Id, status: Status, ms: f32 },
+    Hurt {
+        to: Id,
+        amount: f32,
+    },
+    Status {
+        id: Id,
+        status: Status,
+        ms: f32,
+    },
     /// Health or mana from an item. It comes bit by bit.
-    Recovered { id: Id, mana: bool, amount: f32 },
-    Died { id: Id, by: Id },
+    Recovered {
+        id: Id,
+        mana: bool,
+        amount: f32,
+    },
+    Died {
+        id: Id,
+        by: Id,
+    },
+    /// The skill cannot be used again for this long.
+    Cooling {
+        id: Id,
+        skill: u16,
+        ms: f32,
+    },
+    /// A skill used this up.
+    Spent {
+        id: Id,
+        item: i32,
+        count: u32,
+    },
     /// The room made or summoned this one.
-    Arrived { id: Id },
+    Arrived {
+        id: Id,
+    },
     /// Taken out of the room.
-    Gone { id: Id },
-    Show { by: Id, show: Show },
+    Gone {
+        id: Id,
+    },
+    Show {
+        by: Id,
+        show: Show,
+    },
 }
 
 /// Numbers for what the room makes itself, so they never clash with the server's.
 const OWN_IDS: Id = 0x8000_0000;
 /// How long a dead monster lies there.
 const CORPSE_MS: f32 = 5000.0;
+
+/// What objects do that skills make and that have no program of their own.
+const PLAIN_OBJECT: &str = "remake/passiveobject/plain.rhai";
 
 pub struct Room {
     pub ground: Ground,
@@ -289,6 +362,10 @@ pub struct Room {
     pub(crate) arrivals: Vec<Arrival>,
     pub(crate) minds: BTreeMap<Id, Mind>,
     pub(crate) rng: Rng,
+    /// Mistakes in programs that were told already.
+    pub told: HashSet<String>,
+    /// Where the room is while a script has it. Always the same place, so that scripts can keep whom they met.
+    pub(crate) door: Arc<Mutex<Option<Room>>>,
     next_id: Id,
 }
 
@@ -318,6 +395,8 @@ impl Room {
             arrivals: Vec::new(),
             minds: BTreeMap::new(),
             rng: Rng(seed),
+            told: HashSet::new(),
+            door: Arc::default(),
             next_id: OWN_IDS,
         }
     }
@@ -344,7 +423,18 @@ impl Room {
         if actor.sort() != Sort::Player {
             actor.start_script();
         }
-        self.actors.insert(actor.id, actor);
+        let by_skill = actor.given.is_some();
+        let (learned, given) = actor.given.take().unwrap_or_default();
+        actor.be_given(&given);
+        let plain =
+            || self.library.as_ref().filter(|_| by_skill).and_then(|l| l.programs.get(&l.content, PLAIN_OBJECT));
+        if let Some(program) = actor.body.program.clone().or_else(plain) {
+            let data = if given.is_map() { given } else { rhai::Map::new().into() };
+            actor.cast = Some(Cast { data, ..Cast::new(program, learned) });
+        }
+        let id = actor.id;
+        self.actors.insert(id, actor);
+        self.apply_passives(id);
     }
 
     /// Put something into the room that nobody threw, such as a barrel or a trap of the map.
@@ -383,6 +473,8 @@ impl Room {
         self.hold(dt_ms);
         self.throw_by_table();
         self.run_scripts(dt_ms);
+        self.run_programs(dt_ms);
+        self.run_gear(dt_ms);
         self.settle_hits();
         self.run_ailments(dt_ms);
         self.end_lives(dt_ms);
@@ -488,6 +580,7 @@ impl Room {
             for t in habits.throws.iter().filter(|t| t.attack == usize::from(n) && reached(t.frame)) {
                 let pos = [a.pos[0] + t.pos[0] * a.forward(), a.pos[1] + t.pos[1], a.pos[2] + t.pos[2]];
                 let arrival = Arrival {
+                    given: None,
                     ms: 0.0,
                     sort: Sort::Object,
                     index: t.object,
@@ -568,7 +661,7 @@ impl Room {
     }
 
     /// Whoever is behind it in the end: the one who threw it.
-    fn origin_of(&self, id: Id) -> Id {
+    pub(crate) fn origin_of(&self, id: Id) -> Id {
         let mut at = id;
         for _ in 0..8 {
             match self.actors.get(&at).filter(|a| a.sort() == Sort::Object).and_then(|a| a.master) {
@@ -591,12 +684,35 @@ impl Room {
 
     fn hit(&mut self, by: Id, to: Id, at: [f32; 3]) {
         let owner = self.origin_of(by);
+        self.foresee(to, owner);
         let (Some(attacker), Some(target)) = (self.actors.get(&by), self.actors.get(&to)) else { return };
         let Some(swing) = attacker.swing.clone() else { return };
         let info = &swing.info;
         // Whoever is blinded misses more often.
-        let missed = attacker.blur() > 0.0 && self.rng.percent(attacker.blur());
-        let Damage { amount, critical } = damage(info, swing.boost, &attacker.stats, &target.stats, &mut self.rng);
+        let behind = target.left == attacker.left;
+        let special = [(behind, target.stats.evasion_behind), (target.attacking(), target.stats.evasion_attacking)];
+        let evasion = target.stats.evasion + special.iter().filter(|s| s.0).map(|s| s.1).sum::<f32>();
+        let evades = (evasion - attacker.stats.hit_rate) * 0.1 + info.stuck;
+        let missed = attacker.blur().max(evades);
+        let missed = missed > 0.0 && self.rng.percent(missed.min(95.0));
+        let mut info = AttackInfo::clone(info);
+        // Blows of the weapon are made of what the weapon is.
+        if info.element == Element::None && info.weapon_damage {
+            info.element = self.actors.get(&owner).map(|a| a.body.element).unwrap_or_default();
+        }
+        if behind && info.kind != HitKind::IgnoreDefense {
+            info.critical += attacker.stats.critical_behind[usize::from(info.kind == HitKind::Magical)];
+        }
+        let info = &info;
+        let Damage { mut amount, critical } = damage(info, swing.boost, &attacker.stats, &target.stats, &mut self.rng);
+        // A raised guard helps against what comes from the front.
+        let performs = matches!(target.state, State::Skill(..)) && target.left != attacker.left;
+        let ward =
+            target.cast.as_ref().and_then(|c| c.ward).filter(|_| performs && info.kind != HitKind::IgnoreDefense);
+        if let Some([physical, magical]) = ward {
+            let share = if info.kind == HitKind::Magical { magical } else { physical };
+            amount = (amount * (1.0 - share * 0.01)).max(1.0).floor();
+        }
         let weapon = attacker.weapon_hit.as_ref();
         let stop = info.hit_stop.or(weapon.map(|w| w.hit_stop)).unwrap_or(0.0);
         let stun = info.hit_delay.or(weapon.map(|w| w.hit_delay)).unwrap_or(1.0);
@@ -606,13 +722,27 @@ impl Room {
             aerial: target.state == State::Thrown && target.pos[2] >= 1.0,
             counter: target.attacking(),
             // Which way bullets came from counts, not how the shooter stands.
-            behind: target.left == attacker.left,
+            behind,
             overkill: target.hp - amount <= -OVERKILL * target.stats.hp_max,
         };
         let variant = self.rng.below(2) as u8;
         let goes_on = attacker.sort() != Sort::Object || attacker.piercing > self.rng.below(1000) as f32;
         let sound = info.hit_sound.clone().or_else(|| attacker.hit_sound.clone());
 
+        if !missed {
+            let blow = Blow {
+                info: Some(info),
+                critical,
+                counter: feats.counter,
+                behind: feats.behind,
+                overkill: feats.overkill,
+                skill: None,
+            };
+            amount = self.gear_answers(owner, Moment::Struck, Some(to), &blow).on(amount, 1.0);
+            let softer = self.gear_answers(to, Moment::Hurt, Some(owner), &blow);
+            amount = softer.on(amount, -1.0);
+            self.give_back(owner, to, amount * softer.returns / 100.0);
+        }
         if let Some(attacker) = self.actors.get_mut(&by) {
             attacker.swing.as_mut().expect("checked above").done.push(to);
             if missed {
@@ -622,6 +752,7 @@ impl Room {
                 attacker.freeze_ms = attacker.freeze_ms.max(stop);
             }
             attacker.last_struck = Some(to);
+            attacker.last_critical = critical;
             attacker.gone |= !goes_on;
         }
         let Some(target) = self.actors.get_mut(&to) else { return };
@@ -635,11 +766,16 @@ impl Room {
         self.events.push(Event::Hit { by: owner, thrown, to, amount, critical, at, spark, feats, sound });
         self.object_sound(by, "on attack");
         self.object_sound(to, "on damage");
+        self.tell_of_hit(by, owner, to, amount);
         self.happens(by, Happening::Struck, Some(to));
         self.react_to_striking(by);
         let Some(target) = self.actors.get(&to) else { return };
         if target.hp <= 0.0 {
-            return self.kill(to, Some(owner));
+            self.kill(to, Some(owner));
+            let blow = Blow { info: Some(info), critical, overkill: feats.overkill, ..Blow::default() };
+            self.gear_answers(owner, Moment::Killed, Some(to), &blow);
+            self.gear_answers(to, Moment::Died, Some(owner), &blow);
+            return;
         }
         self.happens(to, Happening::Damaged, Some(by));
         self.shock(to);
@@ -647,11 +783,15 @@ impl Room {
             self.afflict(Some(owner), to, status, numbers);
         }
         // Some answer a hit with an attack instead of reeling from it.
-        if self.react_to_hit(to) {
+        if ward.is_some() || self.react_to_hit(to) {
             return;
         }
         let Some(target) = self.actors.get_mut(&to).filter(|t| t.alive()) else { return };
         if target.armor() == DamageType::SuperArmor || target.sort() == Sort::Object || target.pinned() {
+            return;
+        }
+        if target.cast.as_ref().is_some_and(|c| c.age_ms < c.casting_ms) && self.rng.percent(target.stats.firm_casting)
+        {
             return;
         }
         let down = target.airborne() || target.state == State::Lying;
@@ -721,6 +861,7 @@ impl Room {
     }
 
     fn finish(&mut self, id: Id) {
+        self.last_words(id);
         let Some(a) = self.actors.get(&id) else { return };
         let object = a.body.object.clone().filter(|_| a.alive());
         if let Some(object) = object {
@@ -729,6 +870,7 @@ impl Room {
             let Some(a) = self.actors.get_mut(&id) else { return };
             for &index in &object.becomes {
                 self.arrivals.push(Arrival {
+                    given: None,
                     ms: 0.0,
                     sort: Sort::Object,
                     index,
@@ -804,6 +946,8 @@ impl Actor {
         if self.state == State::Dead {
             return played;
         }
+        // A program that wants to know about the end of its motions also says what comes then.
+        let played = played && !self.cast.as_ref().is_some_and(|c| c.program.has("over"));
         let reached = |end: &End| match *end {
             End::AnimationOver => played,
             End::After(ms) => self.age_ms >= ms,

@@ -1,12 +1,19 @@
 //! Everything about a kind of fighter that never changes during play:
 //! its animations with their boxes, its attacks and its stats.
 
-use crate::{guns::GunKit, rules::Stats, status::Status};
+use crate::{
+    code::{Program, Programs},
+    guns::GunKit,
+    rules::Stats,
+    status::Status,
+};
 use anyhow::{Context, Result};
 use dfo_data::{
-    Action, Ani, AttackInfo, Box3, Character, Command, Content, DamageType, Deed, Difficulty, EquipLayer, Equipment,
-    Leap, Looks, Minds, Monster, Object, Particle, TARGETING, Tables, Throw, Voices, WeaponHit, normalize_job,
+    Action, Ani, AttackInfo, Box3, Character, Command, Content, DamageType, Deed, Difficulty, Element, EquipLayer,
+    Equipment, Leap, Looks, Minds, Monster, Object, Particle, Powers, Skill, TARGETING, Tables, Throw, Voices,
+    WeaponHit, normalize_job,
 };
+use dfo_formats::{Script, Token};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -205,7 +212,13 @@ pub struct DashMiss {
 impl DashMiss {
     fn read(n: &[f64]) -> Option<Self> {
         let &[frame, then, motion, speed, brake] = n else { return None };
-        Some(Self { frame: frame as usize, then: then as usize, motion: motion as u8, speed: speed as f32, brake: brake as f32 })
+        Some(Self {
+            frame: frame as usize,
+            then: then as usize,
+            motion: motion as u8,
+            speed: speed as f32,
+            brake: brake as f32,
+        })
     }
 }
 
@@ -230,7 +243,19 @@ pub struct Body {
     pub alarm: Option<String>,
     pub clips: HashMap<Motion, Clip>,
     pub attacks: HashMap<Motion, Arc<AttackInfo>>,
+    /// Attacks that programs switch to.
+    pub etc_attacks: Vec<Option<Arc<AttackInfo>>>,
+    /// The kind of weapon in hand, as its class counts them.
+    pub weapon: Option<u32>,
+    /// What an object does, if that was code.
+    pub program: Option<Arc<Program>>,
     pub weapon_hit: Option<WeaponHit>,
+    /// What worn things do when something happens, and how they change skills.
+    pub gear: Arc<Powers>,
+    /// Of its weapon.
+    pub element: Element,
+    /// Kind, share and grade of each piece of armor, for the masteries.
+    pub armor: Vec<(&'static str, f32, u32)>,
     /// For those who shoot instead of striking.
     pub gun: Option<Arc<GunKit>>,
     pub combo_frames: Vec<usize>,
@@ -296,6 +321,17 @@ fn cached<K: Eq + Hash, V>(cache: &Cache<K, V>, key: K, load: impl FnOnce() -> R
     Ok(loaded)
 }
 
+/// The numbers in `data/skill/*.sd`: a name, then its value.
+fn tuned(content: &Content) -> HashMap<String, f32> {
+    let files = ["swordman", "fighter", "gunner", "mage", "priest"];
+    let scripts = files.iter().filter_map(|f| content.script(&format!("data/skill/{f}.sd")).ok());
+    let pairs = |s: &Script| -> Vec<(String, f32)> {
+        let pair = |t: &[Token]| Some((t[0].as_str()?.to_owned(), t[1].as_f64()? as f32));
+        s.tokens.windows(2).filter_map(pair).collect()
+    };
+    scripts.flat_map(|s| pairs(&s)).collect()
+}
+
 /// Loads bodies and remembers the files they share.
 pub struct Library {
     pub content: Arc<Content>,
@@ -307,6 +343,11 @@ pub struct Library {
     bodies: Cache<(Sort, i32, u32, usize), Body>,
     minds: Cache<(i32, usize), Minds>,
     particles: Cache<String, Particle>,
+    skills: Cache<String, Skill>,
+    strikes: Cache<String, AttackInfo>,
+    pub programs: Programs,
+    /// Numbers that the skills' code looks up by name.
+    pub tuned: HashMap<String, f32>,
 }
 
 impl Library {
@@ -320,6 +361,10 @@ impl Library {
             bodies: Cache::default(),
             minds: Cache::default(),
             particles: Cache::default(),
+            skills: Cache::default(),
+            strikes: Cache::default(),
+            programs: Programs::default(),
+            tuned: tuned(&content),
             content,
         })
     }
@@ -354,6 +399,14 @@ impl Library {
 
     pub fn particle(&self, file: &str) -> Result<Arc<Particle>> {
         cached(&self.particles, file.to_owned(), || Particle::load(&self.content, file))
+    }
+
+    pub fn skill(&self, file: &str) -> Result<Arc<Skill>> {
+        cached(&self.skills, file.to_owned(), || Skill::load(&self.content, file))
+    }
+
+    pub fn attack_info(&self, file: &str) -> Option<Arc<AttackInfo>> {
+        cached(&self.strikes, file.to_lowercase(), || AttackInfo::load(&self.content, &file.to_lowercase())).ok()
     }
 
     /// Add the scripts, and what they can switch to.
@@ -404,6 +457,8 @@ impl Library {
 
         let mut s = c.stats_at(level, grow_type);
         worn.iter().for_each(|e| s.add_scaled(&e.stats, 1.0));
+        let powers = Powers::of(worn);
+        s.add_scaled(&powers.stats, 1.0);
         let get = |stat: &str| s.get(stat) as f32;
         let weapon = worn.iter().find(|e| e.slot == "weapon");
         let swing = |stat: &str| {
@@ -424,13 +479,16 @@ impl Library {
             magical_attack: swing("equipment magical attack"),
             physical_defense: get("equipment physical defense"),
             magical_defense: get("equipment magical defense"),
+            hit_rate: -10.0 * get("stuck"),
+            evasion: get("stuck resistance"),
             physical_cut: get("physical damage cut"),
             magical_cut: get("magical damage cut"),
             physical_critical: get("physical critical hit"),
             magical_critical: get("magical critical hit"),
             weapon_level: weapon.map_or(0, |w| w.grade),
             resistance: ["fire", "water", "dark", "light"].map(|e| get(&format!("{e} resistance")) + all),
-            tolerance: Status::ALL.map(|(_, name)| get(&format!("{name} resistance")) + get("all activestatus resistance")),
+            tolerance: Status::ALL
+                .map(|(_, name)| get(&format!("{name} resistance")) + get("all activestatus resistance")),
             move_speed: get("move speed"),
             attack_speed: get("attack speed"),
             cast_speed: get("cast speed"),
@@ -438,6 +496,7 @@ impl Library {
             jump_power: get("jump power"),
             weight: get("weight"),
             carries: get("inventory limit"),
+            ..Stats::default()
         };
         // Anything the original keeps in code lives in our own class files.
         let class = format!("remake/class/{}.cls", normalize_job(&c.job));
@@ -446,6 +505,11 @@ impl Library {
         let gun = weapon.map(|w| GunKit::load(&self.content, &class, w)).transpose()?.flatten();
         let hit = c.weapon_hits.get(weapon.map_or(0, |w| w.sub_type as usize)).cloned();
         Ok(Body {
+            etc_attacks: c.etc_attacks.iter().map(|f| self.attack(f)).collect(),
+            weapon: weapon.map(|w| w.sub_type),
+            gear: Arc::new(powers),
+            element: weapon.map(|w| w.element).unwrap_or_default(),
+            armor: worn.iter().filter_map(armor_of).collect(),
             name: c.job,
             reach: c.width.map(|w| w / 2.0),
             attacks,
@@ -500,7 +564,14 @@ impl Library {
             carries: 0.0,
             ..Stats::default()
         };
+        // `icewave1` to `icewave6` can share `icewave`.
+        let stem = file.trim_end_matches(".obj");
+        let program = [stem, stem.trim_end_matches(|c: char| c.is_ascii_digit())]
+            .iter()
+            .find_map(|s| self.programs.get(&self.content, &format!("remake/{s}.rhai")));
         let mut body = Body {
+            etc_attacks: o.etc_attacks.iter().map(|f| self.attack(f)).collect(),
+            program,
             name: o.name.clone(),
             sort: Sort::Object,
             index,
@@ -546,7 +617,8 @@ impl Library {
             works.then_some(Choice { attack: i as u8, weight, area })
         });
         let files = m.minds.get(difficulty.min(m.minds.len().saturating_sub(1)));
-        let minds = files.map(|files| cached(&self.minds, (index, difficulty), || files.load(&self.content))).transpose()?;
+        let minds =
+            files.map(|files| cached(&self.minds, (index, difficulty), || files.load(&self.content))).transpose()?;
         let habits = Habits {
             sight: (m.sight + hard.add_sight) as f32,
             warlike: (m.intelligence.map_or(m.warlike, |i| i[0].into()) + hard.add_warlike) as f32,
@@ -613,11 +685,8 @@ impl Library {
             magical_attack: flat(ability("equipment magical attack", base.magical_attack * attack)),
             physical_defense: ability("equipment physical defense", base.physical_defense * defense),
             magical_defense: ability("equipment magical defense", base.magical_defense * defense),
-            physical_critical: 0.0,
-            magical_critical: 0.0,
             weapon_level: level,
-            resistance: ["fire", "water", "dark", "light"]
-                .map(|e| own(&format!("{e} resistance"), 0.0) as f32),
+            resistance: ["fire", "water", "dark", "light"].map(|e| own(&format!("{e} resistance"), 0.0) as f32),
             tolerance: Status::ALL
                 .map(|(_, name)| (own(&format!("{name} resistance"), 0.0) + hard.add_status_resistance) as f32),
             move_speed: (own("move speed", 1000.0) + hard.add_move_speed) as f32,
@@ -626,9 +695,9 @@ impl Library {
             hit_recovery: (own("hit recovery", 0.0) + hard.add_hit_recovery) as f32,
             jump_power: own("jump power", 0.0) as f32,
             weight: own("weight", 60_000.0) as f32,
-            physical_cut: 0.0,
-            magical_cut: 0.0,
-            carries: 0.0,
+            hit_rate: own("stuck", 0.0) as f32 * -10.0,
+            evasion: own("stuck resistance", 0.0) as f32,
+            ..Stats::default()
         }
     }
 }
@@ -644,5 +713,25 @@ impl Body {
             clips,
             ..Self::default()
         }
+    }
+}
+
+/// What a piece of armor is made of, by the folder names of the original.
+const ARMOR: [&str; 5] = ["cloth", "leather", "light", "heavy", "plate"];
+
+/// How much each piece counts for the armor masteries of the original.
+const PIECES: [(&str, f32); 5] = [("coat", 0.3), ("shoulder", 0.2), ("pants", 0.25), ("shoes", 0.15), ("waist", 0.1)];
+
+/// Kind, share and grade of a piece of armor. Other things have none.
+fn armor_of(e: &Equipment) -> Option<(&'static str, f32, u32)> {
+    let (_, share) = PIECES.iter().find(|(slot, _)| *slot == e.slot)?;
+    Some((ARMOR.get(e.sub_type as usize)?, *share, e.grade))
+}
+
+impl Body {
+    /// How much of its armor is of this kind, from 0 to 1, and the same times a tenth of the grades.
+    pub(crate) fn armor_share(&self, kind: &str) -> [f32; 2] {
+        let mine = self.armor.iter().filter(|(k, ..)| *k == kind);
+        mine.fold([0.0; 2], |[all, graded], (_, share, grade)| [all + share, graded + share * *grade as f32 / 10.0])
     }
 }

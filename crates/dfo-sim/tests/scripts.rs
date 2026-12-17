@@ -10,8 +10,7 @@ use std::{
 
 static LIBRARY: LazyLock<Arc<Library>> = LazyLock::new(|| {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let client = std::env::var_os("DFO_CLIENT")
-        .map_or_else(|| root.join("client/game"), PathBuf::from);
+    let client = std::env::var_os("DFO_CLIENT").map_or_else(|| root.join("client/game"), PathBuf::from);
     Arc::new(Library::new(Arc::new(Content::open(client, vec![root.join("content")]).unwrap())).unwrap())
 });
 
@@ -135,7 +134,9 @@ fn every_thinking_monster_fights() {
             continue;
         }
         total += 1;
-        if std::env::var_os("TRACE").is_some() { eprintln!("{index} {file}"); }
+        if std::env::var_os("TRACE").is_some() {
+            eprintln!("{index} {file}");
+        }
         let mut r = arena(*index, 30, *index as u32, 150.0);
         let mut seen = watch(&mut r, 15_000.0);
         // Some keep away or only fight at close quarters, so now go after it.
@@ -157,7 +158,12 @@ fn every_thinking_monster_fights() {
     let objects: usize = all.objects.values().sum();
     println!(
         "{total} monsters: {} never attacked, {unhurt} never hit; {} hits, {objects} objects of {} kinds, {} summons, {} statuses, {} shows",
-        idle.len(), all.hits, all.objects.len(), all.summons, all.statuses, all.shows
+        idle.len(),
+        all.hits,
+        all.objects.len(),
+        all.summons,
+        all.statuses,
+        all.shows
     );
     println!("idle: {idle:#?}");
     println!("crowded: {crowd:#?}");
@@ -228,7 +234,10 @@ fn watch_one() {
     let b = r.actors[&FOE].body.clone();
     let h = b.habits.as_ref().unwrap();
     let attacks: BTreeSet<_> = b.clips.keys().filter(|m| matches!(m, Motion::Attack(_))).collect();
-    println!("{} {attacks:?} warlike {} obeys {}% think {} move {}", b.name, h.warlike, h.obedience, h.think_ms, h.move_think_ms);
+    println!(
+        "{} {attacks:?} warlike {} obeys {}% think {} move {}",
+        b.name, h.warlike, h.obedience, h.think_ms, h.move_think_ms
+    );
     let mut last = String::new();
     for _ in 0..60 * 20 {
         r.step();

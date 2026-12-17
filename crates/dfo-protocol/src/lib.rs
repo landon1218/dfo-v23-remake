@@ -12,7 +12,7 @@ use std::{
 };
 
 /// Raise this whenever a message changes shape.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 pub const PORT: u16 = 7050;
 const MAX_MESSAGE: usize = 1 << 20;
 /// How long a server may take to answer a new connection.
@@ -233,6 +233,8 @@ pub struct ActorFrame {
     pub hidden: bool,
     /// Degrees its picture is turned by.
     pub tilt: f32,
+    /// How much larger than its pictures.
+    pub scale: f32,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

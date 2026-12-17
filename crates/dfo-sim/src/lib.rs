@@ -2,9 +2,10 @@
 //! what happens; the client can run the same code to predict its own fighter.
 
 pub mod actor;
-mod acts;
 pub mod ai;
 pub mod body;
+pub mod code;
+mod gear;
 pub mod guns;
 pub mod items;
 pub mod room;
@@ -12,12 +13,14 @@ pub mod rules;
 pub mod score;
 mod script;
 pub mod status;
+mod words;
 
 pub use actor::{Act, ActStep, Actor, Control, Id, Press, State, Swing};
 pub use body::{
     Body, Choice, Clip, Habits, Library, Motion, Scripts, Sort, extra_scripts, monster_scripts, motion_files,
     object_scripts,
 };
+pub use code::{Cast, Learned, Pace, Program, Programs, Skills};
 pub use guns::{GunKit, GunStep};
 pub use items::THROWING;
 pub use room::{Event, Glow, Ground, Room, Show, Slant, Spark, TICK, TICKS_PER_SECOND};

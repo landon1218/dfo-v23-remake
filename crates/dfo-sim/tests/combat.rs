@@ -9,8 +9,7 @@ use std::{
 
 static LIBRARY: LazyLock<Arc<Library>> = LazyLock::new(|| {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let client = std::env::var_os("DFO_CLIENT")
-        .map_or_else(|| root.join("client/game"), PathBuf::from);
+    let client = std::env::var_os("DFO_CLIENT").map_or_else(|| root.join("client/game"), PathBuf::from);
     Arc::new(Library::new(Arc::new(Content::open(client, vec![root.join("content")]).unwrap())).unwrap())
 });
 
@@ -173,7 +172,7 @@ fn a_lorien_room_can_be_cleared() {
             y: sign(dy, 5.0),
             run: !close,
             presses: if close && r.tick % 10 == 0 { vec![Press::Attack] } else { Vec::new() },
-            backwards: false,
+            ..Control::default()
         };
         r.step();
         seconds += TICK;
@@ -205,7 +204,7 @@ fn skills_follow_their_scripts() {
     let use_skill = |skill: u16, level: u8| {
         let mut r = room();
         let mut me = Actor::new(1, 0, slayer(5), [500.0, 200.0, 0.0]);
-        me.acts.push(Arc::new(LIBRARY.act("swordman", skill, level).unwrap().unwrap()));
+        me.skills = Arc::new(LIBRARY.learn("swordman", [(&skill, &level)]).unwrap());
         (me.hp, me.mp) = (1e6, 500.0);
         me.control.presses.push(Press::Skill(skill));
         r.add(me);
@@ -230,7 +229,7 @@ fn skills_follow_their_scripts() {
     assert!(top > 60.0 && top_10 > top * 1.3);
     assert!(ghost[0] > upper[0] * 1.8 && upper_10[0] > upper[0] * 1.2);
     let me = &r.actors[&1];
-    assert!((me.mp - (500.0 - 6.0)).abs() < 2.0 && me.state == State::Stand, "{}", me.mp);
+    assert!((me.mp - (me.stats.mp_max - 6.0)).abs() < 2.0 && me.state == State::Stand, "{}", me.mp);
     assert!(me.cooldowns.iter().any(|(s, left)| *s == 46 && (400.0..600.0).contains(left)), "{:?}", me.cooldowns);
 }
 
@@ -335,7 +334,8 @@ fn hits_say_what_they_look_like() {
 
 #[test]
 fn a_mage_trips_when_her_running_attack_misses() {
-    let staff = Equipment::load(&LIBRARY.content, "equipment/character/mage/weapon/staff/staff_apprentice.equ").unwrap();
+    let staff =
+        Equipment::load(&LIBRARY.content, "equipment/character/mage/weapon/staff/staff_apprentice.equ").unwrap();
     let body = Arc::new(LIBRARY.player(3, 0, 1, &[staff]).unwrap());
     let go = |foe: Option<f32>| {
         let mut r = room();

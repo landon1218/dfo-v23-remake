@@ -83,6 +83,10 @@ static func card(item: Dictionary, more := []) -> Control:
 	if info.has("stats"):
 		gap(box)
 		stats(box, info.stats, Art.game.raise(item.index, upgrade))
+		if info.element:
+			row(box, "%s Elemental Attack" % info.element, "", LIME)
+		for line in info.gives:
+			words(box, line, LIME)
 	if info.get("does", []):
 		gap(box)
 		row(box, "< Effect >", "", BLUE)
@@ -92,6 +96,8 @@ static func card(item: Dictionary, more := []) -> Control:
 		if text[0]:
 			gap(box)
 			words(box, text[0], text[1])
+	if info.get("sets", []):
+		sets(box, info)
 	if more:
 		gap(box)
 		for line in more:
@@ -130,6 +136,21 @@ static func stackable(box: Control, info: Dictionary) -> void:
 		row(box, "", bound)
 
 
+## What wearing several things of a set gives. Steps that are not reached yet are dim.
+static func sets(box: Control, info: Dictionary) -> void:
+	gap(box)
+	if info.set_name:
+		row(box, info.set_name, "", Art.GOLD)
+	for step in info.sets:
+		var reached: bool = step.have >= step.need
+		row(box, "%d-Piece Set" % step.need, "%d/%d" % [mini(step.have, step.need), step.need], LIME if reached else Art.DIM)
+		stats(box, step.stats, {}, LIME if reached else Art.DIM)
+		for line in step.gives:
+			words(box, line, LIME if reached else Art.DIM)
+		if step.explain:
+			words(box, step.explain, BLUE if reached else Art.DIM)
+
+
 ## The original's words for how fast a weapon is.
 static func pace(speed: float) -> String:
 	if speed >= 100:
@@ -142,7 +163,7 @@ static func pace(speed: float) -> String:
 
 
 ## `raised` is what reinforcing added.
-static func stats(box: Control, values: Dictionary, raised := {}) -> void:
+static func stats(box: Control, values: Dictionary, raised := {}, colour := LIME) -> void:
 	for i in STATS.size():
 		var stat: Array = STATS[i]
 		var more: int = raised.get(stat[0], 0)
@@ -156,7 +177,7 @@ static func stats(box: Control, values: Dictionary, raised := {}) -> void:
 		else:
 			var number: float = (value.x if value is Vector2 else value) / stat[2]
 			text = ("+" if number >= 0 else "") + plain(number)
-		row(box, stat[1] % text, "(+%d)" % more if more else "", Color.WHITE if i < OWN else LIME, Art.GOLD)
+		row(box, stat[1] % text, "(+%d)" % more if more else "", Color.WHITE if i < OWN and colour == LIME else colour, Art.GOLD)
 
 
 static func plain(number: float) -> String:

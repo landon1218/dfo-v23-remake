@@ -17,6 +17,8 @@ pub enum Effect {
     Change { changes: Vec<(String, bool, f32)>, ms: f32 },
     SuperArmor { ms: f32 },
     Unbreakable { ms: f32 },
+    /// Enemies do not see it.
+    Hide { ms: f32 },
     /// Level -1 is the user's own.
     Summon { index: i32, level: i32, ms: f32, count: u32 },
     /// A thrown object, the particle that says how it flies, and which of the throwing motions.

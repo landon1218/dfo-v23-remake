@@ -228,8 +228,8 @@ impl Game {
         {
             run.gains(me).tokens += 1;
         }
-        if let Some(actor) = self.actor(conn) {
-            actor.revive(1.0);
+        if let Some(scene) = self.scenes.get_mut(&at) {
+            scene.room.revive(me, 1.0);
         }
         self.broadcast(at, &ToClient::Notice { text });
         self.send_sheet(conn);
@@ -349,7 +349,9 @@ impl Game {
             let Ok(play) = self.playing(conn) else { continue };
             let gun = GUNNERS.contains(&play.save.job);
             let kind = if !weapon { 1 } else { usize::from(gun) * 2 };
-            if !self.rng.percent(self.prices.wear[kind] * share / 10.0) {
+            let stats = self.actor(conn).map(|a| if weapon { a.stats.weapon_care } else { a.stats.armor_care });
+            let care = 1.0 - stats.unwrap_or(0.0) / 100.0;
+            if !self.rng.percent(self.prices.wear[kind] * share * care / 10.0) {
                 continue;
             }
             let Ok(play) = self.playing(conn) else { continue };

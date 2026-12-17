@@ -18,6 +18,15 @@ pub struct Host {
     pub pos: [f32; 3],
     pub left: bool,
     pub statuses: u32,
+    pub scale: f32,
+}
+
+/// How a skill's effect goes with whoever performs it.
+pub struct Tie {
+    pub file: String,
+    /// Goes round until it is taken off.
+    pub stay: bool,
+    pub rate: f32,
 }
 
 /// An animation that plays once.
@@ -31,18 +40,27 @@ pub struct Shot {
     /// In front of, or if negative behind, things at the same depth.
     pub ahead: f32,
     pub since: f64,
+    pub tie: Option<Tie>,
     /// Frames whose sounds were played already.
-    heard: usize,
+    pub heard: usize,
 }
 
 impl Shot {
     pub fn new(ani: Rc<Ani>, pos: [f32; 3], left: bool, since: f64) -> Self {
-        Self { ani, on: None, pos, left, scale: 1.0, ahead: 0.5, since, heard: 0 }
+        Self { ani, on: None, pos, left, scale: 1.0, ahead: 0.5, since, tie: None, heard: 0 }
     }
 
     /// One that stays with a fighter.
     pub fn with(ani: Rc<Ani>, host: Id, left: bool, since: f64) -> Self {
         Self { on: Some(host), ..Self::new(ani, [0.0; 3], left, since) }
+    }
+
+    fn age(&self, clock: f64) -> f32 {
+        (clock - self.since).max(0.0) as f32 * self.tie.as_ref().map_or(1.0, |t| t.rate)
+    }
+
+    fn stays(&self) -> bool {
+        self.tie.as_ref().is_some_and(|t| t.stay)
     }
 }
 
@@ -188,6 +206,20 @@ impl Effects {
 
     pub fn shot(&mut self, shot: Shot) {
         self.shots.push(shot);
+    }
+
+    /// Put an effect on a fighter. One that stays is there only once.
+    pub fn tie(&mut self, shot: Shot) {
+        if let (Some(Tie { file, stay: true, .. }), Some(host)) = (&shot.tie, shot.on) {
+            self.untie(host, file);
+        }
+        self.shots.push(shot);
+    }
+
+    /// Take one off, or without a name all that do not stay.
+    pub fn untie(&mut self, host: Id, file: &str) {
+        let same = |t: &Tie| if file.is_empty() { !t.stay } else { t.file == file };
+        self.shots.retain(|s| s.on != Some(host) || !s.tie.as_ref().is_some_and(same));
     }
 
     pub fn flash(&mut self, flash: [f32; 7], clock: f64) {
@@ -346,12 +378,13 @@ impl Effects {
         let mut sounds = Vec::new();
         for s in &mut self.shots {
             let all = s.ani.frames.len();
-            let now = frame_at(&s.ani, (clock - s.since).max(0.0) as f32, false).map_or(all, |(i, _)| i + 1);
+            let now = frame_at(&s.ani, s.age(clock), false).map_or(all, |(i, _)| i + 1);
             sounds.extend(s.ani.frames[..now].iter().skip(s.heard).filter_map(|f| f.sound.clone()));
             s.heard = now.max(s.heard);
         }
         self.shots.retain(|s| {
-            clock - s.since < f64::from(s.ani.duration()) && s.on.is_none_or(|id| host(id).is_some())
+            let plays = s.stays() || s.age(clock) < s.ani.duration() as f32;
+            plays && s.on.is_none_or(|id| host(id).is_some())
         });
         self.numbers.retain(|n| clock - n.since < 500.0);
         self.flashes.retain(|f| clock - f.1 < f64::from(f.0[0] + f.0[1] + f.0[2]));
@@ -437,11 +470,13 @@ impl Effects {
     ) {
         let screen = |pos: [f32; 3]| Vector2::new(pos[0], pos[1] - pos[2]) - camera;
         for s in self.shots.iter().filter(|s| s.since <= clock) {
-            let base = s.on.and_then(&host).map_or([0.0; 3], |h| h.pos);
-            let pos = [0, 1, 2].map(|i| base[i] + s.pos[i]);
+            let host = s.on.and_then(&host);
+            let (base, left, scale) = host.map_or(([0.0; 3], s.left, 1.0), |h| (h.pos, h.left, h.scale));
+            let ahead = if host.is_some() && left { -s.pos[0] } else { s.pos[0] };
+            let pos = [base[0] + ahead, base[1] + s.pos[1], base[2] + s.pos[2]];
             let mut spot = Spot::new(Band::Stand, pos[1] + s.ahead, screen(pos));
-            (spot.left, spot.scale) = (s.left, Vector2::ONE * s.scale);
-            painter.play(assets, &s.ani, (clock - s.since) as f32, false, &[0], spot);
+            (spot.left, spot.scale) = (left, Vector2::ONE * s.scale * scale);
+            painter.play(assets, &s.ani, s.age(clock), s.stays(), &[0], spot);
         }
         for s in &self.specks {
             let age = (clock - s.since) as f32;

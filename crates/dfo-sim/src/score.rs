@@ -183,8 +183,7 @@ pub enum Rank {
 }
 
 impl Rank {
-    pub const ALL: [Self; 9] =
-        [Self::F, Self::E, Self::D, Self::C, Self::B, Self::A, Self::S, Self::SS, Self::SSS];
+    pub const ALL: [Self; 9] = [Self::F, Self::E, Self::D, Self::C, Self::B, Self::A, Self::S, Self::SS, Self::SSS];
 
     pub fn of(points: f32) -> Self {
         let need = [35.0, 40.0, 45.0, 55.0, 70.0, 85.0, 95.0, 105.0];
@@ -200,7 +199,8 @@ mod tests {
     const ME: Id = 1;
 
     fn hit(by: Id, to: Id, feats: Feats) -> Event {
-        let spark = Spark { cut: None, slant: Slant::Level, glow: Glow::None, blood: false, counter: false, left: false };
+        let spark =
+            Spark { cut: None, slant: Slant::Level, glow: Glow::None, blood: false, counter: false, left: false };
         Event::Hit { by, thrown: false, to, amount: 1.0, critical: false, at: [0.0; 3], spark, feats, sound: None }
     }
 

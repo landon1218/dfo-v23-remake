@@ -203,7 +203,9 @@ impl Mind {
                 let gap = if self.plan == 6 { friend.reach[0] } else { 80.0 };
                 Some(beside(friend, gap))
             }
-            5 | 7 => v.me.master.and_then(|m| v.all.get(&m)).map(|m| beside(m, if self.plan == 5 { 20.0 } else { 80.0 })),
+            5 | 7 => {
+                v.me.master.and_then(|m| v.all.get(&m)).map(|m| beside(m, if self.plan == 5 { 20.0 } else { 80.0 }))
+            }
             8 => {
                 let objects = v.all.values().filter(|a| a.sort() == Sort::Object && a.team == v.me.team);
                 objects.min_by(|a, b| apart(v.me, a).total_cmp(&apart(v.me, b))).map(|a| beside(a, 60.0))

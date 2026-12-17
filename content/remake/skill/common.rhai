@@ -1,0 +1,54 @@
+// What many skills need. Every program can call these.
+
+// Spells have two parts: getting ready for the casting time, then letting go and standing for `rest` ms.
+// Call this first in `start`; it is true when the spell takes effect.
+fn spell(me, rest) {
+    if me.stage == 0 {
+        me.play("throw", 2);
+        me.stop();
+        let ms = me.casting_ms / me.cast_speed;
+        me.within(ms);
+        me.last(ms);
+        me.casting(ms);
+        return false;
+    }
+    me.play("throw", 3);
+    me.last(rest);
+    true
+}
+
+// What `over` does for spells.
+fn after_spell(me) {
+    if me.stage == 0 { me.enter(1); } else { me.done(); }
+}
+
+// An attack by its number and its strength in percent.
+fn blow(me, n, percent) {
+    me.strike(n);
+    me.percent(percent);
+}
+
+// Wait in the first frame until the casting time is over. `cast_over` then says so once.
+fn cast_first(me) {
+    let ms = me.casting_ms / me.cast_speed;
+    me.stop();
+    me.pause();
+    me.casting(ms);
+    this.cast_ms = ms;
+}
+
+fn cast_over(me) {
+    if this.cast_ms == () || me.age < this.cast_ms { return false; }
+    this.cast_ms = ();
+    me.set_frame(1);
+    me.resume();
+    true
+}
+
+// "12%", for changes that are a share.
+fn share(n) { `${n}%` }
+
+// How many someone counts for where a skill gets stronger with every enemy: ordinary ones, champions, named, bosses.
+fn counts_for(foe, champion, named, boss) {
+    switch foe.rank { 1 => champion, 2 => named, 3 => boss, _ => 1 }
+}

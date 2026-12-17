@@ -203,7 +203,17 @@ impl Room {
             power[0] *= by_level;
             power[1] *= by_level;
         }
-        let new = Ailment { status, ms, total_ms: ms, power, level, by, dealt: 0.0, tick_ms: DAMAGE_EVERY_MS, spread_ms: power[3] };
+        let new = Ailment {
+            status,
+            ms,
+            total_ms: ms,
+            power,
+            level,
+            by,
+            dealt: 0.0,
+            tick_ms: DAMAGE_EVERY_MS,
+            spread_ms: power[3],
+        };
         let Some(target) = self.actors.get_mut(&to) else { return };
         // One of each kind; the one that lasts longer stays.
         if target.ailments.iter().any(|a| a.status == status && a.ms > ms) {

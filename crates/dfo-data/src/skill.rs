@@ -8,6 +8,12 @@ pub struct SkillMode {
     /// At level 1 and at the maximum level.
     pub mp: [f32; 2],
     pub cooldown_ms: [f32; 2],
+    /// How long one stands and prepares.
+    pub casting_ms: [f32; 2],
+    /// Time before it can first be used in a dungeon.
+    pub start_cooldown_ms: [f32; 2],
+    /// Item, and how many each use takes at the first and the last level.
+    pub item: Option<(i32, u32, u32)>,
     pub static_data: Vec<f32>,
     /// One row per skill level.
     pub levels: Vec<Vec<f32>>,
@@ -26,6 +32,8 @@ pub struct Skill {
     pub cost: u32,
     pub required_skills: Vec<(i32, i32)>,
     pub magical: bool,
+    /// Else its own code starts the cooldown later.
+    pub cools_itself: bool,
     pub icons: Vec<(String, u32)>,
     /// Directional input, e.g. `["(UP)", "&", "(SKILL)"]`.
     pub command: Vec<String>,
@@ -38,11 +46,31 @@ fn values<'a>(s: &'a Script, tag: &str) -> &'a [Token] {
     s.block(tag).or_else(|| s.get(tag)).unwrap_or_default()
 }
 
+/// A script without some of its blocks.
+fn outside(s: &Script, blocks: &[&str]) -> Script {
+    let mut inside: Option<&str> = None;
+    let mut keeps = |token: &Token| match (token, inside) {
+        (Token::Tag(tag), None) if blocks.contains(&tag.as_str()) => {
+            inside = blocks.iter().copied().find(|b| b == tag);
+            false
+        }
+        (Token::Close(tag), Some(block)) if tag == block => {
+            inside = None;
+            false
+        }
+        _ => inside.is_none(),
+    };
+    Script { tokens: s.tokens.iter().filter(|t| keeps(t)).cloned().collect() }
+}
+
 impl SkillMode {
-    fn parse(tokens: &[Token]) -> Self {
+    /// What a mode does not say holds for both and is at the top level.
+    fn parse(tokens: &[Token], top: &Script) -> Self {
         let s = Script { tokens: tokens.to_vec() };
         let floats = |tag: &str| -> Vec<f32> {
-            values(&s, tag).iter().filter_map(|t| Some(t.as_f64()? as f32)).collect()
+            let own = values(&s, tag);
+            let found = if own.is_empty() { values(top, tag) } else { own };
+            found.iter().filter_map(|t| Some(t.as_f64()? as f32)).collect()
         };
         let pair = |tag: &str| {
             let v = floats(tag);
@@ -54,6 +82,12 @@ impl SkillMode {
         Self {
             mp: pair("consume mp"),
             cooldown_ms: pair("cool time"),
+            casting_ms: pair("casting time"),
+            start_cooldown_ms: pair("start cool time"),
+            item: match floats("consume item")[..] {
+                [item, first, last, ..] => Some((item as i32, first as u32, last as u32)),
+                _ => None,
+            },
             static_data: floats("static data"),
             levels: if columns == 0 { vec![] } else { info[1..].chunks_exact(columns).map(<[f32]>::to_vec).collect() },
         }
@@ -63,6 +97,7 @@ impl SkillMode {
 impl Skill {
     pub fn load(content: &Content, file: &str) -> Result<Self> {
         let s = content.script(file)?;
+        let top = outside(&s, &["dungeon", "pvp"]);
         let ints = |tag: &str| -> Vec<i32> {
             values(&s, tag).iter().filter_map(|t| Some(t.as_i64()? as i32)).collect()
         };
@@ -79,6 +114,7 @@ impl Skill {
             required_level_step: first("required level range", 0),
             cost: first("purchase cost", 0),
             required_skills: ints("pre required skill").chunks_exact(2).map(|p| (p[0], p[1])).collect(),
+            cools_itself: first("auto cooltime apply", 1) != 0,
             magical: tag_name(&s, "weapon effect type").as_deref() == Some("magical"),
             icons: values(&s, "icon")
                 .windows(2)
@@ -91,9 +127,8 @@ impl Skill {
                     _ => None,
                 })
                 .collect(),
-            // Some skills put their numbers at the top level instead.
-            dungeon: SkillMode::parse(s.block("dungeon").filter(|b| !b.is_empty()).unwrap_or(&s.tokens)),
-            pvp: s.block("pvp").filter(|b| !b.is_empty()).map(SkillMode::parse),
+            dungeon: SkillMode::parse(s.block("dungeon").unwrap_or_default(), &top),
+            pvp: s.block("pvp").filter(|b| !b.is_empty()).map(|b| SkillMode::parse(b, &top)),
         })
     }
 }

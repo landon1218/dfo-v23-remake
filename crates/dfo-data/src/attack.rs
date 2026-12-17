@@ -20,6 +20,19 @@ pub enum Element {
     Light,
 }
 
+impl Element {
+    /// What an attack or a weapon is made of.
+    pub(crate) fn of(s: &Script) -> Self {
+        match tag_name(s, "elemental property").as_deref() {
+            Some("fire element") => Self::Fire,
+            Some("water element") => Self::Water,
+            Some("dark element") => Self::Dark,
+            Some("light element") => Self::Light,
+            _ => Self::None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Reaction {
     #[default]
@@ -55,6 +68,8 @@ pub struct AttackInfo {
     pub damage: f32,
     /// Damage that skips defense.
     pub absolute_damage: f32,
+    /// As if the target had no defense.
+    pub pierces: bool,
     pub damage_bonus: f32,
     pub weapon_damage: bool,
     pub hits_self: bool,
@@ -102,18 +117,13 @@ impl AttackInfo {
             },
             damage: num("damage"),
             absolute_damage: num("absolute damage"),
+            pierces: flag("ignore defense", false),
             damage_bonus: num("damage bonus"),
             weapon_damage: flag("weapon damage apply", false),
             hits_self: flag("attack myself", false),
             hits_friends: flag("attack friend", false),
             hits_enemies: flag("attack enemy", true),
-            element: match tag_name(s, "elemental property").as_deref() {
-                Some("fire element") => Element::Fire,
-                Some("water element") => Element::Water,
-                Some("dark element") => Element::Dark,
-                Some("light element") => Element::Light,
-                _ => Element::None,
-            },
+            element: Element::of(s),
             reaction: match tag_name(s, "damage reaction").as_deref() {
                 Some("damage") => Reaction::Damage,
                 Some("down") => Reaction::Down,

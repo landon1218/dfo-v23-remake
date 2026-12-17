@@ -1,6 +1,8 @@
 extends Node
 ## Plays by itself and takes pictures, to test the real client against a server:
 ##   godot --path client -- --server 127.0.0.1 --bot NAME --shots FOLDER
+##   --practise 5,20,j16,b49,h50,r8   only use these skills in the first room: j out of a jump, b after a
+##                                    Backstep, h with the key held down, r pressed again and again
 ## It makes the account and character NAME if needed, walks from the town to the
 ## dungeon gate, clears the first dungeon and quits. The exit code is 0 if it did.
 
@@ -26,6 +28,8 @@ var bursts := 0
 ## Dungeons done before the present one.
 var rounds := 0
 var busy_shooting := false
+## Trying skills out, so not fighting.
+var practising := false
 ## Done with the dungeons.
 var over := false
 ## On the way to someone, so not to the dungeon.
@@ -141,6 +145,9 @@ func placed(info: Dictionary) -> void:
 		await wait(0.5)
 		await shoot("loading")
 		await wait(1.5)
+		if main.options.has("practise"):
+			await practise(String(main.options["practise"]).split(","))
+			return
 		await shoot("title")
 	elif info.has("town"):
 		been[info.area] = true
@@ -160,6 +167,64 @@ func placed(info: Dictionary) -> void:
 			over = true
 			await shopping()
 			end(true, "went shopping")
+
+
+## Use skills one after the other, and take pictures of each for a while.
+func practise(list: PackedStringArray) -> void:
+	for entry in list:
+		var how := entry.left(1)
+		var skill := int(entry.trim_prefix(how) if how in ["j", "b", "h", "r"] else entry)
+		var images: Array[Image] = []
+		# Again if a blow came in between.
+		for attempt in 5:
+			practising = false
+			await wait(1.0)
+			while game.cooldown(skill) > 0.0:
+				await wait(0.2)
+			practising = true
+			game.steer(0, 0, false)
+			await wait(0.5)
+			images = await perform(how, skill)
+			if images.size() > 3:
+				break
+		for i in images.size():
+			images[i].save_png(shots.path_join("skill%03d_%02d.png" % [skill, i]))
+	end(true, "practised")
+
+
+func perform(how: String, skill: int) -> Array[Image]:
+	var before: float = game.vitals().hp
+	var hits: int = game.vitals().hits
+	var images: Array[Image] = []
+	if how == "j":
+		game.jump()
+		await wait(0.3)
+	elif how == "b":
+		game.use_skill(169)
+		await wait(0.15)
+	game.use_skill(skill)
+	game.hold(false, false, PackedInt32Array([skill] if how == "h" else []))
+	game.steer(0, 0, false)
+	var count := int(main.options.get("pictures", "16"))
+	for i in count:
+		await wait(0.12)
+		images.append(around_me(picture()))
+		if i == 2 and game.vitals().hp < before - 0.5 and game.vitals().hits == hits:
+			break
+		if how == "r" and i % 2:
+			game.use_skill(skill)
+		if i == 7:
+			game.hold(false, false, PackedInt32Array())
+			game.steer(0, 0, false)
+	return images
+
+
+## The part of a picture with oneself in the middle.
+func around_me(whole: Image) -> Image:
+	var scale := whole.get_width() / 640.0
+	var size := Vector2(520, 382)
+	var at := Vector2(game.head().x - size.x / 2, 85).clamp(Vector2.ZERO, Vector2(640, 480) - size)
+	return whole.get_region(Rect2i(at * scale, size * scale))
 
 
 func look_at_windows() -> void:
@@ -554,7 +619,7 @@ func _process(delta: float) -> void:
 	elif place.has("town"):
 		if not over and not visiting:
 			walk_to_gate(me)
-	else:
+	elif not practising:
 		fight(me)
 
 
@@ -662,12 +727,16 @@ func strike(me: Vector2, foe: Vector2) -> void:
 		game.steer(int(away.x), int(away.y), true)
 		running = true
 		return
-	if (near >= 4 and clock > away_until + 2.5) or (shooter and absf(way.x) < 120 and absf(way.y) < 40):
+	var crowded := (near >= 4 and clock > away_until + 2.5) or (shooter and absf(way.x) < 120 and absf(way.y) < 40)
+	if crowded and not main.options.has("practise"):
 		away_until = clock + 0.7
 		away = Vector2(-signf(way.x) if way.x else 1.0, 0)
 		return
 	if absf(way.y) > 11 or absf(way.x) > reach:
 		go(me, foe - Vector2((reach - 20) * signf(way.x), 0), 8.0)
+		return
+	if main.options.has("practise"):
+		game.steer(0, 0, false)
 		return
 	if shooter:
 		if not aim(int(signf(way.x))):

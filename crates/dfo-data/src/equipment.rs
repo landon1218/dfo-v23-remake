@@ -1,4 +1,10 @@
-use crate::{Content, Stats, character::motion_name, normalize_path, resolve, tag_name};
+use crate::{
+    Content, Element, Stats,
+    character::motion_name,
+    normalize_path,
+    powers::{Powers, Sets, plain_numbers},
+    resolve, tag_name,
+};
 use anyhow::Result;
 use dfo_formats::{Script, Token};
 use std::collections::BTreeMap;
@@ -48,14 +54,21 @@ pub struct Equipment {
     /// What the class's own code makes of them, such as how a gun shoots.
     pub int_data: Vec<i64>,
     pub string_data: Vec<String>,
+    /// What it does beyond its numbers.
+    pub powers: Powers,
+    /// Number of the set its piece belongs to, or 0, and what so many pieces of it do.
+    pub part_set: i32,
+    /// Of weapons: their blows have it unless the attack has one of its own.
+    pub element: Element,
+    pub pieces: Vec<(u32, Powers)>,
+    /// Older sets: all its items and what they do together. Only one item of a set says so.
+    pub set: Option<(Vec<i32>, Powers)>,
+    /// Item that knows about the set this one belongs to.
+    pub set_of: Option<i32>,
+    pub set_name: String,
+    /// What the set does, in words.
+    pub set_explain: String,
 }
-
-const NOT_STATS: &[&str] = &[
-    "grade", "rarity", "sub type", "minimum level", "durability", "price", "value", "cash", "cool time",
-    "variation", "creation rate", "weight", "layer", "layer variation", "repair price", "medal",
-    "finish point price", "required skill", "packagable", "int data", "string data",
-    "need material",
-];
 
 pub(crate) fn image(s: &Script, tag: &str) -> Option<(String, u32)> {
     let v = s.get(tag)?;
@@ -70,20 +83,12 @@ impl Equipment {
         let int = |tag: &str| s.i64(tag).unwrap_or(0);
         let price = int("price");
         let value = s.i64("value").unwrap_or(price);
-        let (mut stats, mut ranges) = (Stats::default(), BTreeMap::new());
-        for (i, token) in s.tokens.iter().enumerate() {
-            let Token::Tag(tag) = token else { continue };
-            if NOT_STATS.contains(&tag.as_str()) {
-                continue;
-            }
-            let number = |n: usize| s.tokens.get(i + n).and_then(Token::as_f64);
-            if let Some(low) = number(1) {
-                *stats.0.entry(tag.clone()).or_default() += low;
-                if let Some(high) = number(2) {
-                    ranges.insert(tag.clone(), (low, high));
-                }
-            }
-        }
+        let (stats, ranges) = plain_numbers(&s);
+        let sets = Sets::read(&s);
+        let texts = |tags: &[&str]| {
+            let found = tags.iter().map(|tag| content.tag_text(&s, tag)).filter(|t| !t.is_empty());
+            found.collect::<Vec<_>>().join("\n")
+        };
         Ok(Self {
             name: content.tag_text(&s, "name"),
             grade: int("grade").max(0) as u32,
@@ -100,7 +105,7 @@ impl Equipment {
             needs: crate::stackable::counted(s.get("need material").unwrap_or_default()),
             medals: int("medal").max(0) as u32,
             attach: tag_name(&s, "attach type").unwrap_or_default(),
-            explain: content.tag_text(&s, "explain"),
+            explain: texts(&["explain", "basic explain", "detail explain"]),
             flavor: content.tag_text(&s, "flavor text"),
             creation_rate: int("creation rate").max(0) as u32,
             icon: image(&s, "icon"),
@@ -111,6 +116,14 @@ impl Equipment {
             layers: layers(content, file, &s),
             move_wav: s.str("move wav").map(str::to_owned),
             int_data: s.get("int data").unwrap_or_default().iter().filter_map(Token::as_i64).collect(),
+            powers: Powers::read(&s),
+            part_set: int("part set index") as i32,
+            element: Element::of(&s),
+            pieces: sets.pieces,
+            set: sets.set,
+            set_of: s.i64("set item master").map(|n| n as i32),
+            set_name: content.tag_text(&s, "set name"),
+            set_explain: texts(&["fullset explain", "fullset basic explain", "fullset detail explain"]),
             string_data: s.get("string data").unwrap_or_default().iter().filter_map(Token::as_str).map(str::to_owned).collect(),
         })
     }

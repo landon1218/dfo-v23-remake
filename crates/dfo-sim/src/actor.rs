@@ -2,6 +2,7 @@
 
 use crate::{
     body::{Body, Clip, ClipFrame, Motion, Sort},
+    code::{Cast, Learned, Pace, Skills},
     guns::{GunStep, Shooting},
     items::Mending,
     rules::{Boost, GRAVITY, Stats, launch_speed},
@@ -11,7 +12,7 @@ use crate::{
 use dfo_data::{AttackInfo, Box3, DamageType, Element, HitKind, WeaponHit};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     sync::Arc,
 };
 
@@ -32,6 +33,8 @@ pub struct Control {
     pub y: i8,
     pub run: bool,
     pub presses: Vec<Press>,
+    /// Keys that are down, for skills that are charged.
+    pub held: Vec<Press>,
     /// Keep facing the same way while walking, as monsters do around a target.
     pub backwards: bool,
 }
@@ -86,16 +89,10 @@ impl Swing {
     }
 }
 
-/// One part of a skill, with its numbers already looked up for the skill's level.
+/// One part of something a fighter does without a program, such as throwing an item.
 #[derive(Debug, Clone)]
 pub struct ActStep {
     pub motion: Motion,
-    pub swing: Option<Swing>,
-    /// Speed and slowdown, then the same with forward held.
-    pub slide: [f32; 4],
-    /// Play at cast speed rather than attack speed.
-    pub cast: bool,
-    pub superarmor: bool,
     /// An object that is thrown as it begins, and the particle file that says how.
     pub launch: Option<(i32, String)>,
 }
@@ -103,8 +100,6 @@ pub struct ActStep {
 #[derive(Debug, Clone)]
 pub struct Act {
     pub skill: u16,
-    pub mp: f32,
-    pub cooldown_ms: f32,
     pub steps: Vec<ActStep>,
 }
 
@@ -125,9 +120,34 @@ pub struct Actor {
     /// Hit stop: nothing about this actor moves until it runs out.
     pub freeze_ms: f32,
     pub control: Control,
-    pub acts: Vec<Arc<Act>>,
+    pub skills: Arc<Skills>,
     /// Milliseconds left per skill.
     pub cooldowns: Vec<(u16, f32)>,
+    /// How many it has of the items that skills use up.
+    pub pockets: HashMap<i32, u32>,
+    /// How much larger it is than its pictures.
+    pub scale: f32,
+    /// 0 ordinary, 1 champion, 2 named, 3 boss.
+    pub rank: u8,
+    /// The program in control, and those that go on beside it.
+    pub(crate) cast: Option<Cast>,
+    pub(crate) buffs: BTreeMap<u16, Cast>,
+    /// Those that still have to hear that they are over.
+    pub(crate) left_casts: Vec<Cast>,
+    pub(crate) left_buffs: Vec<Cast>,
+    /// A skill that wants to see first whether it can be used.
+    pub(crate) asks: Option<u16>,
+    /// What the room has to tell others.
+    pub(crate) cooled: Vec<(u16, f32)>,
+    pub(crate) spent: Vec<(i32, u32)>,
+    /// What skills always give: stat, whether in percent, and how much.
+    pub(crate) gifts: Vec<(String, bool, f32)>,
+    /// Changes that scripts make and take back by name, with the time left.
+    pub(crate) named: HashMap<String, (f32, Vec<(String, bool, f32)>)>,
+    /// What its maker told it.
+    /// Numbers that scripts leave for each other.
+    pub(crate) notes: HashMap<String, f32>,
+    pub(crate) given: Option<(Option<Arc<Learned>>, rhai::Dynamic)>,
     /// The body's stats with everything that changes them for a while.
     pub stats: Stats,
     /// Milliseconds left, then stat, whether the number is a percentage, and the number.
@@ -141,6 +161,11 @@ pub struct Actor {
     pub life_ms: Option<f32>,
     pub age_ms: f32,
     pub hidden_ms: f32,
+    pub(crate) last_critical: bool,
+    /// Sideways speed of a jump that goes backwards whatever keys are held.
+    pub(crate) leaps_back: Option<f32>,
+    /// How long each thing it wears has to rest before it can do something again.
+    pub(crate) gear_rest: Vec<f32>,
     pub invincible_ms: f32,
     pub grabable: bool,
     /// Hits take the weapon's feel from here: the body's own, or the maker's.
@@ -190,7 +215,7 @@ pub struct Actor {
     frame_ms: f32,
     /// Counts down in states that last a set time.
     pub(crate) timer_ms: f32,
-    brake: f32,
+    pub(crate) brake: f32,
     air_speed: [f32; 2],
     bounced: bool,
     pub(crate) finished: bool,
@@ -225,8 +250,22 @@ impl Actor {
             frame: 0,
             freeze_ms: 0.0,
             control: Control::default(),
-            acts: Vec::new(),
+            skills: Arc::default(),
             cooldowns: Vec::new(),
+            pockets: HashMap::new(),
+            scale: 1.0,
+            rank: 0,
+            cast: None,
+            buffs: BTreeMap::new(),
+            left_casts: Vec::new(),
+            left_buffs: Vec::new(),
+            asks: None,
+            cooled: Vec::new(),
+            spent: Vec::new(),
+            gifts: Vec::new(),
+            named: HashMap::new(),
+            given: None,
+            notes: HashMap::new(),
             swing: None,
             stats: body.stats.clone(),
             boosts: Vec::new(),
@@ -237,6 +276,9 @@ impl Actor {
             life_ms: None,
             age_ms: 0.0,
             hidden_ms: 0.0,
+            gear_rest: Vec::new(),
+            last_critical: false,
+            leaps_back: None,
             invincible_ms: 0.0,
             grabable: true,
             weapon_hit: body.weapon_hit.clone(),
@@ -339,8 +381,11 @@ impl Actor {
     }
 
     pub fn armor(&self) -> DamageType {
-        let by_skill = match (self.state, &self.act) {
-            (State::Skill(_, step), Some(act)) => act.steps.get(step as usize).is_some_and(|s| s.superarmor),
+        let by_skill = match (self.state, &self.cast) {
+            (State::Skill(..), Some(cast)) if cast.armor == DamageType::Unbreakable => {
+                return DamageType::Unbreakable;
+            }
+            (State::Skill(..), Some(cast)) => cast.armor == DamageType::SuperArmor,
             (State::Attack(_), _) => self.body.habits.as_ref().is_some_and(|h| h.superarmor_on_attack),
             _ => false,
         };
@@ -360,7 +405,7 @@ impl Actor {
     }
 
     /// How fast the current animation plays and the fighter moves, as a multiple.
-    fn rate(&self) -> f32 {
+    pub(crate) fn rate(&self) -> f32 {
         let s = &self.stats;
         let rate = match self.state {
             State::Shoot(_) | State::JumpAttack if self.body.gun.is_some() => {
@@ -369,9 +414,15 @@ impl Actor {
             }
             State::Walk | State::Run => s.move_speed * 0.001,
             State::Attack(_) | State::DashAttack | State::JumpAttack => s.attack_speed * 0.001,
-            State::Skill(_, step) => {
-                let cast = self.act.as_ref().is_some_and(|a| a.steps.get(step as usize).is_some_and(|s| s.cast));
-                (if cast { s.cast_speed } else { s.attack_speed }) * 0.001
+            State::Skill(..) => {
+                let (pace, haste) = self.cast.as_ref().map_or((Pace::Attack, 1.0), |c| (c.pace, c.haste));
+                let speed = match pace {
+                    Pace::Attack => s.attack_speed,
+                    Pace::Cast => s.cast_speed,
+                    Pace::Move => s.move_speed,
+                    Pace::Fixed => 1000.0,
+                };
+                speed * 0.001 * haste
             }
             _ => 1.0,
         };
@@ -409,7 +460,8 @@ impl Actor {
 
     /// Go back to the start of the current motion without starting it anew.
     pub(crate) fn set_frame(&mut self, frame: usize) {
-        (self.frame, self.frame_ms, self.finished) = (frame.min(self.clip().frames.len().saturating_sub(1)), 0.0, false);
+        (self.frame, self.frame_ms, self.finished) =
+            (frame.min(self.clip().frames.len().saturating_sub(1)), 0.0, false);
         self.run.passed.push((self.frame, true));
     }
 
@@ -424,6 +476,10 @@ impl Actor {
     }
 
     fn animate(&mut self, dt_ms: f32) {
+        if self.cast.as_ref().is_some_and(|c| c.paused) {
+            return;
+        }
+        let first = self.run.passed.len();
         self.frame_ms += dt_ms * self.rate();
         let body = self.body.clone();
         let clip = body.clips.get(&self.motion).unwrap_or(&NO_CLIP);
@@ -440,6 +496,9 @@ impl Actor {
             }
         }
         self.finished |= clip.frames.is_empty();
+        if let Some(cast) = &mut self.cast {
+            cast.reached.extend(self.run.passed[first..].iter().map(|(frame, _)| *frame));
+        }
     }
 
     pub(crate) fn take_press(&mut self, want: impl Fn(Press) -> bool) -> Option<Press> {
@@ -474,6 +533,14 @@ impl Actor {
                 self.refresh_stats();
             }
         }
+        if !self.named.is_empty() {
+            let before = self.named.len();
+            self.named.values_mut().for_each(|(left, _)| *left -= dt_ms);
+            self.named.retain(|_, (left, _)| *left > 0.0);
+            if self.named.len() != before {
+                self.refresh_stats();
+            }
+        }
         if self.alive() {
             self.mend(dt_ms);
         }
@@ -493,6 +560,7 @@ impl Actor {
         self.animate(dt_ms);
         self.timer_ms -= dt_ms;
         self.think_state();
+        self.steer();
         self.slow_down(dt);
         match self.flight.take() {
             Some(flight) => self.fly(flight, dt),
@@ -512,10 +580,10 @@ impl Actor {
     /// Work the stats out again after something about them changed.
     pub(crate) fn refresh_stats(&mut self) {
         self.stats = self.body.stats.clone();
-        for (_, changes) in &self.boosts {
-            for (stat, percent, amount) in changes {
-                self.stats.change(stat, *percent, *amount);
-            }
+        let for_a_while = self.boosts.iter().flat_map(|(_, changes)| changes);
+        let by_name = self.named.values().flat_map(|(_, changes)| changes);
+        for (stat, percent, amount) in self.gifts.iter().chain(for_a_while).chain(by_name) {
+            self.stats.change(stat, *percent, *amount);
         }
         let mut stats = std::mem::take(&mut self.stats);
         self.change_by_ailments(&mut stats);
@@ -525,6 +593,10 @@ impl Actor {
     }
 
     fn think_state(&mut self) {
+        // Some skills can break into other things; `free` sees to the rest.
+        if !self.state.is_free() && self.try_skill() {
+            return;
+        }
         match self.state {
             State::Stand | State::Walk | State::Run if self.sort() == Sort::Object => {}
             State::Stand | State::Walk | State::Run => self.free(),
@@ -537,7 +609,8 @@ impl Actor {
             State::Jump => {
                 self.steer_in_air();
                 if self.take_press(|p| p == Press::Attack).is_some() {
-                    if self.body.gun.is_some() {
+                    if self.begin_instead("instead of jump attack", 11) {
+                    } else if self.body.gun.is_some() {
                         self.begin_air_shooting();
                     } else if let Some(info) = self.body.attacks.get(&Motion::JumpAttack).cloned() {
                         self.state = State::JumpAttack;
@@ -550,11 +623,7 @@ impl Actor {
                 self.steer_in_air();
                 let over = if self.body.gun.is_some() { self.think_air_gun() } else { self.finished };
                 if over {
-                    self.state = State::Jump;
-                    self.swing = None;
-                    self.play(Motion::Jump);
-                    let [_, fall, _] = self.body.jump_frames;
-                    self.frame = if self.vel[2] > 0.0 { fall.saturating_sub(1) } else { fall };
+                    self.back_to_jump();
                 }
             }
             State::Shoot(step) => self.think_gun(step),
@@ -563,15 +632,15 @@ impl Actor {
             State::Attack(n) => {
                 let chain = self.body.combo_frames.get(n as usize).is_some_and(|&f| self.frame >= f);
                 let next = Motion::Attack(n + 1);
-                if self.try_skill() {
-                } else if chain && self.body.clips.contains_key(&next) && self.take_press(|p| p == Press::Attack).is_some()
-                {
+                if chain && self.body.clips.contains_key(&next) && self.take_press(|p| p == Press::Attack).is_some() {
                     self.turn();
                     self.begin_attack(n + 1);
                 } else if self.finished && self.run.then.is_none() {
                     self.stand();
                 }
             }
+            // Programs decide for themselves what comes next.
+            State::Skill(..) if self.cast.is_some() => {}
             State::Skill(_, step) if self.finished => {
                 let act = self.act.clone();
                 match act.filter(|a| a.steps.len() > step as usize + 1) {
@@ -582,11 +651,26 @@ impl Actor {
             // What comes next may already have been decided by a script.
             State::Custom(_) if self.finished && self.run.then.is_none() && self.sort() != Sort::Object => self.stand(),
             State::Flinch if self.timer_ms <= 0.0 => self.stand(),
-            State::Lying if self.finished => self.set(State::GetUp, Motion::Sit),
+            State::Lying => {
+                if !self.rebounds() && self.finished {
+                    self.set(State::GetUp, Motion::Sit);
+                }
+            }
             // The crouch may be a held or looping frame, so it is timed as well.
             State::GetUp if self.finished || self.timer_ms < -300.0 => self.stand(),
             _ => {}
         }
+    }
+
+    /// A press of the jump key on the ground can be a skill of its own.
+    fn rebounds(&mut self) -> bool {
+        let quick = |l: &&Arc<Learned>| l.program.as_ref().is_some_and(|p| p.used("jump when down"));
+        let Some(learned) = self.skills.values().find(quick).filter(|l| self.can_pay(l)).cloned() else { return false };
+        let pressed = self.take_press(|p| p == Press::Jump).is_some();
+        if pressed {
+            self.pay_and_begin(learned);
+        }
+        pressed
     }
 
     pub(crate) fn turn(&mut self) {
@@ -600,16 +684,23 @@ impl Actor {
             return;
         }
         if self.take_press(|p| p == Press::Attack).is_some() {
+            if self.state == State::Run && self.begin_instead("instead of dash attack", 12) {
+                return;
+            }
             if self.state == State::Run && self.body.attacks.contains_key(&Motion::DashAttack) {
                 return self.begin_dash_attack();
             }
             self.turn();
+            if self.begin_instead("instead of attack", 10) {
+                return;
+            }
             return if self.body.gun.is_some() { self.begin_shooting() } else { self.begin_attack(0) };
         }
         if self.take_press(|p| p == Press::Jump).is_some() && self.body.clips.contains_key(&Motion::Jump) {
             let speed = if self.state == State::Run { RUN } else { WALK };
             self.air_speed = [speed[0], speed[2]].map(|v| v * self.stats.move_speed * 0.001);
             self.set(State::JumpReady, Motion::Jump);
+            self.leaps_back = None;
             self.vel = [0.0; 3];
             self.shooting.jump();
             return;
@@ -693,27 +784,91 @@ impl Actor {
         else {
             return false;
         };
-        let ready = !self.cooldowns.iter().any(|(s, _)| *s == skill);
-        let act = self.acts.iter().find(|a| a.skill == skill && a.mp <= self.mp).cloned();
-        let Some(act) = act.filter(|_| ready && self.state.is_free()) else { return false };
-        self.take_press(|p| p == Press::Skill(skill));
-        self.turn();
-        self.mp -= act.mp;
-        self.cooldowns.push((skill, act.cooldown_ms));
-        self.begin_step(act, 0);
+        let Some(learned) = self.skills.get(&skill).cloned() else { return false };
+        // Passive skills work by themselves; nobody uses them.
+        if !learned.info.active || !self.opens(&learned) || !self.can_pay(&learned) {
+            return false;
+        }
+        if learned.program.as_ref().is_some_and(|p| p.has("ready")) {
+            self.asks = Some(skill);
+            return false;
+        }
+        self.pay_and_begin(learned);
         true
+    }
+
+    /// Forget how the last motion was slowed down, and by which rules it fell.
+    pub(crate) fn halt(&mut self) {
+        (self.brake, self.harmless, self.fall_speed, self.turns_to_target) = (0.0, false, None, None);
+    }
+
+    /// Skills during which one can walk about.
+    fn steer(&mut self) {
+        let Some([across, deep]) = self.cast.as_ref().and_then(|c| c.steer) else { return };
+        if matches!(self.state, State::Skill(..)) {
+            let Control { x, y, .. } = self.control;
+            (self.vel[0], self.vel[1]) = (f32::from(x) * across, f32::from(y) * deep);
+        }
+    }
+
+    /// Go on jumping after having done something else in the air.
+    pub(crate) fn back_to_jump(&mut self) {
+        self.state = State::Jump;
+        self.swing = None;
+        self.halt();
+        self.play(Motion::Jump);
+        let [_, fall, _] = self.body.jump_frames;
+        self.frame = if self.vel[2] > 0.0 { fall.saturating_sub(1) } else { fall };
+    }
+
+    /// How high its body reaches in the frame it shows.
+    pub(crate) fn height(&self) -> f32 {
+        let frame = self.clip().frames.get(self.frame);
+        frame.into_iter().flat_map(|f| &f.body).map(|b| b.pos[2] + b.size[2]).fold(0.0, f32::max)
+    }
+
+    /// Whether someone can take hold of it.
+    pub(crate) fn holdable(&self) -> bool {
+        let free = !self.untouchable() && self.armor() == DamageType::Normal && self.held.is_none();
+        self.alive() && self.sort() != Sort::Object && self.grabable && self.rank < 3 && free
+    }
+
+    /// Take over what its maker told it: its blow, and how it sets off.
+    pub(crate) fn be_given(&mut self, given: &rhai::Dynamic) {
+        let Some(given) = given.read_lock::<rhai::Map>() else { return };
+        let number = |key: &str| given.get(key).and_then(|d| d.as_float().ok().or(d.as_int().ok().map(|i| i as f64)));
+        if let Some(swing) = &mut self.swing {
+            if let Some(n) = number("power") {
+                Arc::make_mut(&mut swing.info).damage = n as f32;
+            }
+            number("percent").into_iter().for_each(|n| swing.boost.rate = n as f32 * 0.01);
+            number("plus").into_iter().for_each(|n| swing.boost.add = n as f32);
+            number("push").into_iter().for_each(|n| swing.push = n as f32);
+            number("raise").into_iter().for_each(|n| swing.lift = n as f32);
+        }
+        number("size").into_iter().for_each(|n| self.scale = n as f32 * 0.01);
+        let forward = self.forward();
+        number("speed").into_iter().for_each(|n| self.vel[0] = n as f32 * forward);
     }
 
     pub(crate) fn begin_step(&mut self, act: Arc<Act>, n: u8) {
         let Some(step) = act.steps.get(n as usize).cloned() else { return self.stand() };
         self.act = Some(act.clone());
         self.set(State::Skill(act.skill, n), step.motion);
-        self.swing = step.swing;
+        self.swing = None;
         self.launch = step.launch;
-        self.slide(step.slide);
+    }
+
+    /// In the middle of a leap backwards.
+    pub(crate) fn leaping_back(&self) -> bool {
+        self.leaps_back.is_some() && matches!(self.state, State::Jump | State::JumpAttack)
     }
 
     fn steer_in_air(&mut self) {
+        if let Some(speed) = self.leaps_back {
+            (self.vel[0], self.vel[1]) = (speed, 0.0);
+            return;
+        }
         let Control { x, y, .. } = self.control;
         let pushed = self.shooting.recoil().filter(|_| self.state == State::JumpAttack);
         self.vel[0] = pushed.unwrap_or(f32::from(x) * self.air_speed[0]);
@@ -758,6 +913,7 @@ impl Actor {
                 if std::mem::take(&mut self.lands_still) {
                     self.vel = [0.0; 3];
                 }
+                self.cast.iter_mut().for_each(|c| c.landed = true);
             }
             return;
         }
@@ -769,6 +925,7 @@ impl Actor {
         self.vel = [self.vel[0], self.vel[1], 0.0];
         if self.state != State::Thrown {
             self.set(State::Land, Motion::Jump);
+            self.leaps_back = None;
             self.frame = self.body.jump_frames[2];
             self.vel = [0.0; 3];
         } else if !self.bounced && hit_ground_at > 100.0 {
@@ -846,14 +1003,16 @@ impl Actor {
 
     /// Swap to a body with new stats, such as after a level up or a new weapon.
     pub fn set_body(&mut self, body: Arc<Body>) {
+        self.weapon_hit.clone_from(&body.weapon_hit);
         self.body = body;
         self.refresh_stats();
     }
 
     /// A box of the current frame in room coordinates: low and high corners.
     pub fn place(&self, b: &Box3) -> [[f32; 2]; 3] {
-        let x = if self.left { -b.pos[0] - b.size[0] } else { b.pos[0] };
-        [(self.pos[0] + x, b.size[0]), (self.pos[1] + b.pos[1], b.size[1]), (self.pos[2] + b.pos[2], b.size[2])]
+        let (pos, size) = (b.pos.map(|p| p * self.scale), b.size.map(|s| s * self.scale));
+        let x = if self.left { -pos[0] - size[0] } else { pos[0] };
+        [(self.pos[0] + x, size[0]), (self.pos[1] + pos[1], size[1]), (self.pos[2] + pos[2], size[2])]
             .map(|(low, size)| [low, low + size])
     }
 }

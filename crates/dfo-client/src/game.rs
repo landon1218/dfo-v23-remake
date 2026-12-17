@@ -5,11 +5,13 @@ mod quests;
 
 use crate::{
     assets::{Assets, BODY_ORDER, Costume, Ink},
-    effects::{Effects, Host, Mood, SPEECH_MS, Shot, Whose, paint_statuses, status_loop, status_particles, status_sound},
+    effects::{Effects, Host, Mood, SPEECH_MS, Shot, Tie, Whose, paint_statuses, status_loop, status_particles, status_sound},
     paint::{Band, Painter, Spot, material},
     stage::{Stage, VIEW, band},
 };
-use dfo_data::{Ani, Character, Effect, Goods, GraphicEffect, Stackable, Tab};
+use dfo_data::{
+    Ani, Character, Effect, Element, Equipment, Goods, GraphicEffect, Powers, SkillPart, Stackable, Tab,
+};
 use dfo_protocol::{
     ActorCard, ActorFrame, Drop, Ending, Forging, Item, Look, Loot, PORT, Place, PlaceKind, Prize, QuestBook, Repair, SAFE_LOAD, SAFES, STORAGE,
     Score, Sheet, ToClient, ToServer,
@@ -42,7 +44,6 @@ struct Fighter {
     was: [f32; 3],
     now: Option<ActorFrame>,
     /// Effects of the skill in use that wait for its first striking frame.
-    waiting: Vec<Rc<Ani>>,
     /// When it appeared and when its present frame began.
     appeared: f64,
     since: f64,
@@ -62,7 +63,6 @@ impl Fighter {
             costume,
             was: [0.0; 3],
             now: None,
-            waiting: Vec::new(),
             appeared: clock,
             since: clock,
             talked: false,
@@ -120,6 +120,7 @@ pub struct DfoGame {
     quests_seen: BTreeSet<i32>,
     /// Skill and when it can be used again.
     cooldowns: BTreeMap<u16, (f64, f64)>,
+    held: Vec<Press>,
     /// The same for items, by [`cooling`].
     cooling: BTreeMap<(bool, i32), (f64, f64)>,
     control: Control,
@@ -157,6 +158,7 @@ impl INode2D for DfoGame {
             quests: QuestBook::default(),
             quests_seen: BTreeSet::new(),
             cooldowns: BTreeMap::new(),
+            held: Vec::new(),
             cooling: BTreeMap::new(),
             control: Control::default(),
             voices: Vec::new(),
@@ -194,7 +196,6 @@ impl INode2D for DfoGame {
             let [x, y, _] = self.position(me);
             self.camera = stage.follow(self.camera, [x, y]);
         }
-        self.start_waiting_effects();
         let hosts = self.hosts();
         let sounds = self.effects.step(delta as f32, self.clock, |id| hosts.get(&id).copied());
         sounds.iter().for_each(|s| self.play_sound(s.into()));
@@ -247,11 +248,35 @@ fn class_name(class: &Character) -> GString {
 }
 
 /// What using an item does, in the original's words (its texts 0x1555 to 0x1567).
-fn effect_lines(item: &Stackable) -> Vec<String> {
-    let title = |s: &str| {
-        let words = s.split(' ').map(|w| w[..1].to_uppercase() + &w[1..]);
-        words.collect::<Vec<_>>().join(" ")
+fn title(s: &str) -> String {
+    let words = s.split(' ').filter(|w| !w.is_empty()).map(|w| w[..1].to_uppercase() + &w[1..]);
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// What a thing does for skills and for everyone near. What it does now and then is told by its own words.
+fn power_lines(assets: &Assets, powers: &Powers) -> PackedStringArray {
+    let named = |job: &str, skill: u16| {
+        let short = |name: &str| name.replace(' ', "");
+        let job = assets.jobs().find(|j| assets.class(*j).is_some_and(|c| short(&c.job) == short(job)))?;
+        Some(assets.skill(job, skill)?.name.clone())
     };
+    let levels = powers.levels.iter().filter_map(|(job, skill, n)| Some(format!("{} Lv {n:+}", named(job, *skill)?)));
+    let changes = powers.skills.iter().filter_map(|c| {
+        let what = match c.part {
+            SkillPart::Cooldown => "Cooldown",
+            SkillPart::Mana => "MP Consumption",
+            _ => return None,
+        };
+        let unit = if c.percent { "%" } else { "" };
+        Some(format!("{} {what} {:+}{unit}", named(&c.job, c.skill)?, c.amount))
+    });
+    let auras = powers.auras.iter().map(|(stat, percent, n, _)| {
+        format!("Party within range: {} {n:+}{}", title(stat), if *percent { "%" } else { "" })
+    });
+    levels.chain(changes).chain(auras).map(|line| GString::from(&line)).collect()
+}
+
+fn effect_lines(item: &Stackable) -> Vec<String> {
     let mut lines = Vec::new();
     for (effect, _) in &item.effects {
         lines.push(match effect {
@@ -277,6 +302,7 @@ fn effect_lines(item: &Stackable) -> Vec<String> {
             }
             Effect::SuperArmor { ms } => format!("Cast the Super Armor effect on you for {} seconds.", ms / 1000.0),
             Effect::Unbreakable { ms } => format!("Cast the Invincibility effect on you for {} seconds.", ms / 1000.0),
+            Effect::Hide { ms } => format!("Cast the Invisibility effect on you for {} seconds.", ms / 1000.0),
             Effect::Summon { .. } | Effect::Throw { .. } => continue,
         });
     }
@@ -305,6 +331,33 @@ fn on_screen(pos: [f32; 3], camera: Vector2) -> Vector2 {
 // ---- drawing ----
 
 impl DfoGame {
+    /// Every step of the set a thing belongs to: how many pieces it takes, how many are worn, what it gives.
+    fn set_info(&self, assets: &Assets, e: &Equipment) -> VarArray {
+        let mut out = VarArray::new();
+        let worn: Vec<_> = self.sheet.worn.iter().filter_map(|(_, i)| assets.item(i.index)).collect();
+        let worn = || worn.iter().filter_map(|g| if let Goods::Equipment(e) = &**g { Some(e) } else { None });
+        let mut add = |need: usize, have: usize, powers: &Powers, explain: &str| {
+            let mut stats = VarDictionary::new();
+            powers.stats.0.iter().for_each(|(stat, n)| stats.set(&GString::from(stat), *n));
+            out.push(&vdict! {
+                "need" => need as i64, "have" => have as i64, "stats" => &stats,
+                "gives" => &power_lines(assets, powers), "explain" => &GString::from(explain),
+            });
+        };
+        if e.part_set > 0 {
+            let have = worn().filter(|w| w.part_set == e.part_set && w.pieces == e.pieces).count();
+            e.pieces.iter().for_each(|(need, powers)| add(*need as usize, have, powers, ""));
+        }
+        // Of the older sets only one item knows about the others.
+        let main = e.set_of.and_then(|i| assets.item(i));
+        let main = main.as_deref().and_then(|g| if let Goods::Equipment(e) = g { Some(&**e) } else { None }).unwrap_or(e);
+        if let Some((parts, powers)) = &main.set {
+            let have = worn().filter(|w| w.set == main.set || w.set_of.is_some_and(|i| parts.contains(&i))).count();
+            add(parts.len(), have, powers, &main.set_explain);
+        }
+        out
+    }
+
     fn me(&self) -> Option<&Fighter> {
         self.fighters.get(&self.place.as_ref()?.you)
     }
@@ -318,7 +371,10 @@ impl DfoGame {
 
     /// Where everyone is, for effects that stay with them.
     fn hosts(&self) -> BTreeMap<Id, Host> {
-        let host = |f: &Fighter| Some(Host { pos: self.position(f), left: f.now?.left, statuses: f.now?.statuses });
+        let host = |f: &Fighter| {
+            let now = f.now?;
+            Some(Host { pos: self.position(f), left: now.left, statuses: now.statuses, scale: now.scale })
+        };
         self.fighters.iter().filter_map(|(id, f)| Some((*id, host(f)?))).collect()
     }
 
@@ -333,7 +389,7 @@ impl DfoGame {
             let pos = self.position(f);
             let (tint, size) = f.mood.look(self.clock);
             let mut spot = Spot::new(costume.layer.map_or(Band::Stand, band), pos[1], on_screen(pos, camera));
-            (spot.left, spot.tint, spot.scale) = (now.left, tint, Vector2::ONE * size);
+            (spot.left, spot.tint, spot.scale) = (now.left, tint, Vector2::ONE * size * now.scale);
             spot.turn = now.tilt.to_radians();
             let ground = Vector2::new(pos[0], pos[1]) - camera;
 
@@ -416,26 +472,6 @@ impl DfoGame {
             let Some(picture) = image.and_then(|(name, frame)| assets.picture(&name, frame, Ink::Plain)) else { continue };
             let middle = at - Vector2::new(picture.offset.x + picture.size.x / 2.0, picture.offset.y + picture.size.y);
             painter.picture(&picture, Spot::new(Band::Stand, drop.pos[1] - 1.0, middle));
-        }
-    }
-
-    /// A skill's slash should appear with the blow, not while winding up for it.
-    fn start_waiting_effects(&mut self) {
-        let Some(assets) = self.assets.clone() else { return };
-        let clock = self.clock;
-        for (id, f) in &mut self.fighters {
-            let (Some(costume), Some(now)) = (&f.costume, f.now) else { continue };
-            if f.waiting.is_empty() {
-                continue;
-            }
-            let parts = costume.parts(&assets, now.motion);
-            let strikes = |i: usize| parts.iter().any(|p| p.ani.frames.get(i).is_some_and(|f| !f.attack_boxes.is_empty()));
-            let first = (0..parts.first().map_or(0, |p| p.ani.frames.len())).find(|&i| strikes(i)).unwrap_or(0);
-            if usize::from(now.frame) >= first {
-                for ani in f.waiting.drain(..) {
-                    self.effects.shot(Shot::with(ani, *id, now.left, clock));
-                }
-            }
         }
     }
 
@@ -681,7 +717,7 @@ impl DfoGame {
         self.heard = self.clock;
         for (id, before, state) in started {
             if before != Some(state) {
-                self.begin(&assets, id, before, state);
+                self.begin(id, before, state);
             }
         }
         for (id, new) in afflicted {
@@ -709,9 +745,8 @@ impl DfoGame {
     }
 
     /// Sounds and effects for a fighter that has just started doing something.
-    fn begin(&mut self, assets: &Assets, id: Id, before: Option<State>, state: State) {
+    fn begin(&mut self, id: Id, before: Option<State>, state: State) {
         let Some(f) = self.fighters.get_mut(&id) else { return };
-        f.waiting.clear();
         f.dash_landed = false;
         let mut sounds: Vec<String> = Vec::new();
         match (state, &f.card.look) {
@@ -741,28 +776,6 @@ impl DfoGame {
                 } else {
                     "DOWN_HEAVY".into()
                 });
-            }
-            (State::Skill(skill, step), Look::Player { job, .. }) => {
-                let act = assets.act(*job, skill);
-                let step = act.as_ref().and_then(|a| a.blocks("step").nth(step.into()));
-                if let Some(tokens) = step {
-                    let step = dfo_formats::Script { tokens: tokens.to_vec() };
-                    let strings = |tag: &str| -> Vec<String> {
-                        let hits = step.tokens.iter().enumerate().filter(
-                            |(_, t)| matches!(t, dfo_formats::Token::Tag(name) if name == tag),
-                        );
-                        hits.flat_map(|(i, _)| step.tokens[i + 1..].iter().map_while(|t| Some(t.as_str()?.to_owned())))
-                            .collect()
-                    };
-                    sounds = strings("sound");
-                    f.waiting = strings("effect").iter().filter_map(|e| assets.ani(e)).collect();
-                }
-                if self.place.as_ref().is_some_and(|p| p.you == id) {
-                    if let Some(info) = assets.skill(*job, skill) {
-                        let ms = f64::from(info.dungeon.cooldown_ms[0]);
-                        self.cooldowns.insert(skill, (self.clock + ms, ms));
-                    }
-                }
             }
             _ => {}
         }
@@ -798,7 +811,10 @@ impl DfoGame {
                     sounds.extend(f.voice("dash attack landed"));
                 }
                 let attacker = self.fighters.get(&by).filter(|_| !thrown).and_then(|f| f.costume.as_ref());
-                sounds.extend(sound.or(attacker.and_then(|c| c.weapon_sounds.get(2).cloned())));
+                // "#3" stands for the fourth of the weapon's own sounds.
+                let own = sound.as_ref().and_then(|s| s.strip_prefix('#')?.parse().ok());
+                let blow = attacker.and_then(|c| c.weapon_sounds.get(own.unwrap_or(2)).cloned());
+                sounds.extend(sound.filter(|_| own.is_none()).or(blow));
                 self.effects.spark(&assets, spark, at, self.clock);
                 let whose = self.whose(by, to);
                 let pos = self.fighters.get(&to).and_then(|f| f.now).map_or(at, |n| [at[0], at[1], n.pos[2] + 40.0]);
@@ -830,7 +846,13 @@ impl DfoGame {
             }
             Event::Show { by, show } => self.show(&assets, by, show),
             // Snapshots say who has what, and cards who comes and goes.
-            Event::Status { .. } | Event::Arrived { .. } | Event::Gone { .. } => {}
+            Event::Status { .. } | Event::Arrived { .. } | Event::Gone { .. } | Event::Spent { .. } => {}
+            Event::Cooling { id, skill, ms } => {
+                if self.place.as_ref().is_some_and(|p| p.you == id) {
+                    let ms = f64::from(ms);
+                    self.cooldowns.insert(skill, (self.clock + ms, ms));
+                }
+            }
         }
     }
 
@@ -871,7 +893,11 @@ impl DfoGame {
                 let ani = assets.ani(&file);
                 return ani.into_iter().for_each(|ani| self.effects.shot(Shot::new(ani, pos, left, clock)));
             }
-            Show::Sound(tag) => return self.play_sound((&tag).into()),
+            Show::Sound(tag) => {
+                // Such as "back step", which sounds different for each class.
+                let own = self.fighters.get(&by).and_then(|f| f.voice(&tag));
+                return self.play_sound((&own.unwrap_or(tag)).into());
+            }
             Show::Warning { at, size, ms } => return self.effects.warn(at, size, ms, clock),
             _ => {}
         }
@@ -881,6 +907,18 @@ impl DfoGame {
             Show::Tint { colour, size, change_ms, life_ms } => f.mood.change(colour, size, change_ms, life_ms, clock),
             Show::Outline(colour) => f.mood.edge_with(colour),
             Show::Casting(ms) => f.mood.casting = Some((clock, ms)),
+            Show::Swing(n) => {
+                let sound = f.costume.as_ref().and_then(|c| c.weapon_sounds.get(usize::from(n)).cloned());
+                sound.into_iter().for_each(|s| self.play_sound((&s).into()));
+            }
+            Show::Attach { file, layer, at, rate, stay, size } => {
+                let Some(ani) = assets.ani(&file) else { return };
+                let tie = Tie { file, stay, rate };
+                let ahead = f32::from(layer) * 0.01;
+                let shot = Shot::with(ani, by, f.now.is_some_and(|n| n.left), clock);
+                self.effects.tie(Shot { pos: at, scale: size, ahead, tie: Some(tie), ..shot });
+            }
+            Show::Detach(file) => self.effects.untie(by, &file),
             _ => {}
         }
     }
@@ -1055,10 +1093,19 @@ impl DfoGame {
         self.tell(&ToServer::Play { id });
     }
 
+    /// Which of the other keys are down. `steer` passes it on.
+    #[func]
+    fn hold(&mut self, attack: bool, jump: bool, skills: PackedInt32Array) {
+        self.held = skills.as_slice().iter().map(|s| Press::Skill(*s as u16)).collect();
+        self.held.extend(attack.then_some(Press::Attack));
+        self.held.extend(jump.then_some(Press::Jump));
+    }
+
     /// What is held down: -1, 0 or 1 each way.
     #[func]
     fn steer(&mut self, x: i32, y: i32, run: bool) {
-        let control = Control { x: x.signum() as i8, y: y.signum() as i8, run, ..Control::default() };
+        let held = self.held.clone();
+        let control = Control { x: x.signum() as i8, y: y.signum() as i8, run, held, ..Control::default() };
         if control != self.control {
             self.control = control.clone();
             self.tell(&ToServer::Control(control));
@@ -1496,6 +1543,17 @@ impl DfoGame {
                 info.set("sub_type", e.sub_type);
                 info.set("durability", e.durability);
                 info.set("stats", &stats);
+                let element = match e.element {
+                    Element::None => "",
+                    Element::Fire => "Fire",
+                    Element::Water => "Water",
+                    Element::Dark => "Shadow",
+                    Element::Light => "Light",
+                };
+                info.set("element", element);
+                info.set("gives", &power_lines(assets, &e.powers));
+                info.set("set_name", &GString::from(&e.set_name));
+                info.set("sets", &self.set_info(assets, e));
             }
             Goods::Stackable(s) => {
                 info.set("kind", &GString::from(&s.kind));
@@ -1577,7 +1635,7 @@ impl DfoGame {
             "name" => &GString::from(&s.name), "text" => &GString::from(&s.explain), "active" => s.active,
             "max_level" => s.max_level, "level" => s.required_level, "level_step" => s.required_level_step,
             "cost" => s.cost, "jobs" => &jobs, "icon" => &self.icon(s.icons.first()),
-            "icon_off" => &self.icon(s.icons.get(1)), "works" => !s.active || assets.act(job, index).is_some(),
+            "icon_off" => &self.icon(s.icons.get(1)), "works" => !s.active || assets.performs(job, index),
         }
     }
 

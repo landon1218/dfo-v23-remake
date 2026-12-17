@@ -1,7 +1,0 @@
-// Ghost Slash. Source: client 007307b0, state 0x14 (uncharged: parameter 0).
-[step]
-[motion] `etc` 1
-[attack] `character/swordman/attackinfo/hardattack.atk`
-[rate column] 0
-[sound] `R_SM_GUE`
-[/step]

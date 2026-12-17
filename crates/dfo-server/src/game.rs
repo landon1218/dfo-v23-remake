@@ -425,15 +425,9 @@ impl Game {
         Ok(Arc::new(self.library.player(save.job, save.grow_type.into(), self.level(save.exp), &worn)?))
     }
 
-    fn give_acts(&self, actor: &mut Actor, save: &Save) {
-        let job = actor.body.name.clone();
-        actor.acts.clear();
-        for (&skill, &level) in save.skills.iter().filter(|(_, l)| **l > 0) {
-            match self.library.act(&job, skill, level) {
-                Ok(act) => actor.acts.extend(act.map(Arc::new)),
-                Err(e) => eprintln!("skill {skill} of {job}: {e:#}"),
-            }
-        }
+    fn give_skills(&self, actor: &mut Actor, save: &Save) -> Result<()> {
+        actor.skills = Arc::new(self.library.learn_with(&actor.body.name, &save.skills, &actor.body.gear)?);
+        Ok(())
     }
 
     fn play(&mut self, conn: Conn, account: i64, id: i64) -> Result<()> {
@@ -444,7 +438,7 @@ impl Game {
         let saved = (save.town, save.area);
         let town = if self.town_map(saved).is_ok() { saved } else { FIRST_TOWN };
         let mut actor = Actor::new(me, CHARACTERS, self.body(&save)?, [0.0; 3]);
-        self.give_acts(&mut actor, &save);
+        self.give_skills(&mut actor, &save)?;
         let (level, at) = (self.level(save.exp), Where::Town(town.0, town.1));
         self.ready_town(town)?;
         if let Some(session) = self.sessions.get_mut(&conn) {
@@ -506,8 +500,8 @@ impl Game {
             exp_to: total(play.level),
             gold: save.gold,
             mp: actor.mp,
-            hp_max: actor.body.stats.hp_max,
-            mp_max: actor.body.stats.mp_max,
+            hp_max: actor.stats.hp_max,
+            mp_max: actor.stats.mp_max,
             bag: save.bag.items.iter().map(|(place, item)| (*place, *item)).collect(),
             waiting: save.bag.waiting.len() as u32,
             weight,
@@ -752,6 +746,7 @@ impl Game {
             let rank = ["normal", "champion", "super champion", "boss"].iter().position(|r| *r == m.rank).unwrap_or(0);
             let mut actor = Actor::new(id, MONSTERS, body, [m.pos[0], m.pos[1], 0.0]);
             actor.left = true;
+            actor.rank = rank as u8;
             scene.cards.insert(id, card_of(&actor, rank));
             scene.ranks.insert(id, rank);
             scene.room.add(actor);
@@ -826,12 +821,21 @@ impl Game {
         if control.presses.contains(&Press::Attack) && self.pick_up(conn, at, me) {
             control.presses.retain(|p| *p != Press::Attack);
         }
+        control.held.retain(|_| !town);
+        control.held.truncate(8);
+        let bag = self.playing(conn).map(|p| p.save.bag.clone()).unwrap_or_default();
         let Some(actor) = self.actor(conn) else { return };
+        for press in &control.presses {
+            let Press::Skill(skill) = press else { continue };
+            let Some((item, _)) = actor.skills.get(skill).and_then(|l| l.costs()) else { continue };
+            actor.pockets.insert(item, bag.count(item));
+        }
         // Several messages can arrive between two ticks; none of their presses may get lost.
         let mut presses = std::mem::take(&mut actor.control.presses);
         presses.append(&mut control.presses);
         presses.truncate(8);
-        actor.control = Control { x: control.x.signum(), y: control.y.signum(), run: control.run, presses, backwards: false };
+        let (x, y) = (control.x.signum(), control.y.signum());
+        actor.control = Control { x, y, run: control.run, presses, held: control.held, backwards: false };
     }
 
     /// The attack key takes what lies underfoot instead of striking.
@@ -905,10 +909,11 @@ impl Game {
         if heal && actor.alive() {
             (actor.hp, actor.mp) = (actor.body.stats.hp_max, actor.body.stats.mp_max);
         }
-        self.give_acts(&mut actor, &save);
+        self.give_skills(&mut actor, &save)?;
         let card = player_card(self.playing(conn)?, actor.body.stats.hp_max);
         if let Some(scene) = self.scenes.get_mut(&at) {
             scene.room.actors.insert(me, actor);
+            scene.room.apply_passives(me);
             scene.cards.insert(me, card.clone());
         }
         self.broadcast(at, &ToClient::Appear(card));
@@ -944,6 +949,7 @@ impl Game {
                 match event {
                     Event::Died { id, .. } => self.died(at, *id),
                     Event::Gone { id } => self.gone(at, *id),
+                    Event::Spent { id, item, count } => self.spent(at, *id, *item, *count),
                     _ => {}
                 }
             }
@@ -977,9 +983,20 @@ impl Game {
             statuses: a.status_bits(),
             hidden: a.hidden_ms > 0.0,
             tilt: a.tilt(),
+            scale: a.scale,
         };
         let actors = scene.room.actors.values().map(frame).collect();
         self.broadcast(at, &ToClient::Snapshot { tick: self.tick, actors });
+    }
+
+    /// A skill used something out of the bag.
+    fn spent(&mut self, at: Where, id: Id, item: i32, count: u32) {
+        let Some(conn) = self.scenes.get(&at).and_then(|s| s.players.get(&id)).copied() else { return };
+        if let Ok(play) = self.playing_mut(conn)
+            && play.save.bag.spend(item, count)
+        {
+            self.send_sheet(conn);
+        }
     }
 
     /// The room took something away.
@@ -1022,6 +1039,8 @@ impl Game {
         let worth = kill_exp(&self.library.tables, level);
         let exp = self.rules.exp(worth * [1.0, 2.0, 2.0, 5.0][rank], difficulty, party);
         for (id, conn) in players {
+            let more = self.actor(conn).map_or(0.0, |a| a.stats.learning);
+            let exp = (exp as f32 * (1.0 + more / 100.0)) as i64;
             if let Some(r) = self.runs.get_mut(&run) {
                 r.gains(id).exp += exp;
             }

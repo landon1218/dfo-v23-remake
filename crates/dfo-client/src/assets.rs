@@ -287,11 +287,13 @@ impl Assets {
         })
     }
 
-    /// The script that says how a skill is performed, if there is one yet.
-    pub fn act(&self, job: i32, skill: u16) -> Option<Rc<Script>> {
-        let list = self.skill_list(job).ok()?;
-        let file = list.get(&skill.into())?;
-        self.script(&format!("remake/{}.act", file.trim_end_matches(".skl")))
+    /// Whether there is a program for a skill.
+    pub fn performs(&self, job: i32, skill: u16) -> bool {
+        let list = self.skill_list(job).unwrap_or_default();
+        let Some(file) = list.get(&skill.into()).map(|f| f.trim_end_matches(".skl")) else { return false };
+        // Skills that all classes have are written once.
+        let common = format!("skill/common/{}", file.rsplit('/').next().unwrap_or(file));
+        [file, &common].iter().any(|f| self.content.exists(&format!("remake/{f}.rhai")))
     }
 
     pub fn npc(&self, index: i32) -> Option<Npc> {

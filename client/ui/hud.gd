@@ -321,6 +321,11 @@ func steer() -> void:
 	var y := int(Input.is_physical_key_pressed(KEY_DOWN)) - int(Input.is_physical_key_pressed(KEY_UP))
 	if x == 0 and y == 0:
 		running = false
+	var down := PackedInt32Array()
+	for i in SKILL_KEYS.size():
+		if slotted[i] and Input.is_physical_key_pressed(SKILL_KEYS[i]):
+			down.append(slotted[i])
+	game.hold(Input.is_physical_key_pressed(KEY_X), Input.is_physical_key_pressed(KEY_C), down)
 	game.steer(x, y, running)
 
 
