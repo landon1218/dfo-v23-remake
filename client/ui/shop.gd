@@ -110,8 +110,11 @@ func prices(item: Dictionary) -> Array:
 
 func held(index: int) -> int:
 	var sum := 0
-	for item: Dictionary in game.sheet().bag.values():
-		sum += item.count if item.index == index else 0
+	var bag: Dictionary = game.sheet().bag
+	for place: int in bag:
+		# What lies in the safe cannot be spent.
+		if bag[place].index == index and place < game.safe().first:
+			sum += bag[place].count
 	return sum
 
 

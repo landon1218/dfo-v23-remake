@@ -210,7 +210,9 @@ func hints(item: Dictionary) -> Array:
 		out.append(["Sells for %s Gold" % commas(game.offer(item.index, item.wear) * item.count), Art.GOLD])
 		if item.wear > 0:
 			out.append(["Repair: %s Gold" % commas(game.repair_cost(item.index, item.wear, item.upgrade)), Art.GOLD])
-	if info.has("slot") or info.usable:
+	if hud.safe.visible:
+		out.append(["<Right Click to Store>", Tip.LIME])
+	elif info.has("slot") or info.usable:
 		out.append(["<Right Click to Use>", Tip.LIME])
 	return out
 
@@ -220,6 +222,10 @@ func use(cell: Control) -> void:
 		return
 	if cell.kind == "worn":
 		game.unequip(cell.place)
+	elif hud.safe.visible:
+		game.stow(cell.place)
+	elif hud.forge.visible:
+		hud.forge.take(cell)
 	elif game.item(cell.item.index).has("slot"):
 		game.equip(cell.place)
 	else:
@@ -229,6 +235,8 @@ func use(cell: Control) -> void:
 func clicked(cell: Control) -> void:
 	if hud.shop.visible:
 		hud.shop.deal(cell)
+	elif hud.forge.visible:
+		hud.forge.take(cell)
 
 
 func drop(from: Control, to: Control) -> void:

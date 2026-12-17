@@ -2,6 +2,7 @@
 //! `tick` moves every room forward one step.
 
 mod ending;
+mod forge;
 mod quest;
 mod trade;
 
@@ -12,7 +13,8 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use dfo_data::{
-    Character, Dungeon, Map, MapIndex, Npc, Prices, Quest, QuestRules, Shop, Skill, Target, Town, WorldMap,
+    Character, Dungeon, Map, MapIndex, Npc, Prices, Quest, QuestRules, Scraps, Shop, Skill, Target, Town, Upgrades,
+    WorldMap,
 };
 use dfo_protocol::{
     ActorCard, ActorFrame, CharacterCard, Drop, DungeonChoice, Item, Look, Loot, Place, PlaceKind, Sheet, ToClient,
@@ -161,7 +163,11 @@ pub struct Game {
     shops: BTreeMap<i32, Shop>,
     /// Who keeps which shops.
     keepers: BTreeMap<i32, Vec<i32>>,
+    /// What else people do for one, by their number; without spaces.
+    roles: BTreeMap<i32, Vec<String>>,
     prices: Prices,
+    upgrades: Upgrades,
+    scraps: Scraps,
     quests: BTreeMap<i32, Arc<Quest>>,
     quest_rules: QuestRules,
     /// Rooms that quests are about, by number.
@@ -193,11 +199,12 @@ impl Game {
         for (index, path) in present("itemshop/itemshop.usa.lst")? {
             shops.insert(index, Shop::load(&content, &path)?);
         }
-        let mut keepers = BTreeMap::new();
+        let (mut keepers, mut helpers) = (BTreeMap::new(), BTreeMap::new());
         for (index, path) in present("npc/npc.usa.lst")? {
             let roles = Npc::load(&content, index, &path)?.roles;
-            let kept = roles.iter().filter(|(role, _)| role.replace(' ', "") == "itemshop").map(|(_, shop)| *shop);
-            keepers.insert(index, kept.collect());
+            let roles: Vec<_> = roles.into_iter().map(|(role, shop)| (role.replace(' ', ""), shop)).collect();
+            keepers.insert(index, roles.iter().filter(|(role, _)| role == "itemshop").map(|(_, shop)| *shop).collect());
+            helpers.insert(index, roles.into_iter().map(|(role, _)| role).collect());
         }
         let store = Arc::new(Store::new(content.clone())?);
         let known: Vec<i32> = dungeons.keys().copied().collect();
@@ -213,7 +220,10 @@ impl Game {
             store,
             shops,
             keepers,
+            roles: helpers,
             prices: Prices::load(&content)?,
+            upgrades: Upgrades::load(&content)?,
+            scraps: Scraps::load(&content)?,
             spoils: HashMap::new(),
             rules: ServerRules::load(&content)?,
             maps: MapIndex::load(&content)?,
@@ -312,6 +322,10 @@ impl Game {
             ToServer::Buy { shop, shelf, count } => self.buy(conn, shop, shelf, count),
             ToServer::Sell { place, count } => self.sell(conn, place, count),
             ToServer::Repair(what) => self.repair(conn, &what),
+            ToServer::Reinforce { place } => self.reinforce(conn, place),
+            ToServer::Dismantle { place } => self.dismantle(conn, place),
+            ToServer::Stow { place } => self.stow(conn, place),
+            ToServer::GrowSafe => self.grow_safe(conn),
             ToServer::Talk { npc } => self.talk(conn, npc),
             ToServer::AcceptQuest { quest } => self.accept_quest(conn, quest),
             ToServer::FinishQuest { quest, choice } => self.finish_quest(conn, quest, choice),
@@ -389,6 +403,7 @@ impl Game {
             tokens: 0,
             token_day: 0,
             medals: 0,
+            safe: 0,
             skills,
             skill_points: 0,
             cleared: BTreeMap::new(),
@@ -498,6 +513,7 @@ impl Game {
             weight,
             tokens: save.tokens,
             medals: save.medals,
+            safe: save.safe,
             worn: save.worn.iter().map(|(slot, item)| (slot.clone(), *item)).collect(),
             skills: save.skills.iter().map(|(s, l)| (*s, *l)).collect(),
             skill_points: save.skill_points,

@@ -163,7 +163,7 @@ dependencies = [
 
 [[package]]
 name = "dfo-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dfo-data",
@@ -175,7 +175,7 @@ dependencies = [
 
 [[package]]
 name = "dfo-data"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dfo-formats",
@@ -185,7 +185,7 @@ dependencies = [
 
 [[package]]
 name = "dfo-formats"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "encoding_rs",
  "flate2",
@@ -196,7 +196,7 @@ dependencies = [
 
 [[package]]
 name = "dfo-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "dfo-data",
  "dfo-sim",
@@ -206,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "dfo-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "argon2",
@@ -221,7 +221,7 @@ dependencies = [
 
 [[package]]
 name = "dfo-setup"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dfo-formats",
@@ -229,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "dfo-sim"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dfo-data",

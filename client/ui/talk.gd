@@ -64,6 +64,11 @@ func open(person: Dictionary) -> void:
 		add_topic(kind, func():
 			hide()
 			hud.shop.open(i, person.name))
+	for role in [["upgradeitem", "Reinforce", "reinforce"], ["disjointitem", "Disassemble Equipment", "dismantle"]]:
+		if person.roles.has(role[0]):
+			add_topic(role[1], func():
+				hide()
+				hud.forge.open(person, role[2]))
 	if dialogs:
 		add_topic("Talk", chat)
 	add_topic("Goodbye", hide)

@@ -35,6 +35,8 @@ pub struct Person {
     pub pos: [f32; 2],
     left: bool,
     ani: Option<Rc<Ani>>,
+    /// The safe has another for the best one.
+    diamond: Option<Rc<Ani>>,
     /// When they come down from the sky.
     comes: Option<f64>,
 }
@@ -43,7 +45,19 @@ pub struct Person {
 const WAITING: f32 = 1000.0;
 const FALL_MS: f64 = 700.0;
 
+/// The picture of each safe; the last one is the other animation.
+const CHESTS: [usize; 8] = [0, 1, 2, 2, 3, 3, 3, 0];
+
 impl Person {
+    /// What stands over their heads.
+    pub fn label(&self) -> &str {
+        match (&self.diamond, self.npc.field_name.as_str()) {
+            (Some(_), _) => "[Storage]",
+            (None, "") => &self.npc.name,
+            (None, name) => name,
+        }
+    }
+
     fn above_ground(&self, clock: f64) -> f32 {
         let part = self.comes.map_or(1.0, |since| ((clock - since) / FALL_MS).clamp(0.0, 1.0)) as f32;
         WAITING * (1.0 - part * part)
@@ -151,7 +165,10 @@ impl Stage {
         let person = |&(index, left, pos): &(i32, bool, [f32; 2])| {
             let npc = assets.npc(index)?;
             let ani = npc.ani.as_ref().and_then(|a| assets.ani(a));
-            Some(Person { index, npc, pos, left, ani, comes: None })
+            // The script has it where the name belongs.
+            let safe = npc.roles.iter().any(|(role, _)| role == "item storage");
+            let diamond = if safe { assets.ani(&format!("npc/{}", npc.field_name.to_lowercase())) } else { None };
+            Some(Person { index, npc, pos, left, ani, diamond, comes: None })
         };
         let dungeon = matches!(kind, PlaceKind::Dungeon { .. });
         let people = map.npcs.iter().filter_map(person);
@@ -209,7 +226,8 @@ impl Stage {
         self.camp.is_some()
     }
 
-    pub fn paint(&self, assets: &Assets, painter: &mut Painter, camera: Vector2, clock: f64) {
+    /// `safe` is which safe one has.
+    pub fn paint(&self, assets: &Assets, painter: &mut Painter, camera: Vector2, clock: f64, safe: u8) {
         let ms = clock as f32;
         for b in &self.backdrops {
             let width = b.ani.frames.first().and_then(|f| f.image.as_ref()).and_then(|(name, frame)| {
@@ -217,10 +235,11 @@ impl Stage {
                 Some((p.offset.x + p.size.x).max(1.0))
             });
             let Some(width) = width else { continue };
-            let mut x = -(camera.x * b.scroll / 100.0).rem_euclid(width);
+            // Whole pixels, or there are gaps; and one more on the left for pictures that begin further right.
+            let mut x = -(camera.x * b.scroll / 100.0).rem_euclid(width).ceil() - width;
             while x < VIEW.x {
                 let depth = if b.above { f32::MAX } else { f32::MIN };
-                let spot = Spot::new(b.band, depth, Vector2::new(x.round(), -SKY - camera.y));
+                let spot = Spot::new(b.band, depth, Vector2::new(x, -SKY - camera.y));
                 painter.play(assets, &b.ani, ms, true, &[], spot);
                 x += width;
             }
@@ -243,6 +262,13 @@ impl Stage {
             let at = Vector2::new(p.pos[0], p.pos[1]) - camera;
             let spot = Spot { left: p.left, ..Spot::new(Band::Stand, p.pos[1], at) };
             let z = if p.comes.is_some() { p.above_ground(clock) } else { 0.0 };
+            if let Some(diamond) = &p.diamond {
+                let which = usize::from(safe).min(CHESTS.len() - 1);
+                let ani = if which == CHESTS.len() - 1 { diamond } else { ani };
+                painter.shadow(assets, ani, CHESTS[which], &[], Spot { band: Band::Shadow, ..spot });
+                painter.ani(assets, ani, CHESTS[which], &[], spot);
+                continue;
+            }
             if let Some((frame, _)) = crate::paint::frame_at(ani, ms, true) {
                 painter.shadow(assets, ani, frame, &[], Spot { band: Band::Shadow, ..spot });
             }

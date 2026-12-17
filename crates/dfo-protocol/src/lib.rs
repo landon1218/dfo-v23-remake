@@ -12,7 +12,7 @@ use std::{
 };
 
 /// Raise this whenever a message changes shape.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 pub const PORT: u16 = 7050;
 const MAX_MESSAGE: usize = 1 << 20;
 /// How long a server may take to answer a new connection.
@@ -50,6 +50,12 @@ pub enum ToServer {
     Buy { shop: i32, shelf: u16, count: u32 },
     Sell { place: u16, count: u32 },
     Repair(Repair),
+    /// Try to bring this piece one level up.
+    Reinforce { place: u16 },
+    Dismantle { place: u16 },
+    /// From the bag into the safe, or the other way round, wherever there is room.
+    Stow { place: u16 },
+    GrowSafe,
     /// Some quests only want one to meet somebody.
     Talk { npc: i32 },
     /// From, or to, whoever stands in this part of town.
@@ -95,6 +101,28 @@ pub enum ToClient {
     Quests(QuestBook),
     /// This player used an item; it and its group can be used again after this time.
     Used { item: i32, ms: f32 },
+    Forged(Forged),
+}
+
+/// What became of a piece of gear.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Forged {
+    pub item: i32,
+    /// The level it has now, or had when it broke.
+    pub upgrade: u8,
+    pub how: Forging,
+    /// What was left of it: items and how many.
+    pub parts: Vec<(i32, u32)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Forging {
+    Raised,
+    /// It did not work but is no worse.
+    Kept,
+    Fell,
+    Broke,
+    Dismantled,
 }
 
 /// Something in a bag, worn or lying in storage: one piece or a stack.
@@ -125,6 +153,15 @@ pub enum Repair {
 /// 32 places for each tab follow. What has a bag of its own there comes behind them here.
 pub const QUICK: Range<u16> = 3..9;
 pub const STORAGE: Range<u16> = 3000..3120;
+
+/// The safes one can have, from the first on: how many places, and what the next one costs. The places
+/// are the original's (code 00ca6e60). The prices are ours, as the original sold them for real money.
+pub const SAFES: [(u16, i64); 8] = [
+    (8, 20_000), (24, 40_000), (40, 80_000), (56, 160_000),
+    (72, 320_000), (88, 500_000), (104, 500_000), (120, 0),
+];
+/// In grams. Only the first safe has a limit.
+pub const SAFE_LOAD: f64 = 8000.0;
 
 pub fn places(tab: Tab) -> Range<u16> {
     match tab {
@@ -221,6 +258,8 @@ pub struct Sheet {
     pub tokens: u32,
     /// Victory points from fights between players.
     pub medals: u32,
+    /// Which of `SAFES` one has.
+    pub safe: u8,
     pub skills: Vec<(u16, u8)>,
     pub skill_points: u32,
     pub quests: Vec<QuestState>,

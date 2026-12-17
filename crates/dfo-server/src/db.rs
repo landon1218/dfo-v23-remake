@@ -41,6 +41,9 @@ pub struct Save {
     /// Victory points.
     #[serde(default)]
     pub medals: u32,
+    /// Which of the safes one has.
+    #[serde(default)]
+    pub safe: u8,
     #[serde(default)]
     pub skills: BTreeMap<u16, u8>,
     #[serde(default)]

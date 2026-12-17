@@ -24,7 +24,9 @@ mod skill;
 mod stackable;
 mod tables;
 mod things;
+mod scrap;
 mod tree;
+mod upgrade;
 mod voices;
 
 pub use action::{
@@ -49,6 +51,8 @@ pub use stackable::{Effect, Prices, Shop, Stackable};
 pub use tables::{Difficulty, MonsterBase, Tables};
 pub use things::{Dialog, End, Homing, Npc, Object, Pass, Speech};
 pub use tree::{Amount, Ask, Node, Tree};
+pub use scrap::Scraps;
+pub use upgrade::{Attempt, Failure, Raise, Upgrades};
 pub use voices::Voices;
 
 use anyhow::{Context, Result, bail};

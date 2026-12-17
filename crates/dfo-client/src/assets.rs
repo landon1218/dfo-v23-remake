@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use dfo_data::{
     Action, Ani, AudioTags, Character, Content, Dungeon, Episode, Equipment, Goods, GoodsList, GraphicEffect, List,
-    Monster, Npc, Object, Particle, Prices, Quest, QuestRules, Shop, Skill, Tables, Town, Voices, WorldMap, fill_image_name, normalize_job,
+    Monster, Npc, Object, Particle, Prices, Quest, QuestRules, Shop, Skill, Tables, Town, Upgrades, Voices, WorldMap, fill_image_name, normalize_job,
     quest_list,
 };
 use dfo_formats::{Packs, Script};
@@ -130,6 +130,7 @@ pub struct Assets {
     goods: GoodsList,
     shops: BTreeMap<i32, Shop>,
     pub prices: Prices,
+    pub upgrades: Upgrades,
     quest_files: List,
     pub quest_rules: QuestRules,
     pub episodes: Vec<Episode>,
@@ -171,6 +172,7 @@ impl Assets {
             goods: GoodsList::load(&content)?,
             shops: shops(&content)?,
             prices: Prices::load(&content)?,
+            upgrades: Upgrades::load(&content)?,
             quest_files: quest_list(&content)?,
             quest_rules: QuestRules::load(&content)?,
             episodes: Episode::list(&content)?,

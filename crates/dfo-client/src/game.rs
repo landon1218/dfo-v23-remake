@@ -11,8 +11,8 @@ use crate::{
 };
 use dfo_data::{Ani, Character, Effect, Goods, GraphicEffect, Stackable, Tab};
 use dfo_protocol::{
-    ActorCard, ActorFrame, Drop, Ending, Item, Look, Loot, PORT, Place, PlaceKind, Prize, QuestBook, Repair, Score,
-    Sheet, ToClient, ToServer,
+    ActorCard, ActorFrame, Drop, Ending, Forging, Item, Look, Loot, PORT, Place, PlaceKind, Prize, QuestBook, Repair, SAFE_LOAD, SAFES, STORAGE,
+    Score, Sheet, ToClient, ToServer,
     connect, receive, send,
 };
 use dfo_sim::{Control, Event, Id, Motion, Press, Show, Spark, State, Status};
@@ -207,7 +207,7 @@ impl INode2D for DfoGame {
         let (Some(assets), Some(stage)) = (self.assets.clone(), &self.stage) else { return };
         let camera = self.camera + self.effects.quake(self.clock);
         let mut painter = Painter::default();
-        stage.paint(&assets, &mut painter, camera, self.clock);
+        stage.paint(&assets, &mut painter, camera, self.clock, self.sheet.safe);
         self.paint_fighters(&assets, &mut painter, camera);
         self.paint_drops(&assets, &mut painter, camera);
         let hosts = self.hosts();
@@ -235,6 +235,11 @@ fn cooling(index: i32, goods: &Goods) -> (bool, i32) {
 
 fn shops_of(npc: &dfo_data::Npc) -> PackedInt32Array {
     npc.roles.iter().filter(|(role, _)| role.replace(' ', "") == "itemshop").map(|(_, shop)| *shop).collect()
+}
+
+/// What else somebody does for one; without spaces.
+fn roles_of(npc: &dfo_data::Npc) -> PackedStringArray {
+    npc.roles.iter().map(|(role, _)| GString::from(&role.replace(' ', ""))).collect()
 }
 
 fn class_name(class: &Character) -> GString {
@@ -542,6 +547,21 @@ impl DfoGame {
                 {
                     self.play_sound(sound.into());
                 }
+            }
+            ToClient::Forged(f) => {
+                let parts = f.parts.iter().map(|(item, count)| vdict! { "index" => *item, "count" => *count });
+                let how = match f.how {
+                    Forging::Raised => "raised",
+                    Forging::Kept => "kept",
+                    Forging::Fell => "fell",
+                    Forging::Broke => "broke",
+                    Forging::Dismantled => "dismantled",
+                };
+                let info = vdict! {
+                    "index" => f.item, "upgrade" => f.upgrade, "how" => how,
+                    "parts" => &parts.collect::<Array<VarDictionary>>(),
+                };
+                self.signals().forged().emit(&info);
             }
             ToClient::Gate(choices) => {
                 let list: Array<VarDictionary> = choices
@@ -942,6 +962,8 @@ impl DfoGame {
     #[signal]
     fn notice(text: GString);
     #[signal]
+    fn forged(what: VarDictionary);
+    #[signal]
     fn disconnected();
 
     /// Read the original client's data. Returns what went wrong, or nothing.
@@ -1175,6 +1197,42 @@ impl DfoGame {
     }
 
     #[func]
+    fn reinforce(&mut self, place: u16) {
+        self.tell(&ToServer::Reinforce { place });
+    }
+
+    #[func]
+    fn dismantle(&mut self, place: u16) {
+        self.tell(&ToServer::Dismantle { place });
+    }
+
+    /// From the bag into the safe or back.
+    #[func]
+    fn stow(&mut self, place: u16) {
+        self.tell(&ToServer::Stow { place });
+    }
+
+    #[func]
+    fn grow_safe(&mut self) {
+        self.tell(&ToServer::GrowSafe);
+    }
+
+    /// The places of the safe one has, and what the next one has and costs.
+    #[func]
+    fn safe(&self) -> VarDictionary {
+        let which = usize::from(self.sheet.safe).min(SAFES.len() - 1);
+        let next = SAFES.get(which + 1).map_or(0, |s| s.0);
+        let stored = self.sheet.bag.iter().filter(|(place, _)| STORAGE.contains(place));
+        let weigh = |i: &Item| Some(self.assets.as_ref()?.item(i.index)?.weight() * f64::from(i.count));
+        vdict! {
+            "which" => which as i32, "places" => SAFES[which].0, "next" => next, "price" => SAFES[which].1,
+            // Adding nothing up gives minus zero.
+            "first" => STORAGE.start, "weight" => stored.filter_map(|(_, i)| weigh(i)).sum::<f64>() + 0.0,
+            "most" => if which == 0 { SAFE_LOAD } else { 0.0 },
+        }
+    }
+
+    #[func]
     fn unequip(&mut self, slot: GString) {
         self.tell(&ToServer::Unequip { slot: slot.to_string() });
     }
@@ -1277,7 +1335,7 @@ impl DfoGame {
         }
         for p in &stage.people {
             let at = Vector2::new(p.pos[0], p.pos[1]) - camera - Vector2::new(0.0, p.height(assets) + 4.0);
-            add(&p.npc.name, at, "person");
+            add(p.label(), at, "person");
         }
         out
     }
@@ -1334,7 +1392,7 @@ impl DfoGame {
             let shops = shops_of(&p.npc);
             vdict! {
                 "index" => p.index, "name" => &GString::from(&p.npc.name), "at" => Vector2::new(p.pos[0], p.pos[1]),
-                "shops" => &shops,
+                "shops" => &shops, "roles" => &roles_of(&p.npc),
             }
         };
         people.map(one).collect()
@@ -1371,7 +1429,8 @@ impl DfoGame {
             .map(|d| d.lines.iter().map(line).collect::<Array<VarDictionary>>().to_variant())
             .collect();
         vdict! {
-            "index" => p.index, "name" => &GString::from(&p.npc.name), "speeches" => &speeches, "shops" => &shops,
+            "index" => p.index, "name" => &GString::from(&p.npc.name), "label" => &GString::from(p.label()), "speeches" => &speeches, "shops" => &shops,
+            "roles" => &roles_of(&p.npc), "small_face" => &self.icon(p.npc.small_face.as_ref()),
             "face" => &face, "greeting" => &GString::from(&p.npc.greeting), "dialogs" => &dialogs, "voice" => &GString::from(p.npc.voice.first().map_or("", |v| v.as_str())),
         }
     }
@@ -1470,6 +1529,37 @@ impl DfoGame {
     fn repair_cost(&self, index: i32, wear: u32, upgrade: u8) -> i64 {
         let Some((assets, goods)) = self.assets.as_ref().and_then(|a| Some((a, a.item(index)?))) else { return 0 };
         assets.prices.mend(&goods, wear, upgrade)
+    }
+
+    /// What it takes to bring it one level up, or nothing if that cannot be done.
+    #[func]
+    fn attempt(&self, index: i32, upgrade: u8) -> VarDictionary {
+        let found = self.assets.as_ref().and_then(|a| match &*a.item(index)? {
+            Goods::Equipment(e) => a.upgrades.next(e, upgrade),
+            Goods::Stackable(_) => None,
+        });
+        let Some(next) = found else { return VarDictionary::new() };
+        vdict! { "gold" => next.gold, "material" => next.material, "count" => next.count }
+    }
+
+    /// What so many levels add to it, by stat.
+    #[func]
+    fn raise(&self, index: i32, upgrade: u8) -> VarDictionary {
+        let mut out = VarDictionary::new();
+        let Some(goods) = self.assets.as_ref().and_then(|a| a.item(index)) else { return out };
+        let (Goods::Equipment(e), Some(assets)) = (&*goods, &self.assets) else { return out };
+        let r = assets.upgrades.raise(e, upgrade);
+        for (stat, more) in [
+            ("equipment physical attack", r.physical_attack),
+            ("equipment magical attack", r.magical_attack),
+            ("equipment physical defense", r.physical_defense),
+            ("equipment magical defense", r.magical_defense),
+        ] {
+            if more != 0 {
+                out.set(stat, more);
+            }
+        }
+        out
     }
 
     #[func]

@@ -63,6 +63,7 @@ struct Bot {
     dealt: usize,
     rooms: Vec<String>,
     quests: QuestBook,
+    forged: Vec<Forged>,
 }
 
 impl Bot {
@@ -90,6 +91,7 @@ impl Bot {
             dealt: 0,
             rooms: Vec::new(),
             quests: QuestBook::default(),
+            forged: Vec::new(),
         }
     }
 
@@ -139,6 +141,7 @@ impl Bot {
             ToClient::Said { from, text } => self.said.push(format!("{from}: {text}")),
             ToClient::Notice { text } => self.notices.push(text),
             ToClient::Used { item, ms } => self.used.push((item, ms)),
+            ToClient::Forged(what) => self.forged.push(what),
             ToClient::Quests(book) => self.quests = book,
             ToClient::Hello { .. } | ToClient::Welcome => {}
         }
@@ -562,6 +565,103 @@ fn shopping_repairing_and_drinking() {
     bot.send(ToServer::Discard { place: 9, count: 1 });
     bot.until("throw the other sword away", 5, |b| at(b, 9).is_none(), nothing);
     assert_eq!(bot.refused, ["There are no items available for repair."]);
+    server.stop();
+}
+
+#[test]
+fn reinforcing_dismantling_and_the_safe() {
+    const SWORD: i32 = 27900;
+    const COKE: i32 = 3171;
+    const POTION: i32 = 1001;
+    let (server, _database) = server_with("forge", |db| {
+        let account = db.register("robot", "hunter22").unwrap();
+        for (name, town, area) in [("AtKiri", 2, 0), ("AtRothon", 2, 1), ("AtSafe", 1, 1)] {
+            let save = format!(
+                r#"{{"name":"{name}","job":0,"exp":100000,"town":{town},"area":{area},"gold":5000000,
+                "bag":[[{SWORD},1],[{SWORD},1],[{COKE},1000],[{COKE},1000],[{POTION},30]]}}"#
+            );
+            db.create(account, &serde_json::from_str(&save).unwrap()).unwrap();
+        }
+    });
+    let nothing = |_: &Bot| Control::default();
+    let at = |b: &Bot, place: u16| b.sheet.bag.iter().find(|(p, _)| *p == place).map(|(_, i)| (i.index, i.count));
+    let begin = |who: &str| {
+        let mut bot = Bot::new(&server);
+        bot.send(ToServer::Login { name: "robot".into(), password: "hunter22".into() });
+        bot.until("log in", 5, |b| b.characters.len() == 3, nothing);
+        let id = bot.characters.iter().find(|c| c.name == who).unwrap().id;
+        bot.send(ToServer::Play { id });
+        bot.until("enter the game", 10, |b| b.me().is_some() && b.sheet.level > 0, nothing);
+        bot
+    };
+
+    // The first levels always work and make the sword stronger.
+    let mut kiri = begin("AtKiri");
+    let attack = |b: &Bot| b.sheet.bag.iter().find(|(p, _)| *p == 9).map(|(_, i)| i.upgrade);
+    for level in 1..=4 {
+        let (gold, cokes) = (kiri.sheet.gold, kiri.carries(COKE));
+        kiri.send(ToServer::Reinforce { place: 9 });
+        kiri.until("reinforce it", 5, |b| b.forged.len() == level && attack(b) == Some(level as u8), nothing);
+        assert_eq!(kiri.forged[level - 1].how, Forging::Raised);
+        println!("+{level} for {} gold and {} cokes", gold - kiri.sheet.gold, cokes - kiri.carries(COKE));
+        assert!(kiri.sheet.gold < gold && kiri.carries(COKE) < cokes);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    while at(&kiri, 9).is_some() {
+        let tries = kiri.forged.len();
+        assert!(tries < 500, "it never breaks: {seen:?}");
+        let before = attack(&kiri).unwrap();
+        kiri.send(ToServer::Reinforce { place: 9 });
+        kiri.until("reinforce it", 5, |b| b.forged.len() > tries, nothing);
+        let got = kiri.forged.last().unwrap().clone();
+        let now = if got.how == Forging::Broke { None } else { Some(got.upgrade) };
+        kiri.until("get the sheet", 5, |b| attack(b) == now, nothing);
+        match got.how {
+            Forging::Raised => assert_eq!(got.upgrade, before + 1),
+            Forging::Kept => assert_eq!(got.upgrade, before),
+            Forging::Fell => assert!(got.upgrade < before),
+            Forging::Broke => assert!(before >= 7 && !got.parts.is_empty(), "{got:?}"),
+            Forging::Dismantled => panic!("{got:?}"),
+        }
+        seen.insert(format!("{:?}", got.how));
+    }
+    println!("after {} tries: {seen:?}, {:?}", kiri.forged.len(), kiri.forged.last());
+    for (message, no) in [
+        (ToServer::Reinforce { place: 73 }, "Only equipment items can be Reinforced."),
+        (ToServer::Reinforce { place: 9 }, "There is nothing there."),
+        (ToServer::Dismantle { place: 10 }, "Nobody here does that."),
+        (ToServer::Stow { place: 10 }, "Your safe is not here."),
+        (ToServer::Move { from: 10, to: 3000, count: 1 }, "Your safe is not here."),
+    ] {
+        assert_eq!(kiri.told_no(message), no);
+    }
+    kiri.send(ToServer::Leave);
+
+    let mut rothon = begin("AtRothon");
+    rothon.send(ToServer::Dismantle { place: 9 });
+    rothon.until("take it apart", 5, |b| at(b, 9).is_none(), nothing);
+    let parts = rothon.forged[0].parts.clone();
+    println!("a sword is {parts:?}");
+    assert!(parts.iter().all(|(item, count)| rothon.carries(*item) >= *count));
+    rothon.send(ToServer::Leave);
+
+    let mut safe = begin("AtSafe");
+    safe.send(ToServer::Stow { place: 9 });
+    safe.send(ToServer::Move { from: 41, to: 3007, count: 10 });
+    safe.until("put them in", 5, |b| at(b, 3007).is_some(), nothing);
+    assert_eq!([9, 3000, 41, 3007].map(|p| at(&safe, p)), [None, Some((SWORD, 1)), Some((POTION, 20)), Some((POTION, 10))]);
+    assert_eq!(safe.told_no(ToServer::Move { from: 41, to: 3008, count: 1 }), "It cannot lie there.");
+    let gold = safe.sheet.gold;
+    safe.send(ToServer::GrowSafe);
+    safe.until("get a larger one", 5, |b| b.sheet.safe == 1, nothing);
+    assert_eq!(gold - safe.sheet.gold, 20_000);
+    safe.send(ToServer::Move { from: 41, to: 3008, count: 1 });
+    safe.send(ToServer::Sort { first: 3000 });
+    safe.until("tidy it", 5, |b| at(b, 3001).is_some() && at(b, 3007).is_none(), nothing);
+    safe.send(ToServer::Stow { place: 3000 });
+    safe.send(ToServer::Stow { place: 3001 });
+    safe.until("take all out", 5, |b| b.sheet.bag.iter().all(|(p, _)| *p < 3000), nothing);
+    assert_eq!(safe.carries(POTION), 30);
     server.stop();
 }
 

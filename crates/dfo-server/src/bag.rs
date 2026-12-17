@@ -201,6 +201,45 @@ impl Bag {
         Ok(())
     }
 
+    /// What lies in the safe, in grams.
+    pub fn stored_weight(&self, store: &Store) -> f64 {
+        let stored = self.items.range(STORAGE).map(|(_, i)| i);
+        stored.filter_map(|i| Some(store.get(i.index).ok()?.weight() * f64::from(i.count))).sum()
+    }
+
+    /// Bring all that lies at `place` into the safe, which has `size` places, or out of it.
+    pub fn stow(&mut self, store: &Store, place: u16, size: u16) -> Result<()> {
+        let item = *self.items.get(&place).context("There is nothing there.")?;
+        let goods = store.get(item.index)?;
+        if STORAGE.contains(&place) {
+            ensure!(self.room(store, item.index)? >= item.count, "Your bag is full.");
+            self.items.remove(&place);
+            return self.add(store, item);
+        }
+        ensure!(goods.tab() != Tab::Quest, "Quest items cannot be stored in safes.");
+        let (limit, shelf) = (goods.stack_limit(), STORAGE.start..STORAGE.start + size);
+        let room = |p: u16| match self.items.get(&p) {
+            None => limit,
+            Some(there) if there.index == item.index => limit.saturating_sub(there.count),
+            Some(_) => 0,
+        };
+        ensure!(shelf.clone().map(room).sum::<u32>() >= item.count, "Your safe is full.");
+        self.items.remove(&place);
+        // Onto stacks of the same first.
+        let (stacks, free): (Vec<u16>, Vec<u16>) = shelf.partition(|p| self.items.contains_key(p));
+        let mut left = item.count;
+        for p in stacks.into_iter().chain(free) {
+            let there = self.items.entry(p).or_insert(Item { count: 0, ..item });
+            if there.index == item.index {
+                let more = limit.saturating_sub(there.count).min(left);
+                there.count += more;
+                left -= more;
+            }
+        }
+        self.items.retain(|_, i| i.count > 0);
+        Ok(())
+    }
+
     /// Join stacks and close gaps in one tab, best things first.
     pub fn sort(&mut self, store: &Store, first: u16) -> Result<()> {
         let tab = tab_at(first).or(STORAGE.contains(&first).then_some(STORAGE)).context("There is no such tab.")?;
@@ -310,6 +349,21 @@ mod tests {
         }
         b.shift(&STORE, 9, STORAGE.start, 1).unwrap();
         assert_eq!(b.carried().count(), 4);
+    }
+
+    #[test]
+    fn the_safe_takes_and_gives_back() {
+        let first = STORAGE.start;
+        let mut b = bag(&[(9, SWORD, 1), (41, POTION, 600), (73, CUBE, 5), (first, POTION, 700), (first + 1, SWORD, 1)]);
+        b.stow(&STORE, 41, 3).unwrap();
+        assert_eq!(lies(&b)[2..], [(first, POTION, 1000), (first + 1, SWORD, 1), (first + 2, POTION, 300)]);
+        assert!(b.stow(&STORE, 9, 3).is_err(), "there are only three places");
+        b.stow(&STORE, 73, 8).unwrap();
+        assert!(b.stored_weight(&STORE) > 0.0 && b.count(CUBE) == 0);
+        b.stow(&STORE, first, 8).unwrap();
+        b.stow(&STORE, first + 2, 8).unwrap();
+        assert_eq!(b.count(POTION), 1300);
+        assert_eq!(b.items.range(STORAGE).count(), 2);
     }
 
     #[test]

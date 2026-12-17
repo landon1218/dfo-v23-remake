@@ -81,7 +81,7 @@ impl Game {
     }
 
     /// Whether this can be taken along; the error is for the player.
-    fn can_carry(&self, conn: Conn, goods: &Goods, index: i32, count: u32) -> Result<()> {
+    pub(super) fn can_carry(&self, conn: Conn, goods: &Goods, index: i32, count: u32) -> Result<()> {
         let room = self.playing(conn)?.save.bag.room(&self.store, index)?;
         ensure!(room >= count, "Your bag is full.");
         let [now, most] = self.load(conn)?;
@@ -135,8 +135,18 @@ impl Game {
     }
 
     pub(super) fn shift(&mut self, conn: Conn, from: u16, to: u16, count: u32) -> Result<()> {
-        // Storage opens at its keeper, who is still to come.
-        ensure!(!STORAGE.contains(&from) && !STORAGE.contains(&to), "The storage is closed.");
+        if STORAGE.contains(&from) || STORAGE.contains(&to) {
+            let size = self.safe(conn)?;
+            let item = *self.playing(conn)?.save.bag.items.get(&from).context("There is nothing there.")?;
+            ensure!(!STORAGE.contains(&to) || to < STORAGE.start + size, "It cannot lie there.");
+            if !STORAGE.contains(&from) {
+                self.safe_holds(conn, item.index, count)?;
+            } else if !STORAGE.contains(&to) {
+                let [now, most] = self.load(conn)?;
+                let over = now + self.store.get(item.index)?.weight() * f64::from(count) - most;
+                ensure!(over <= 0.0, "Your Inventory Weight exceeds the limit by {:.3}kg.", over / 1000.0);
+            }
+        }
         let store = self.store.clone();
         self.playing_mut(conn)?.save.bag.shift(&store, from, to, count)?;
         self.send_sheet(conn);
@@ -144,6 +154,9 @@ impl Game {
     }
 
     pub(super) fn sort(&mut self, conn: Conn, first: u16) -> Result<()> {
+        if STORAGE.contains(&first) {
+            self.safe(conn)?;
+        }
         let store = self.store.clone();
         self.playing_mut(conn)?.save.bag.sort(&store, first)?;
         self.send_sheet(conn);
@@ -368,7 +381,9 @@ impl Game {
         for item in save.worn.values() {
             let e = self.store.equipment(item.index)?;
             if e.durability == 0 || item.wear < e.durability {
-                sound.push((*e).clone());
+                let mut piece = (*e).clone();
+                self.upgrades.apply(&mut piece, item.upgrade);
+                sound.push(piece);
             }
         }
         Ok(sound)

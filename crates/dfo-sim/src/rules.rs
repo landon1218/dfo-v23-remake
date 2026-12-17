@@ -62,6 +62,9 @@ pub struct Stats {
     pub magical_attack: (f32, f32),
     pub physical_defense: f32,
     pub magical_defense: f32,
+    /// Percent of damage that does not get through at all, from reinforced gear.
+    pub physical_cut: f32,
+    pub magical_cut: f32,
     pub physical_critical: f32,
     pub magical_critical: f32,
     /// Level of the weapon, which sets how much damage varies.
@@ -172,16 +175,16 @@ pub fn damage(info: &AttackInfo, boost: Boost, from: &Stats, to: &Stats, rng: &m
     let spread = if info.kind == HitKind::IgnoreDefense { amount * 0.07 } else { 3.0 + 0.28 * grade as f32 };
     amount += rng.between(-spread, spread);
     if info.kind != HitKind::IgnoreDefense {
-        let (toughness, defense) = match info.kind {
-            HitKind::Magical => (to.spirit, to.magical_defense),
-            _ => (to.vitality, to.physical_defense),
+        let (toughness, defense, cut) = match info.kind {
+            HitKind::Magical => (to.spirit, to.magical_defense, to.magical_cut),
+            _ => (to.vitality, to.physical_defense, to.physical_cut),
         };
         let reduced = if defense < 0.0 && from.level < 10 {
             defense * 0.0025
         } else {
             defense / (defense + 200.0 * from.level as f32).max(1.0)
         };
-        amount = amount * (1.0 - reduced) - toughness / 5.0;
+        amount = amount * (1.0 - reduced - cut * 0.01) - toughness / 5.0;
     }
     amount += power / 3.0 + (info.absolute_damage + boost.add) * bonus;
     amount = amount.max(0.0);

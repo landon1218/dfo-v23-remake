@@ -152,6 +152,10 @@ func placed(info: Dictionary) -> void:
 			visiting = true
 			await begin_story()
 			visiting = false
+		if main.options.has("forge") and not over:
+			over = true
+			await forging(main.options["forge"])
+			end(true, "done forging")
 		if main.options.has("shop") and not over:
 			over = true
 			await shopping()
@@ -336,6 +340,99 @@ func visit(npc: int, area: int) -> void:
 
 
 ## Linus stands in the middle of Elvenguard: talk to him, sell and buy something, and repair everything.
+## Walk to whoever has this role in this part of town.
+func walk_to_role(role: String) -> Dictionary:
+	var hud: Control = main.screen
+	var began := clock
+	while hud.someone().is_empty() or not hud.someone().roles.has(role):
+		await get_tree().process_frame
+		var now := game.vitals()
+		var those := game.people().filter(func(p): return p.roles.has(role))
+		if now and those:
+			# In front of them, as they may stand where one cannot walk.
+			go(Vector2(now.x, now.y), those[0].at + Vector2(0, 40), 8.0)
+		if clock > began + 40:
+			await end(false, "found nobody for " + role)
+			return {}
+	game.steer(0, 0, false)
+	return hud.someone()
+
+
+## What works on one's things: `reinforce`, `dismantle` or the `safe`.
+func forging(what: String) -> void:
+	var hud: Control = main.screen
+	var roles := {"reinforce": "upgradeitem", "dismantle": "disjointitem", "safe": "itemstorage"}
+	var person := await walk_to_role(roles[what])
+	if not person:
+		return
+	if what == "safe":
+		await fill_safe()
+		return
+	hud.talk.open(person)
+	await wait(0.3)
+	await shoot("talk")
+	hud.talk.hide()
+	hud.forge.open(person, what)
+	await wait(0.4)
+	await shoot("machine")
+	for i in 3:
+		var cell: Control = hud.bag.cells[0]
+		if not cell.item:
+			break
+		show_card(cell)
+		await wait(0.2)
+		if i == 0:
+			await shoot("card")
+		hud.forge.take(cell)
+		await wait(0.2)
+		if i == 0:
+			await shoot("question")
+		await answer()
+		for shot in 4 if i == 0 else 0:
+			await wait(0.4 if what == "dismantle" else 1.45)
+			await shoot("running")
+		while hud.forge.place >= 0:
+			await get_tree().process_frame
+		await wait(0.5)
+		await shoot("result")
+		var result := hud.get_node_or_null("Forged")
+		print("forged: ", result.what if result else "nothing", " gold ", game.sheet().gold)
+		if result:
+			result.queue_free()
+		await wait(0.2)
+
+
+func fill_safe() -> void:
+	var hud: Control = main.screen
+	hud.safe.open()
+	await wait(0.3)
+	await shoot("safe")
+	for tab in 3:
+		hud.bag.turn(0, tab, 0)
+		await wait(0.1)
+		hud.bag.use(hud.bag.cells[0])
+		await wait(0.4)
+	show_card(hud.safe.cells[0])
+	await wait(0.2)
+	await shoot("stored")
+	for i in 7:
+		hud.safe.grow_safe()
+		await wait(0.2)
+		if i == 0:
+			await shoot("question")
+		await answer()
+		await wait(0.4)
+		await shoot("safe")
+		print("safe: ", game.safe(), " gold ", game.sheet().gold)
+	hud.safe.cells[0].used.emit()
+	await wait(0.4)
+	print("left in it: ", game.sheet().bag.keys().filter(func(p): return p >= game.safe().first).size())
+	hud.safe.first_row = 99
+	hud.safe.first_row = hud.safe.rows - 7
+	hud.safe.fill()
+	await shoot("scrolled")
+
+
 func shopping() -> void:
 	var hud: Control = main.screen
 	var began := clock
@@ -486,7 +583,7 @@ func go(me: Vector2, to: Vector2, near: float) -> void:
 	var y := int(signf(way.y)) if absf(way.y) > near else 0
 	# Slide along whatever is in the way.
 	if clock - last_moved > 0.5:
-		y = 1 if fmod(clock, 2.0) < 1.0 else -1
+		y = 1 if fmod(clock, 6.0) < 3.0 else -1
 	game.steer(x, y, true)
 	running = true
 

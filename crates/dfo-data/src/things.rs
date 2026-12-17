@@ -84,8 +84,10 @@ impl Npc {
         let text = |t: Option<&Token>| t.and_then(|t| content.display(t)).unwrap_or_default();
         let speech = |tokens: &[Token]| {
             let number = |i: usize| tokens.get(i).and_then(Token::as_i64).map(|v| v as i32);
-            let title = text(tokens.get(3));
-            Some(Speech { index: number(0)?, levels: (number(1)?, number(2)?), title, text: text(tokens.get(4)) })
+            let (title, words) = (text(tokens.get(3)), text(tokens.get(4)));
+            // A few old ones are for one class and have no words.
+            (!words.is_empty()).then_some(())?;
+            Some(Speech { index: number(0)?, levels: (number(1)?, number(2)?), title, text: words })
         };
         let roles = s.block("role").unwrap_or_default();
         Ok(Self {

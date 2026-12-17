@@ -17,7 +17,7 @@ var game: DfoGame
 var item := {}
 ## The place in the bag, the slot it is worn in, or the number of the shelf in a shop.
 var place: Variant
-## Which window it belongs to: `bag`, `worn`, `shop` or `reward`.
+## Which window it belongs to: `bag`, `worn`, `quick`, `shop`, `safe` or `reward`.
 var kind := "bag"
 ## More lines for its card: a function that gets the item.
 var more := Callable()

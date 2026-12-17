@@ -4,6 +4,8 @@ extends Control
 const Art = preload("res://ui/art.gd")
 const Bag = preload("res://ui/bag.gd")
 const Cell = preload("res://ui/item_cell.gd")
+const Forge = preload("res://ui/forge.gd")
+const Safe = preload("res://ui/safe.gd")
 const Shop = preload("res://ui/shop.gd")
 const Skills = preload("res://ui/skills.gd")
 const DungeonSelect = preload("res://ui/dungeon_select.gd")
@@ -49,6 +51,8 @@ var captions := Captions.new()
 var score := Score.new()
 var bag := Bag.new()
 var shop := Shop.new()
+var forge := Forge.new()
+var safe := Safe.new()
 var skills := Skills.new()
 var talk := Talk.new()
 var quest := Quest.new()
@@ -82,11 +86,11 @@ func _ready() -> void:
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	add_child(hint)
 	chat.position = Vector2(4, 290)
-	for window in [chat, bag, shop, skills, quests, talk, quest]:
+	for window in [chat, bag, shop, forge, safe, skills, quests, talk, quest]:
 		window.hud = self
 		window.game = game
 		add_child(window)
-	for window in [bag, shop, skills, quests, talk, quest]:
+	for window in [bag, shop, forge, safe, skills, quests, talk, quest]:
 		window.hide()
 	cover.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cover.hide()
@@ -175,6 +179,8 @@ func placed(info: Dictionary) -> void:
 	talk.hide()
 	quest.hide()
 	shop.hide()
+	forge.hide()
+	safe.hide()
 	minimap.placed(game, info)
 	if entering or not info.has("dungeon"):
 		score.reset()
@@ -212,6 +218,7 @@ func show_sheet(sheet: Dictionary) -> void:
 		else:
 			draw_slots()
 	bag.show_sheet(sheet)
+	safe.show_sheet()
 	for cell in quick:
 		cell.put(sheet.bag.get(cell.place, {}))
 	skills.show_sheet(sheet)
@@ -265,7 +272,7 @@ func _process(_delta: float) -> void:
 		revive.queue_free()
 		revive = null
 	var person := someone()
-	hint.text = "" if person.is_empty() or talk.visible else "%s  [Space]" % person.name
+	hint.text = "" if person.is_empty() or talk.visible else "%s  [Space]" % person.label
 	steer()
 
 
@@ -350,7 +357,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	elif key == KEY_SPACE:
 		var person := someone()
 		if not person.is_empty():
-			talk.open(person)
+			if person.roles.has("itemstorage"):
+				safe.open()
+			else:
+				talk.open(person)
 	elif key in [KEY_ENTER, KEY_KP_ENTER]:
 		chat.begin()
 	else:
@@ -369,7 +379,7 @@ func escape() -> void:
 	if dungeon_select:
 		dungeon_select.close()
 		return
-	for window in [talk, quest, shop, bag, quests, skills]:
+	for window in [talk, quest, shop, forge, safe, bag, quests, skills]:
 		if window.visible:
 			window.hide()
 			return
@@ -439,7 +449,7 @@ func show_result(ending: Dictionary) -> void:
 
 
 func show_after(screen: Control, ending: Dictionary, then: Callable) -> void:
-	for window in [bag, shop, skills, quests, talk, quest]:
+	for window in [bag, shop, forge, safe, skills, quests, talk, quest]:
 		window.hide()
 	result = screen
 	screen.game = game

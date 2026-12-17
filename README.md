@@ -26,10 +26,10 @@ Space talk, I bag, K skills, Q quests, Enter chat, Esc menu.
 
 ## How far it is
 Working: accounts and all six classes' basic fighting, the towns, dungeons with the original's
-monsters, scoring, reward cards, shops, items, equipment and about 1,000 quests. One dungeon,
+monsters, scoring, reward cards, shops, items, equipment, reinforcing, the safe and about 1,000 quests. One dungeon,
 Lorien Forest, has been tested from start to end; the others load but have not been played through.
 
-Still to come: most skills, sub-classes and awakening, upgrading and storage, parties, guilds, PvP.
+Still to come: most skills, sub-classes and awakening, parties, guilds, PvP.
 
 `docs/PARITY.md` lists every rule taken from the original, with its source, and every guess.
 

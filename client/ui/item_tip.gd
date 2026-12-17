@@ -82,7 +82,7 @@ static func card(item: Dictionary, more := []) -> Control:
 			row(box, "%s Only" % job, "", Color.WHITE if info.suits else RED)
 	if info.has("stats"):
 		gap(box)
-		stats(box, info.stats)
+		stats(box, info.stats, Art.game.raise(item.index, upgrade))
 	if info.get("does", []):
 		gap(box)
 		row(box, "< Effect >", "", BLUE)
@@ -141,19 +141,22 @@ static func pace(speed: float) -> String:
 	return "Slow" if speed > -100 else "Very Slow"
 
 
-static func stats(box: Control, values: Dictionary) -> void:
+## `raised` is what reinforcing added.
+static func stats(box: Control, values: Dictionary, raised := {}) -> void:
 	for i in STATS.size():
 		var stat: Array = STATS[i]
-		if not values.has(stat[0]):
+		var more: int = raised.get(stat[0], 0)
+		if not values.has(stat[0]) and not more:
 			continue
-		var value: Variant = values[stat[0]]
+		var value: Variant = values.get(stat[0], 0.0)
+		value += Vector2(more, more) if value is Vector2 else float(more)
 		var text := ""
 		if value is Vector2 and value.x != value.y:
 			text = "+%s - %s" % [plain(value.x), plain(value.y)]
 		else:
 			var number: float = (value.x if value is Vector2 else value) / stat[2]
 			text = ("+" if number >= 0 else "") + plain(number)
-		row(box, stat[1] % text, "", Color.WHITE if i < OWN else LIME)
+		row(box, stat[1] % text, "(+%d)" % more if more else "", Color.WHITE if i < OWN else LIME, Art.GOLD)
 
 
 static func plain(number: float) -> String:

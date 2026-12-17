@@ -302,6 +302,27 @@ shoes (5,78), belt (37,78), bracelet (143,46), necklace (175,46), ring (207,46).
 Seven places in a row, -1 leaves a gap. Who keeps a shop stands in the person's `[role] `[item shop]` N`; the shop's
 own `[npc]` is wrong for shops 15, 21 and 28. Only weapon shops repair. Delilah (shop 1000) comes after a boss.
 
+### Reinforcing (code 008487a0, 0045d860, 008fdc40, 0094ecb0; data `etc/upgrade.etc`)
+- `[table]`, ten numbers for each level: weapons; armour, flat and percent; jewels, flat and percent;
+  failures out of 100,000; what failing does (1 nothing, 2 falls, 3 breaks); levels lost; the material
+  (3171, Ryan Cokes) and how many. Going from +n to +n+1 uses row n; a +n piece is worth row n-1.
+- It never fails up to +4, then 20% of the time for +5 rising to 50% for +10. From +11 on it breaks.
+- Worth: `(grade / [level] + 1) * number of the row * [stat weights by rarity]`. Weapons: times the
+  class's `[upgrade weapon attack power rate]` by kind of weapon, and only for the kinds of attack the
+  weapon has. Armour adds physical defense, jewels magical; both also take off a percentage of damage.
+- Gold: `int(int([cost][grade] * [type][kind]) * [cost weights by rarity])`. Titles cannot be reinforced.
+- Everyone hears of attempts from `[notice]`, +12, on.
+- Kiri does it (`[upgrade item]`). The machine takes 5.9 s: lights that blink twice as fast each second
+  for four, 0.1 s of rising flash, 0.3 s of white, 1.5 s of fading.
+
+### Dismantling (code 008fda00, 008feed0; data `etc/disjoint.etc`)
+Loton and Melvin do it (`[disjoint item]`); it takes 2 s. Titles 26070 to 26074 cannot be taken apart.
+A piece that breaks while being reinforced leaves the same things behind.
+
+### The safe (code 00991f00, 00ca6e60; `interface/storage2.img`)
+8, 24, 40, 56, 72, 88, 104 or 120 places. The first holds 8 kg, the others any weight. The chest
+(`[item storage]`) stands in every town's gate room and looks like the safe one has. No quest items.
+
 ## Quests (code 00541780, 00542120, 00496890, 00905d00; data `quest/`)
 - 1,407 quests, of which 1,016 can still be had; `[exposed by npc] 0` marks withdrawn ones and
   `[event]` those of events. Ten at once. Daily ones once a day.
@@ -369,11 +390,15 @@ These work but did not come from the original. Replace them when the real rule i
 | Quest items | What monsters have for a quest falls like other loot, but only its owner sees it |
 | Dungeons | One whose quest has been withdrawn is shown to everyone |
 | Doors, pickup | How close one must stand; the attack key picks things up |
+| Reinforcing | Common and uncommon things break from +8 on (`[destroy level by rarity]`) |
+| Dismantling | Clear cubes: what a shop would pay / 150, times the rarity's number in `[cube creation const]`, at least one. Out of 1000, `grade / [additional result const]` chances of something more |
+| Larger safes | Cost 20,000 to 500,000 Gold, a hundred times what they cost in the original's cash shop |
 | Champions | No stronger than ordinary monsters |
 
 ## Not yet recovered
 - Critical multiplier value (its writer was not found), hit stop.
 - What monsters do as they die (their third tree), and monsters written in code instead of scripts.
+- Amplifying (`etc/amplifyupgrade.etc`), sealing, and what `[disjoint]` in `etc/upgrade.etc` gives for high levels.
 - How equipment weight changes move speed.
 - Computer-controlled players (`aicharacter/`), whom about 30 quests want beaten or saved.
 - Goals for duels (`pvp rank`); quests for creatures, and those that need dungeons this version lacks.

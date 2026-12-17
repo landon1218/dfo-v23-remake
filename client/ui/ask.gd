@@ -23,21 +23,26 @@ static func about(on: Node, words_for: Callable, do: Callable, up_to := 1, first
 
 func _ready() -> void:
 	add_to_group("questions")
-	size = Vector2(260, 118 if most == 1 else 142)
-	position = Vector2(190, 130)
+	text.text = words.call(chosen())
+	text.custom_minimum_size.x = 232
 	text.size = Vector2(232, 60)
 	text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	text.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	add_child(text)
+	# Long questions need more room.
+	var more := maxi(text.get_line_count() - 4, 0) * 15
+	size = Vector2(260, (118 if most == 1 else 142) + more)
+	position = Vector2(190, 130 - floorf(more / 2.0))
+	text.size.y = 60 + more
 	if most > 1:
-		number.position = Vector2(80, 86)
+		number.position = Vector2(80, 86 + more)
 		number.size = Vector2(60, 20)
 		number.alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		number.max_length = 4
 		number.text_changed.connect(func(_text): refresh())
 		add_child(number)
-		var all := Art.button("All", Vector2(146, 85), 40)
+		var all := Art.button("All", Vector2(146, 85 + more), 40)
 		all.pressed.connect(func():
 			number.text = str(most)
 			refresh())

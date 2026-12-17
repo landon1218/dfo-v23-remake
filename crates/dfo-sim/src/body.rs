@@ -424,6 +424,8 @@ impl Library {
             magical_attack: swing("equipment magical attack"),
             physical_defense: get("equipment physical defense"),
             magical_defense: get("equipment magical defense"),
+            physical_cut: get("physical damage cut"),
+            magical_cut: get("magical damage cut"),
             physical_critical: get("physical critical hit"),
             magical_critical: get("magical critical hit"),
             weapon_level: weapon.map_or(0, |w| w.grade),
@@ -493,6 +495,8 @@ impl Library {
             attack_speed: 1000.0,
             cast_speed: 1000.0,
             weight: 60_000.0,
+            physical_cut: 0.0,
+            magical_cut: 0.0,
             carries: 0.0,
             ..Stats::default()
         };
@@ -622,6 +626,8 @@ impl Library {
             hit_recovery: (own("hit recovery", 0.0) + hard.add_hit_recovery) as f32,
             jump_power: own("jump power", 0.0) as f32,
             weight: own("weight", 60_000.0) as f32,
+            physical_cut: 0.0,
+            magical_cut: 0.0,
             carries: 0.0,
         }
     }
