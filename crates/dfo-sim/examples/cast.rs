@@ -11,7 +11,9 @@
 //! dash=250      run first, attack after so many ms and use the skill 250 ms later
 //! air=200       jump first and use the skill after so many ms
 //! first=169:150  use that skill first and this one so many ms later
-//! foe=300,600    someone in front strikes back then
+//! foe=300,600    someone in front strikes back then; foe_at=50 says how far in front it stands
+//! down=yes      the dummies begin lying on the ground
+//! firm=yes      the dummies neither reel nor move when struck
 //! never=yes     do not use the skill, only know it
 //! ms=4000       how long to look
 //! show=yes      tell everything that happens
@@ -43,7 +45,8 @@ fn main() -> anyhow::Result<()> {
     };
     let kind = one("weapon", 0.0) as u32;
     let gear = content.list("equipment/equipment.usa.lst")?;
-    let folder = format!("character/{class}/weapon/");
+    // The female Gunner carries the Gunner's weapons.
+    let folder = format!("character/{}/weapon/", if class == "at gunner" { "gunner" } else { &class });
     let char = one("char", 50.0) as u32;
     let own = gear.values().map(|f| f.to_lowercase()).filter(|f| f.contains(&folder));
     let own =
@@ -82,10 +85,16 @@ fn main() -> anyhow::Result<()> {
             room.add(target);
             let target = room.actors.get_mut(&id).expect("just added");
             (target.stats.hp_max, target.hp) = (1e7, 1e7);
+            if given.contains_key("down") {
+                target.lie_down();
+            }
+            if given.contains_key("firm") {
+                target.shield_for(dfo_data::DamageType::SuperArmor, 1e9);
+            }
         }
         let foe = 100;
         if given.contains_key("foe") {
-            let mut other = Actor::new(foe, 1, body.clone(), [1050.0, 298.0, 0.0]);
+            let mut other = Actor::new(foe, 1, body.clone(), [1000.0 + one("foe_at", 50.0), 298.0, 0.0]);
             (other.left, other.weapon_hit) = (true, body.weapon_hit.clone());
             room.add(other);
         }
@@ -166,7 +175,13 @@ fn main() -> anyhow::Result<()> {
         missing.sort();
         missing.dedup();
         let total: f32 = hits.iter().map(|h| h.2).sum();
-        let first = hits.iter().take(14).map(|(ms, to, n)| format!("{ms}:{to}:{n:.0}")).collect::<Vec<_>>().join(" ");
+        // The first fourteen and the last four.
+        let one = |(ms, to, n): &(_, _, f32)| format!("{ms}:{to}:{n:.0}");
+        let mut first = hits.iter().take(14).map(one).collect::<Vec<_>>().join(" ");
+        if hits.len() > 14 {
+            let last: Vec<_> = hits.iter().skip(14.max(hits.len().saturating_sub(4))).map(one).collect();
+            first = format!("{first} .. {}", last.join(" "));
+        }
         let stages: Vec<String> = seen
             .iter()
             .filter(|(_, s, _)| matches!(s, State::Skill(..)))

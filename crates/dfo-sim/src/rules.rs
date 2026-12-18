@@ -1,7 +1,7 @@
 //! The original's combat arithmetic. Sources are in `docs/PARITY.md`.
 
 use crate::status::Status;
-use dfo_data::{AttackInfo, Element, HitKind};
+use dfo_data::{AttackInfo, Element, HitKind, Reaction};
 
 pub const GRAVITY: f32 = 1500.0;
 /// Percent chance every attack starts with.
@@ -71,6 +71,10 @@ pub struct Stats {
     pub weapon_level: u32,
     /// Fire, water, dark, light.
     pub resistance: [f32; 4],
+    /// Percent more damage by blows of each element, in the same order.
+    pub element_damage: [f32; 4],
+    /// What blows of the weapon are made of while a skill says so: 1 fire, 2 water, 3 dark, 4 light, 0 the weapon's own.
+    pub weapon_element: f32,
     /// Percent off the chance of each status effect, in the order of `Status::ALL`.
     pub tolerance: [f32; Status::ALL.len()],
     pub move_speed: f32,
@@ -94,6 +98,15 @@ pub struct Stats {
     /// Percent more experience.
     pub learning: f32,
     pub hit_recovery: f32,
+    /// Percent longer that those struck reel.
+    pub stun_given: f32,
+    /// What the Gunner's skills change about the gun in hand: percent less wait between shots, percent faster
+    /// reloading and drawing, more piercing (as the gun's own number), and more shots in a jump.
+    pub gun_delay: f32,
+    pub gun_reload: f32,
+    pub gun_draw: f32,
+    pub gun_piercing: f32,
+    pub jump_shots: f32,
     pub jump_power: f32,
     pub weight: f32,
     /// How much one can carry, in grams.
@@ -136,6 +149,17 @@ impl Stats {
             "dark resistance" | "dark element" => on(&mut self.resistance[2]),
             "light resistance" | "light element" => on(&mut self.resistance[3]),
             "all elemental resistance" | "all element" => self.resistance.iter_mut().for_each(on),
+            "fire damage" => on(&mut self.element_damage[0]),
+            "water damage" => on(&mut self.element_damage[1]),
+            "dark damage" => on(&mut self.element_damage[2]),
+            "light damage" => on(&mut self.element_damage[3]),
+            "weapon element" => self.weapon_element = amount,
+            "stun given" => on(&mut self.stun_given),
+            "gun delay" => on(&mut self.gun_delay),
+            "gun reload" => on(&mut self.gun_reload),
+            "gun draw" => on(&mut self.gun_draw),
+            "gun piercing" => on(&mut self.gun_piercing),
+            "jump shots" => on(&mut self.jump_shots),
             "move speed" => on(&mut self.move_speed),
             "attack speed" => on(&mut self.attack_speed),
             "cast speed" => on(&mut self.cast_speed),
@@ -187,6 +211,11 @@ pub struct Damage {
 }
 
 pub fn damage(info: &AttackInfo, boost: Boost, from: &Stats, to: &Stats, rng: &mut Rng) -> Damage {
+    // Reaching out for someone does no harm yet.
+    let strength = info.damage + info.absolute_damage + boost.add;
+    if strength == 0.0 && !info.weapon_damage && info.reaction == Reaction::None {
+        return Damage { amount: 0.0, critical: false };
+    }
     // Power, weapon, critical, toughness and defense; "ignore defense" hits use few of them.
     let (power, (low, high), crit) = match info.kind {
         HitKind::Physical => (from.strength, from.physical_attack, from.physical_critical),
@@ -207,7 +236,7 @@ pub fn damage(info: &AttackInfo, boost: Boost, from: &Stats, to: &Stats, rng: &m
         Element::Light => Some(3),
     };
     if let Some(e) = element {
-        amount *= (105.0 - to.resistance[e]) * 0.01;
+        amount *= (105.0 - to.resistance[e]) * 0.01 * (1.0 + from.element_damage[e] * 0.01);
     }
     let grade = if info.weapon_damage { from.weapon_level } else { from.level };
     let spread = if info.kind == HitKind::IgnoreDefense { amount * 0.07 } else { 3.0 + 0.28 * grade as f32 };
@@ -226,7 +255,7 @@ pub fn damage(info: &AttackInfo, boost: Boost, from: &Stats, to: &Stats, rng: &m
         };
         amount = amount * (1.0 - reduced - cut * 0.01) - toughness / 5.0;
     }
-    amount += power / 3.0 + (info.absolute_damage + boost.add) * bonus;
+    amount += power / 3.0 + info.absolute_damage * bonus + boost.add;
     amount = amount.max(0.0);
     let critical = rng.percent(BASE_CRITICAL + info.critical + crit);
     if critical {

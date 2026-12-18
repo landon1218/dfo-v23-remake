@@ -150,6 +150,12 @@ impl Room {
                 by: Some(id),
                 shot: None,
             };
+            // Double Throw: a second one follows the first, a little higher.
+            if a.named.contains_key("double throw") {
+                let mut second = first.clone();
+                (second.ms, second.pos[2]) = (100.0, second.pos[2] + 12.0);
+                self.throw_out(&particle, second);
+            }
             self.throw_out(&particle, first);
         }
     }

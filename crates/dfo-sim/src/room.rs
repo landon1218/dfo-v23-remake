@@ -8,7 +8,7 @@ use crate::{
     gear::Blow,
     rules::{Damage, GRAVITY, Rng, damage, hit_stun_ms},
     score::{Feats, OVERKILL},
-    script::{Arrival, NEUTRAL},
+    script::{Arrival, NEUTRAL, NO_SIDE},
     status::Status,
 };
 use anyhow::{Context, Result};
@@ -455,8 +455,9 @@ impl Room {
 
     /// Monsters that still have to be beaten.
     pub fn enemies_left(&self, team: u8) -> usize {
-        let coming = self.arrivals.iter().filter(|a| a.sort == Sort::Monster && a.team != team).count();
-        let here = self.actors.values().filter(|a| a.sort() == Sort::Monster && a.team != team && a.alive()).count();
+        let coming = self.arrivals.iter().filter(|a| a.sort == Sort::Monster && a.team != team && a.team != NO_SIDE).count();
+        let foe = |a: &&Actor| a.sort() == Sort::Monster && a.team != team && a.team != NO_SIDE && a.alive();
+        let here = self.actors.values().filter(foe).count();
         here + coming
     }
 
@@ -636,6 +637,10 @@ impl Room {
             for t in self.actors.values() {
                 let wanted = if t.id == a.id {
                     swing.info.hits_self
+                } else if t.team == NO_SIDE {
+                    // Struck only by the side of whoever made it.
+                    let side = |id: Option<Id>| id.and_then(|id| self.actors.get(&id)).map(|o| o.team);
+                    swing.info.hits_enemies && side(t.master) == Some(a.team)
                 } else if t.team == a.team {
                     swing.info.hits_friends || turncoat
                 } else {
@@ -658,6 +663,16 @@ impl Room {
                 self.hit(by, to, at);
             }
         }
+    }
+
+    /// A barrier of the target's side that stands between it and what strikes it.
+    fn barrier_against(&self, by: Id, to: Id) -> Option<Id> {
+        let (from, target) = (self.actors.get(&by)?, self.actors.get(&to)?);
+        let inside = |b: &Actor, p: [f32; 3]| {
+            b.barrier.is_some_and(|[wide, _]| (p[0] - b.pos[0]).hypot((p[1] - b.pos[1]) / crate::words::FLAT) <= wide / 2.0)
+        };
+        let up = |b: &&Actor| b.team == target.team && !b.gone && b.barrier.is_some_and(|[_, hp]| hp > 0.0);
+        self.actors.values().filter(up).find(|b| inside(b, target.pos) && !inside(b, from.pos)).map(|b| b.id)
     }
 
     /// Whoever is behind it in the end: the one who threw it.
@@ -698,7 +713,14 @@ impl Room {
         let mut info = AttackInfo::clone(info);
         // Blows of the weapon are made of what the weapon is.
         if info.element == Element::None && info.weapon_damage {
-            info.element = self.actors.get(&owner).map(|a| a.body.element).unwrap_or_default();
+            let own = self.actors.get(&owner);
+            info.element = match own.map_or(0.0, |a| a.stats.weapon_element) as u8 {
+                1 => Element::Fire,
+                2 => Element::Water,
+                3 => Element::Dark,
+                4 => Element::Light,
+                _ => own.map(|a| a.body.element).unwrap_or_default(),
+            };
         }
         if behind && info.kind != HitKind::IgnoreDefense {
             info.critical += attacker.stats.critical_behind[usize::from(info.kind == HitKind::Magical)];
@@ -715,7 +737,8 @@ impl Room {
         }
         let weapon = attacker.weapon_hit.as_ref();
         let stop = info.hit_stop.or(weapon.map(|w| w.hit_stop)).unwrap_or(0.0);
-        let stun = info.hit_delay.or(weapon.map(|w| w.hit_delay)).unwrap_or(1.0);
+        let longer = self.actors.get(&owner).map_or(0.0, |o| o.stats.stun_given);
+        let stun = info.hit_delay.or(weapon.map(|w| w.hit_delay)).unwrap_or(1.0) * (1.0 + longer * 0.01);
         let forward = attacker.forward();
         let spark = Spark::new(info, weapon, target.attacking(), attacker.left);
         let feats = Feats {
@@ -729,7 +752,7 @@ impl Room {
         let goes_on = attacker.sort() != Sort::Object || attacker.piercing > self.rng.below(1000) as f32;
         let sound = info.hit_sound.clone().or_else(|| attacker.hit_sound.clone());
 
-        if !missed {
+        if !missed && amount > 0.0 {
             let blow = Blow {
                 info: Some(info),
                 critical,
@@ -742,6 +765,18 @@ impl Room {
             let softer = self.gear_answers(to, Moment::Hurt, Some(owner), &blow);
             amount = softer.on(amount, -1.0);
             self.give_back(owner, to, amount * softer.returns / 100.0);
+        }
+        // A barrier of the target's side takes what comes from outside it.
+        if let Some(guard) = self.barrier_against(by, to).filter(|_| !missed && amount > 0.0) {
+            if let Some(attacker) = self.actors.get_mut(&by) {
+                attacker.swing.as_mut().expect("checked above").done.push(to);
+                attacker.gone |= !goes_on;
+            }
+            if let Some(g) = self.actors.get_mut(&guard) {
+                g.barrier.iter_mut().for_each(|b| b[1] -= amount);
+                g.cast.iter_mut().for_each(|c| c.hurt_by.push((owner, amount)));
+            }
+            return;
         }
         if let Some(attacker) = self.actors.get_mut(&by) {
             attacker.swing.as_mut().expect("checked above").done.push(to);
@@ -756,14 +791,36 @@ impl Room {
             attacker.gone |= !goes_on;
         }
         let Some(target) = self.actors.get_mut(&to) else { return };
+        // Things on no side, such as the Nen Master's flowers, count what struck them; they neither fall nor reel.
+        if target.team == NO_SIDE {
+            *target.notes.entry("struck".to_owned()).or_default() += amount;
+            target.freeze_ms = target.freeze_ms.max(stop);
+            let thrown = owner != by;
+            if amount > 0.0 {
+                self.events.push(Event::Hit { by: owner, thrown, to, amount, critical, at, spark, feats, sound });
+            }
+            return;
+        }
+        let mut amount = amount;
+        if let Some([share, price]) = target.mana_shield.filter(|[_, price]| *price > 0.0) {
+            let taken = (amount * share).min(target.mp / price);
+            target.mp -= taken * price;
+            amount -= taken;
+        }
         target.hp -= amount;
         target.freeze_ms = target.freeze_ms.max(stop);
         target.last_attacker = Some(owner);
         target.last_hit = Some((info.kind, info.element));
+        target.hit_by_thing = owner != by;
         target.wounds.push((0.0, amount));
         *target.grudges.entry(owner).or_default() += amount;
         let thrown = owner != by;
-        self.events.push(Event::Hit { by: owner, thrown, to, amount, critical, at, spark, feats, sound });
+        if amount > 0.0 {
+            self.events.push(Event::Hit { by: owner, thrown, to, amount, critical, at, spark, feats, sound });
+        }
+        if let Some(striker) = self.actors.get_mut(&owner).filter(|_| amount > 0.0) {
+            striker.combo = (striker.combo.0 + 1, crate::score::COMBO_MS);
+        }
         self.object_sound(by, "on attack");
         self.object_sound(to, "on damage");
         self.tell_of_hit(by, owner, to, amount);
@@ -778,7 +835,9 @@ impl Room {
             return;
         }
         self.happens(to, Happening::Damaged, Some(by));
-        self.shock(to);
+        if amount > 0.0 {
+            self.shock(to);
+        }
         if let Some((status, numbers)) = &info.status {
             self.afflict(Some(owner), to, status, numbers);
         }

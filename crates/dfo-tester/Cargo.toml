@@ -1,0 +1,14 @@
+[package]
+name = "dfo-tester"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+dfo-data.workspace = true
+dfo-protocol.workspace = true
+dfo-server = { path = "../dfo-server" }
+dfo-sim.workspace = true
+serde.workspace = true
+serde_json.workspace = true

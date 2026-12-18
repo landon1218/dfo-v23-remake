@@ -7,7 +7,7 @@ use crate::{
     body::{Habits, Motion, Sort},
     room::{Event, Ground, Room, Show},
     rules::Rng,
-    script::{apart, state_number},
+    script::{NO_SIDE, apart, state_number},
 };
 use dfo_data::{Amount, Ask, Compare, Kind, Looks, Node, Side};
 use std::collections::BTreeMap;
@@ -321,7 +321,7 @@ impl Room {
                 + near(0.01, gap, 2000.0)
         };
         let seen = |a: &&Actor| {
-            let enemy = a.sort() != Sort::Object && a.team != me.team && a.alive() && a.hidden_ms <= 0.0;
+            let enemy = a.sort() != Sort::Object && a.team != me.team && a.team != NO_SIDE && a.alive() && a.hidden_ms <= 0.0;
             enemy && (habits.sight <= 0.0 || apart(me, a) <= habits.sight)
         };
         self.actors.values().filter(seen).map(|a| (score(a), a.id)).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, id)| id)
@@ -338,7 +338,10 @@ impl Room {
     }
 
     fn think_one(&mut self, id: Id, mind: &mut Mind, dt_ms: f32) {
-        let Some(me) = self.actors.get(&id).filter(|a| a.alive() && !a.gone) else { return };
+        // Things on no side, such as the Nen Master's flowers, do not think, nor do fixtures someone summoned, such as
+        // her doppelgangers: their programs move them if anything does.
+        let still = |a: &Actor| a.team == NO_SIDE || a.master.is_some() && a.body.categories.iter().any(|c| c == "fixture");
+        let Some(me) = self.actors.get(&id).filter(|a| a.alive() && !a.gone && !still(a)) else { return };
         let body = me.body.clone();
         let Some(habits) = &body.habits else { return };
         for timer in [

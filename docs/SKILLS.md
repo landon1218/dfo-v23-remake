@@ -32,6 +32,7 @@ fn frame(me, n) {
 | `over(me)` | The animation or its time is over. Without this function the skill ends then |
 | `leave(me)` | The skill ends for any reason |
 | `ready(me)` | Asked first: may it be used now? |
+| `used(me, skill)` | Any skill of the fighter's has just begun, named by its file. Every learned skill with this function hears it |
 | `passive(me)` | Once when learned or when equipment changes, for `me.gift(#{...})` |
 | `buff_start`, `buff_tick`, `buff_hit`, `buff_hurt`, `buff_end` | The same for what stays after `me.linger(ms)`. Passive skills have them at work always |
 | `buff_threat(me, foe)` | A blow is about to land |
@@ -56,8 +57,8 @@ Standing, walking and running always work. More goes into `const USE`:
 "Cancel" passives need no program: they let the skill they require break into attacks.
 
 ## Words
-Numbers: `info(column)`, `fixed(entry of [static data])`, `level`, `casting_ms`, and `info_of`, `fixed_of`, `level_of`
-for other skills by file name. `tuned("name")` reads `data/skill/CLASS.sd`.
+Numbers: `info(column)`, `fixed(entry of [static data])`, `level`, `casting_ms`, and `info_of`, `fixed_of`, `level_of`,
+`class_of` (its `[skill class]`) for other skills by file name. `tuned("name")` reads `data/skill/CLASS.sd`.
 
 | About | Words |
 | --- | --- |
@@ -67,7 +68,7 @@ for other skills by file name. `tuned("name")` reads `data/skill/CLASS.sd`.
 | Moving | `slide(speed, brake)`, `move_at`, `stop`, `steer`, `leap`, `leap_back`, `gravity`, `shift`, `turn`, `face` |
 | Blows | `strike(n)`, `percent`, `plus`, `power`, `push`, `raise`, `critical`, `element`, `status`, `again` (strike the same ones once more), `disarm`, `hit(foe)` |
 | Safety | `armor("super")`, `ward(physical, magical)`, `invincible(ms)` |
-| Others | `foes(behind, ahead, depth)`, `foes_round(radius)`, `friends_round`, `hold`, `release`, `throw_off`, `pull`, `wound`, `afflict` |
+| Others | `foes(behind, ahead, depth)`, `foes_round(radius)`, `friends_round`, `hold`, `release`, `throw_off`, `pull`, `wound`, `afflict`, `suffer` (a status by level alone, no roll) |
 | Things | `make(object, x, y, z, #{percent: ...})`, `summon`, `made(object)`, `master` |
 | Strength | `boost(name, ms, #{strength: 50})`, `boosted`, `unboost`, `linger(ms)`, `lingers`, `heal`, `restore`, `bleed`, `cool` |
 | Pictures | `effect` (stays behind), `wear` and `drop` (moves along), `scene`, `burst`, `shake`, `flash`, `tint`, `outline`, `size` |

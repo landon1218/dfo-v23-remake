@@ -291,9 +291,14 @@ impl Assets {
     pub fn performs(&self, job: i32, skill: u16) -> bool {
         let list = self.skill_list(job).unwrap_or_default();
         let Some(file) = list.get(&skill.into()).map(|f| f.trim_end_matches(".skl")) else { return false };
+        // The female Gunner runs the Gunner's programs when she has no separate override.
+        let gunner = file.strip_prefix("skill/atgunner/").map(|s| format!("skill/gunner/{s}"));
         // Skills that all classes have are written once.
         let common = format!("skill/common/{}", file.rsplit('/').next().unwrap_or(file));
-        [file, &common].iter().any(|f| self.content.exists(&format!("remake/{f}.rhai")))
+        [Some(file.to_owned()), gunner, Some(common)]
+            .into_iter()
+            .flatten()
+            .any(|f| self.content.exists(&format!("remake/{f}.rhai")))
     }
 
     pub fn npc(&self, index: i32) -> Option<Npc> {

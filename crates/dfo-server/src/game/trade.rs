@@ -117,6 +117,8 @@ impl Game {
         ensure!(e.min_level <= level, "{} needs level {}.", e.name, e.min_level);
         let suits = Goods::Equipment(e.clone()).suits(&self.class(job)?.job);
         ensure!(suits, "Your class cannot use {}.", e.name);
+        let learned = |skill| play.save.skills.get(&skill).is_some_and(|&level| level > 0);
+        ensure!(e.required_skill.is_none_or(learned), "You have not learned the skill needed to use {}.", e.name);
         let save = &mut self.playing_mut(conn)?.save;
         save.bag.items.remove(&place);
         if let Some(old) = save.worn.insert(e.slot.clone(), item) {

@@ -19,6 +19,9 @@ use std::{collections::HashMap, sync::Arc};
 pub const CHARACTERS: u8 = 0;
 pub const MONSTERS: u8 = 100;
 pub const NEUTRAL: u8 = 200;
+/// The side of what a fighter leaves to be struck by its own side only, such as the Nen Master's flowers: they count
+/// what struck them and never fall, nobody takes them for an enemy and they do not think.
+pub const NO_SIDE: u8 = 250;
 /// What `[team]` in a script means by "the same as whoever made it".
 const PARTY: i32 = -1;
 
@@ -936,6 +939,10 @@ impl Room {
                     let hp_max = a.stats.hp_max;
                     a.stats = crate::Stats { hp_max, move_speed: 1000.0, attack_speed: 1000.0, ..maker.stats.clone() };
                     a.weapon_hit.clone_from(&maker.weapon_hit);
+                    // What Pan Revolver and the like add to the gun's piercing.
+                    if arrival.shot.is_some() {
+                        a.piercing += maker.stats.gun_piercing;
+                    }
                     // Things out of the bag, which neither a skill nor a gun sends off.
                     if let Some(swing) = a.swing.as_mut().filter(|_| arrival.given.is_none() && arrival.shot.is_none())
                     {

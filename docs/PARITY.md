@@ -136,6 +136,9 @@ When it is hit, the Event tree answers with an attack (00534130). Any answer ski
   fixed amounts. Blind makes attacks miss. Poison and bleeding spread their damage evenly and show it
   every 500 ms. Burn also spreads to those within 200 px. Stone hurts when it ends. Lightning adds
   damage to hits (spread over the time: inferred).
+- Given by level alone (code 008b97f0, as skills do to their own user): slow, poison, curse, lightning, burn, bleeding,
+  haste and bless last `[active status duration]` seconds; the others go in a straight line from the first number of
+  `[active status power 1]` at level 1 to the second at `[active status max level]`, in seconds (008b9110, 008adcb0).
 - Numbers: 0 slow, 1 freeze, 2 poison, 3 stun, 4 curse, 5 blind, 6 lightning, 7 stone, 8 sleep, 9 burn,
   10 weapon break, 11 bleeding, 12 haste, 13 bless, 14 element, 15 confuse, 16 hold, 17 armor break.
 - Outlines pulse with a period of 700 ms: magenta for poison, red for burning and bleeding.
@@ -259,6 +262,10 @@ Ported skills are programs in `content/remake/skill`, see [SKILLS.md](SKILLS.md)
 - Chances of statuses are mostly in parts of a thousand, levels of masteries in whole ones.
 - Backstep is a jump of power 200 with 286 px a second backwards.
 - Guard takes place before the blow is worked out, so a guarded blow never makes one reel.
+- Overstrain (Fighter skill 33, code 00693960, the Fighter's own "use skill"): after a skill of `[skill class]` 1 (Nen)
+  begins, `random % 1000 < [static data] 0` stuns her at level `[static data] 1`, which is 1 s, and ends the skill.
+  The runtime skill keeps its class at 0x70; the Mage's element masteries test the same field for 0.
+- Equipment with `[required skill] N` (boxing gloves: 34) can only be worn once skill N is learned.
 
 ## Powers of equipment (`[if]`, `[then]`, `[skill levelup]`, set files)
 Nearly all equipment says what it does in data, about 60 tags. `crates/dfo-data/src/powers.rs` reads them, and

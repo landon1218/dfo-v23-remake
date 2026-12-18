@@ -313,6 +313,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "dfo-tester"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "dfo-data",
+ "dfo-protocol",
+ "dfo-server",
+ "dfo-sim",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"

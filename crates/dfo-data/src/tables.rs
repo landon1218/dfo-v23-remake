@@ -38,6 +38,51 @@ pub struct Tables {
     pub difficulty: [Difficulty; 4],
     /// Total experience needed to leave level 1, 2, 3…
     pub exp: Vec<i64>,
+    /// How long status effects given by level alone last (`etc/activestatustable_ex.etc`).
+    pub statuses: StatusTimes,
+}
+
+/// `[active status duration]` in seconds, `[active status power 1]` as the seconds at level 1 and at
+/// `[active status max level]`, in the original's order of statuses.
+#[derive(Debug, Clone, Default)]
+pub struct StatusTimes {
+    pub max_level: f64,
+    pub duration: Vec<f64>,
+    pub power: Vec<[f64; 2]>,
+}
+
+impl StatusTimes {
+    fn load(content: &Content) -> Self {
+        let Ok(s) = content.script("etc/activestatustable_ex.etc") else { return Self::default() };
+        let numbers =
+            |tag: &str| -> Vec<f64> { s.get(tag).unwrap_or_default().iter().filter_map(|t| t.as_f64()).collect() };
+        Self {
+            max_level: numbers("active status max level").first().copied().unwrap_or(150.0),
+            duration: numbers("active status duration"),
+            power: numbers("active status power 1").as_chunks::<2>().0.to_vec(),
+        }
+    }
+
+    /// Milliseconds that status number `status` lasts at `level` when nothing else says (code 008b97f0):
+    /// a fixed time for some, for the others a straight line from level 1 to the highest (008b9110, 008adcb0).
+    pub fn ms(&self, status: usize, level: f64) -> f64 {
+        let seconds = match status {
+            0 | 2 | 4 | 6 | 9 | 11 | 12 | 13 => self.duration.get(status).copied().unwrap_or(0.0),
+            14 => 0.0,
+            _ => {
+                let Some(&[low, high]) = self.power.get(status) else { return 0.0 };
+                let (at, top) = (level - 1.0, self.max_level - 1.0);
+                if at >= top {
+                    high
+                } else if at < 1.0 {
+                    low
+                } else {
+                    (high - low) * at / top + low
+                }
+            }
+        };
+        (seconds * 1000.0).max(0.0)
+    }
 }
 
 impl Tables {
@@ -83,7 +128,7 @@ impl Tables {
             }
         });
         let exp = numbers("character/exptable.tbl")?.iter().map(|&v| v as i64).collect();
-        Ok(Self { monsters, difficulty, exp })
+        Ok(Self { monsters, difficulty, exp, statuses: StatusTimes::load(content) })
     }
 
     pub fn monster(&self, level: u32) -> MonsterBase {
@@ -93,5 +138,22 @@ impl Tables {
     /// The level a total amount of experience amounts to.
     pub fn level_for(&self, exp: i64) -> u32 {
         self.exp.iter().take_while(|&&need| need <= exp).count() as u32 + 1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StatusTimes;
+
+    #[test]
+    fn status_time_by_level() {
+        // Stun: 1 s at level 1, 30 s at the highest level, a straight line between; poison: a fixed 7 s.
+        let mut times = StatusTimes { max_level: 150.0, duration: vec![0.0; 18], power: vec![[0.0, 0.0]; 18] };
+        times.power[3] = [1.0, 30.0];
+        times.duration[2] = 7.0;
+        assert_eq!(times.ms(3, 1.0), 1000.0);
+        assert_eq!(times.ms(3, 150.0), 30000.0);
+        assert!((times.ms(3, 75.5) - 15500.0).abs() < 1.0);
+        assert_eq!(times.ms(2, 40.0), 7000.0);
     }
 }

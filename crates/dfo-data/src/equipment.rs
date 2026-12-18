@@ -28,6 +28,8 @@ pub struct Equipment {
     pub sub_type: u32,
     pub jobs: Vec<String>,
     pub min_level: u32,
+    /// A skill that must be learned before it can be worn, such as Boxing Glove use for boxing gloves.
+    pub required_skill: Option<u16>,
     pub weight: f64,
     pub durability: u32,
     pub price: i64,
@@ -97,6 +99,7 @@ impl Equipment {
             sub_type: int("sub type").max(0) as u32,
             jobs: s.block("usable job").unwrap_or_default().iter().filter_map(crate::name).collect(),
             min_level: int("minimum level").max(0) as u32,
+            required_skill: u16::try_from(int("required skill")).ok().filter(|&n| n > 0),
             weight: s.f64("weight").unwrap_or(0.0),
             durability: int("durability").max(0) as u32,
             price,

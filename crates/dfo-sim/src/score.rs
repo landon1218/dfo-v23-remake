@@ -21,7 +21,7 @@ pub struct Feats {
 /// How much more than the rest of the target's health makes an overkill.
 pub const OVERKILL: f32 = 0.3;
 /// Hits follow each other within this time.
-const COMBO_MS: f32 = 1500.0;
+pub(crate) const COMBO_MS: f32 = 1500.0;
 /// Fewer hits than this are no combo.
 const LONG_COMBO: u32 = 5;
 /// The most that style can bring, and technique.

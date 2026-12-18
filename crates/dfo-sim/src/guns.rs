@@ -4,7 +4,9 @@
 use crate::{
     actor::{Actor, Id, Press, State},
     body::{Motion, Sort},
+    code::Learned,
     room::{Event, Room, Show},
+    rules::Stats,
     script::{Arrival, DEPTH},
 };
 use anyhow::Result;
@@ -79,6 +81,13 @@ impl GunKit {
     }
 }
 
+impl GunKit {
+    /// Where bullets leave, ahead and up: 0 level, 1 low, 2 in the air.
+    pub(crate) fn muzzle(&self, way: usize) -> [f32; 2] {
+        self.muzzles[way.min(2)]
+    }
+}
+
 /// What a shooter keeps track of.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Shooting {
@@ -114,13 +123,16 @@ impl Shooting {
         self.recoil
     }
 
-    /// How fast the animation plays, for the weapon's speeds.
-    pub fn rate(&self, state: State, gun: &Gun, attack_speed: f32) -> f32 {
+    /// How fast the animation plays, for the weapon's speeds and what skills add to them.
+    pub fn rate(&self, state: State, gun: &Gun, stats: &Stats) -> f32 {
+        let attack_speed = stats.attack_speed * 0.001;
         match (state, self.air) {
             (State::Shoot(GunStep::Draw | GunStep::LastDraw), _) | (State::JumpAttack, AirStep::Draw) => {
-                gun.draw_speed * attack_speed
+                gun.draw_speed * attack_speed * (1.0 + stats.gun_draw * 0.01)
             }
-            (State::Shoot(GunStep::Reload), _) | (State::JumpAttack, AirStep::End) => gun.reload_speed * attack_speed,
+            (State::Shoot(GunStep::Reload), _) | (State::JumpAttack, AirStep::End) => {
+                gun.reload_speed * attack_speed * (1.0 + stats.gun_reload * 0.01)
+            }
             _ => 1.0,
         }
     }
@@ -152,9 +164,10 @@ impl Actor {
     fn load_shot(&mut self) {
         let Some(kit) = self.body.gun.clone() else { return };
         let speed = (self.stats.attack_speed * 0.001).max(0.01);
-        let reload = (kit.gun.reload_speed * speed).max(0.001);
+        let reload = (kit.gun.reload_speed * speed * (1.0 + self.stats.gun_reload * 0.01)).max(0.001);
         let fire = kit.gun.reaction_ms / speed;
-        let end = fire + kit.gun.delay_ms / speed;
+        // Pan Revolver shortens the wait (code 006bb4a0).
+        let end = fire + kit.gun.delay_ms * (1.0 - self.stats.gun_delay * 0.01).max(0.0) / speed;
         let last = self.state == State::Shoot(GunStep::LastShot);
         let wait = if last { 100.0 / reload } else { (250.0 / reload).max(125.0) };
         let s = &mut self.shooting;
@@ -197,7 +210,7 @@ impl Actor {
 
     /// Start shooting in the air, unless this jump's shots are used up.
     pub(crate) fn begin_air_shooting(&mut self) {
-        let used_up = |kit: &Arc<GunKit>| self.shooting.shots >= kit.gun.jump_shots;
+        let used_up = |kit: &Arc<GunKit>| self.shooting.shots >= self.jump_shots(kit);
         if !self.body.gun.as_ref().is_some_and(used_up) {
             self.air_step(AirStep::Draw);
         }
@@ -234,7 +247,7 @@ impl Actor {
                     self.kick_back(kit.gun.recoil);
                 }
                 if ms >= self.shooting.end_ms {
-                    if self.shooting.shots >= kit.gun.jump_shots {
+                    if self.shooting.shots >= self.jump_shots(&kit) {
                         self.air_step(AirStep::End);
                     } else if self.take_press(|p| p == Press::Attack).is_some() {
                         self.air_step(if right { AirStep::Left } else { AirStep::Right });
@@ -255,6 +268,11 @@ impl Actor {
         };
         self.shooting.recoil = Some(-back * self.forward());
         self.vel[2] = self.vel[2] * 0.5 + recoil;
+    }
+
+    /// Shots in one jump: the gun's, and more while Aerial Fire lasts (code 006b9160).
+    fn jump_shots(&self, kit: &GunKit) -> u32 {
+        (kit.gun.jump_shots as f32 + self.stats.jump_shots).max(0.0) as u32
     }
 
     fn on_last_frame(&self) -> bool {
@@ -282,29 +300,35 @@ impl Room {
         for id in ids {
             let a = &self.actors[&id];
             let Some(kit) = a.body.gun.clone().filter(|_| a.shooting.fire_ms.is_none()) else { continue };
-            let control = &a.control;
-            let left = if control.x == 0 { a.left } else { control.x < 0 };
-            let from = muzzle(a, kit.shoulder, left);
-            // Holding forward shoots level and holding down shoots low. Otherwise the nearer
-            // target counts, or the one that needs the smaller correction.
-            let forced = match control.x != 0 && (control.x < 0) == a.left {
-                true => Some(false),
-                false => (control.y > 0).then_some(true),
-            };
-            let level = (forced != Some(true)).then(|| self.assist(id, &kit, Aim::Level, from, left)).flatten();
-            let low = (forced != Some(false)).then(|| self.assist(id, &kit, Aim::Low, from, left)).flatten();
-            let better = match (&level, &low) {
-                (Some(level), Some(low)) if level.0 == low.0 => low.2[1].abs() < level.2[1].abs(),
-                (Some(level), Some(low)) => low.1 <= level.1,
-                (None, Some(_)) => true,
-                _ => false,
-            };
-            let aim_low = forced.unwrap_or(better);
-            let bend = if aim_low { low } else { level }.map_or([0.0; 2], |t| t.2);
+            let sight = self.sight(id, &kit);
             if let Some(a) = self.actors.get_mut(&id) {
-                a.shooting.sight = (aim_low, bend);
+                a.shooting.sight = sight;
             }
         }
+    }
+
+    /// Whether to shoot low, and how to bend the bullet.
+    fn sight(&self, id: Id, kit: &GunKit) -> (bool, [f32; 2]) {
+        let a = &self.actors[&id];
+        let control = &a.control;
+        let left = if control.x == 0 { a.left } else { control.x < 0 };
+        let from = muzzle(a, kit.shoulder, left);
+        // Holding forward shoots level and holding down shoots low. Otherwise the nearer
+        // target counts, or the one that needs the smaller correction.
+        let forced = match control.x != 0 && (control.x < 0) == a.left {
+            true => Some(false),
+            false => (control.y > 0).then_some(true),
+        };
+        let level = (forced != Some(true)).then(|| self.assist(id, kit, Aim::Level, from, left)).flatten();
+        let low = (forced != Some(false)).then(|| self.assist(id, kit, Aim::Low, from, left)).flatten();
+        let better = match (&level, &low) {
+            (Some(level), Some(low)) if level.0 == low.0 => low.2[1].abs() < level.2[1].abs(),
+            (Some(level), Some(low)) => low.1 <= level.1,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        let aim_low = forced.unwrap_or(better);
+        (aim_low, if aim_low { low } else { level }.map_or([0.0; 2], |t| t.2))
     }
 
     /// The target nearest to the line of fire, how far it is, and how to turn and tilt towards it.
@@ -323,41 +347,99 @@ impl Room {
     pub(crate) fn fire(&mut self) {
         let fired = self.actors.values_mut().filter_map(|a| Some((a.id, a.shooting.fired.take()?)));
         for (id, shot) in fired.collect::<Vec<_>>() {
-            let a = &self.actors[&id];
-            let Some(kit) = a.body.gun.clone() else { continue };
-            let way = shot.aim as usize;
-            let mut at = kit.muzzles[way];
-            if shot.first_hand {
-                at = [0, 1].map(|i| at[i] + kit.first_hand[way][i]);
-            }
-            let left = a.left;
-            let pos = muzzle(a, at, left);
-            let bend = match shot.aim {
-                Aim::Air => self.assist(id, &kit, Aim::Air, pos, left).map_or([0.0; 2], |t| t.2),
-                _ => shot.bend,
-            };
-            let bullet = Arrival {
-                given: None,
-                ms: 0.0,
-                sort: Sort::Object,
-                index: 0,
-                level: a.stats.level,
-                team: a.team,
-                pos,
-                left,
-                vel: [0.0; 3],
-                path: None,
-                life_ms: None,
-                by: Some(id),
-                shot: Some((bend, kit.clone())),
-            };
-            self.throw_out(&kit.gun.bullets[way], bullet);
-            let sound = if shot.last { &kit.gun.last_shot_sound } else { &kit.gun.shot_sound };
-            self.events.push(Event::Show { by: id, show: Show::Sound(sound.clone()) });
-            let flash = Show::Animation { file: kit.flashes[way].clone(), pos, left };
-            self.events.push(Event::Show { by: id, show: flash });
+            let Some(kit) = self.actors[&id].body.gun.clone() else { continue };
+            self.send_bullet(id, &kit, shot, Loaded::default());
         }
     }
+
+    fn send_bullet(&mut self, id: Id, kit: &Arc<GunKit>, shot: Shot, loaded: Loaded) {
+        let a = &self.actors[&id];
+        let way = shot.aim as usize;
+        let mut at = loaded.at.unwrap_or(kit.muzzles[way]);
+        if shot.first_hand {
+            at = [0, 1].map(|i| at[i] + kit.first_hand[way][i]);
+        }
+        let left = a.left;
+        let pos = muzzle(a, at, left);
+        let bend = match (loaded.bend, shot.aim) {
+            (Some(bend), _) => bend,
+            (None, Aim::Air) => self.assist(id, kit, Aim::Air, pos, left).map_or([0.0; 2], |t| t.2),
+            _ => shot.bend,
+        };
+        let bullet = Arrival {
+            given: loaded.given,
+            ms: loaded.after_ms,
+            sort: Sort::Object,
+            index: 0,
+            level: a.stats.level,
+            team: a.team,
+            pos,
+            left,
+            vel: [0.0; 3],
+            path: None,
+            life_ms: None,
+            by: Some(id),
+            shot: Some((bend, kit.clone())),
+        };
+        self.throw_out(&kit.gun.bullets[way], bullet);
+        if loaded.quiet {
+            return;
+        }
+        let sound = if shot.last { &kit.gun.last_shot_sound } else { &kit.gun.shot_sound };
+        self.events.push(Event::Show { by: id, show: Show::Sound(sound.clone()) });
+        let flash = Show::Animation { file: kit.flashes[way].clone(), pos, left };
+        self.events.push(Event::Show { by: id, show: flash });
+    }
+
+    /// A bullet of the gun in hand that a skill's program fires, as the Gunner's code does for Headshot, Rising Shot
+    /// and the like (code 006c33e0). `aim` is "level", "low", "air", or anything else to choose as an ordinary shot
+    /// does. `given` goes to the bullet as `make` gives it. Besides, `hand: true` fires from the first hand,
+    /// `at: [ahead, up]` puts the muzzle elsewhere, `bend: [turn, tilt]` aims it by so many degrees instead of at the
+    /// nearest, `after` waits so many ms, `last: true` sounds like the last shot of a string and `quiet: true` leaves
+    /// out sound and flash.
+    pub(crate) fn shoot(&mut self, id: Id, aim: &str, learned: Option<Arc<Learned>>, given: rhai::Map) {
+        let Some(kit) = self.actors.get(&id).and_then(|a| a.body.gun.clone()) else { return };
+        let number = |d: &rhai::Dynamic| d.as_float().map(|f| f as f32).or_else(|_| d.as_int().map(|i| i as f32)).ok();
+        let pair = |key: &str| {
+            let list = given.get(key)?.clone().into_typed_array::<rhai::Dynamic>().ok()?;
+            Some([number(list.first()?)?, number(list.get(1)?)?])
+        };
+        let yes = |key: &str| given.get(key).and_then(|d| d.as_bool().ok()).unwrap_or(false);
+        let (aim, bend) = match aim {
+            "level" => (Aim::Level, [0.0; 2]),
+            "low" => (Aim::Low, [0.0; 2]),
+            "air" => (Aim::Air, [0.0; 2]),
+            _ => match self.sight(id, &kit) {
+                (true, bend) => (Aim::Low, bend),
+                (false, bend) => (Aim::Level, bend),
+            },
+        };
+        let bend = match pair("bend") {
+            Some(bend) => Some(bend),
+            None if bend == [0.0; 2] && aim != Aim::Air => {
+                let a = &self.actors[&id];
+                self.assist(id, &kit, aim, muzzle(a, kit.shoulder, a.left), a.left).map(|t| t.2)
+            }
+            None => None,
+        };
+        let shot = Shot { aim, first_hand: yes("hand"), last: yes("last"), bend: bend.unwrap_or([0.0; 2]) };
+        let after_ms = given.get("after").and_then(number).unwrap_or(0.0);
+        let (at, quiet) = (pair("at"), yes("quiet"));
+        // Shots in the air bend towards whoever is near where they leave the muzzle.
+        let bend = bend.filter(|_| aim != Aim::Air).or(pair("bend"));
+        let given = Some((learned, rhai::Dynamic::from(given)));
+        self.send_bullet(id, &kit, shot, Loaded { given, after_ms, at, bend, quiet });
+    }
+}
+
+/// What a program adds to a bullet it fires.
+#[derive(Default)]
+struct Loaded {
+    given: Option<(Option<Arc<Learned>>, rhai::Dynamic)>,
+    after_ms: f32,
+    at: Option<[f32; 2]>,
+    bend: Option<[f32; 2]>,
+    quiet: bool,
 }
 
 fn muzzle(a: &Actor, [ahead, up]: [f32; 2], left: bool) -> [f32; 3] {

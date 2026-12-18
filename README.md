@@ -29,9 +29,9 @@ Working: accounts and all six classes' basic fighting, the towns, dungeons with 
 monsters, scoring, reward cards, shops, items, equipment, reinforcing, the safe and about 1,000 quests. One dungeon,
 Lorien Forest, has been tested from start to end; the others load but have not been played through.
 
-Still to come: most skills, sub-classes and awakening, parties, guilds, PvP.
+All six classes' active skills, passives, and passive objects (Slayer, Fighter, Male Gunner, Mage, Priest, and Female Gunner) are implemented. Still to come: sub-class advancement quests, parties, guilds, PvP.
 
-`docs/PARITY.md` lists every rule taken from the original, with its source, and every guess.
+`docs/PARITY.md` lists every rule taken from the original, with its source, and every guess. `docs/TESTING.md` documents the custom testing tool (`test.ps1` / `crates/dfo-tester`) and in-game Godot Test Bench (`F10`), and `docs/SKILL_REPORT.md` records the automated verification results across all six classes.
 
 ## Building it yourself
 Install [Rust](https://rustup.rs) with the Visual Studio C++ tools, then run `setup.bat -Build`.
@@ -47,6 +47,7 @@ Later, `build.ps1` is enough. `build.ps1 -Test` also runs the tests, which need 
 | `crates/dfo-server` | Accounts, towns, dungeons, loot, saving |
 | `crates/dfo-client` | Drawing, sound and network for Godot |
 | `crates/dfo-setup` | Takes the game files from the player's folder |
+| `crates/dfo-tester` | Custom automated test, skill verification, and parity tool (`test.ps1` / `test.bat`) |
 | `client` | The Godot project: every screen and window, in GDScript |
 | `content` | Our own game files: anything here replaces or adds to the original's |
 | `re` | Tools for studying the original |
@@ -59,5 +60,7 @@ programs, which [docs/SKILLS.md](docs/SKILLS.md) explains. Nothing needs rebuild
 folder inside `mods` next to its program; give the server the same folders with more `--content`.
 
 ## Testing the real client
-`bash re/play.sh OUT_FOLDER NAME --windows 1` starts a private server and lets a bot log in,
-walk to Lorien, clear it and take pictures.
+- `.\test.ps1` (or `test.bat`) runs the custom test suite: GDScript checks, Rhai script audit, 60 Hz skill simulation for all six classes, 1:1 parity checks, and live server protocol smoke tests. See [docs/TESTING.md](docs/TESTING.md).
+- `.\test.ps1 -Mode bench -Class priest` launches the Godot client with the interactive **DFO Test Bench** overlay (also toggled in-game with `F10`).
+- `bash re/play.sh OUT_FOLDER NAME --windows 1` starts a private server and lets a bot log in,
+  walk to Lorien, clear it and take pictures.

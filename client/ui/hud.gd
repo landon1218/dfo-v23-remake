@@ -21,6 +21,7 @@ const Score = preload("res://ui/score.gd")
 const Result = preload("res://ui/result.gd")
 const Cards = preload("res://ui/cards.gd")
 const GoOn = preload("res://ui/go_on.gd")
+const TestBench = preload("res://ui/test_bench.gd")
 const HUD = "interface/mainhud.img"
 const EPLP = "interface/eplp.img"
 const TOP = 392.0
@@ -54,6 +55,7 @@ var shop := Shop.new()
 var forge := Forge.new()
 var safe := Safe.new()
 var skills := Skills.new()
+var bench := TestBench.new()
 var talk := Talk.new()
 var quest := Quest.new()
 var quests := Quests.new()
@@ -86,12 +88,14 @@ func _ready() -> void:
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	add_child(hint)
 	chat.position = Vector2(4, 290)
-	for window in [chat, bag, shop, forge, safe, skills, quests, talk, quest]:
+	for window in [chat, bag, shop, forge, safe, skills, quests, talk, quest, bench]:
 		window.hud = self
 		window.game = game
 		add_child(window)
-	for window in [bag, shop, forge, safe, skills, quests, talk, quest]:
+	for window in [bag, shop, forge, safe, skills, quests, talk, quest, bench]:
 		window.hide()
+	if main and main.options.has("test-bench"):
+		bench.show()
 	cover.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	cover.hide()
 	add_child(cover)
@@ -359,6 +363,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		toggle(skills)
 	elif key == KEY_Q:
 		toggle(quests)
+	elif key == KEY_F10:
+		toggle(bench)
 	elif key == KEY_SPACE:
 		var person := someone()
 		if not person.is_empty():

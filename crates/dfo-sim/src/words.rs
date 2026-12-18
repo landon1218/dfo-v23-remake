@@ -7,7 +7,7 @@ use crate::{
     code::{Cast, Learned, Me, Pace, Slot},
     room::{Event, Room, Show, TICK},
     rules::launch_speed,
-    script::{Arrival, Held},
+    script::{Arrival, Held, NO_SIDE},
     status::Status,
 };
 use dfo_data::{AttackInfo, DamageType, Element, HitKind, Origin, Place, Reaction};
@@ -17,7 +17,7 @@ use std::sync::Arc;
 type D = Dynamic;
 
 /// How much flatter a circle on the ground looks than it is wide.
-const FLAT: f32 = 0.4;
+pub(crate) const FLAT: f32 = 0.4;
 
 /// Scripts may write whole numbers where others belong.
 fn num(d: &D) -> f32 {
@@ -144,6 +144,7 @@ impl Me {
                     && a.alive()
                     && !a.gone
                     && a.sort() != Sort::Object
+                    && a.team != NO_SIDE
                     && (a.team != me.team) == enemies
                     && (-behind..=ahead).contains(&x)
                     && (a.pos[1] - me.pos[1]).abs() <= depth
@@ -179,12 +180,28 @@ impl Me {
             let Some(target) = r.actors.get_mut(&foe.id).filter(|t| t.holdable()) else { return false };
             target.set(State::Bound, Motion::Damage(0));
             target.vel = [0.0; 3];
+            target.lean = 0.0;
             if let Some(cast) = r.actors.get_mut(&self.id).and_then(|a| a.slot(self.slot)) {
                 cast.holds.push((foe.id, at));
             }
             r.keep_holds();
             true
         })
+    }
+
+    fn pose(&self, foe: &Self, how: &str, lean: f32, away: bool) {
+        let left = self.of(|a| a.left) == away;
+        foe.of(|a| {
+            if a.held.is_none() || !a.alive() {
+                return;
+            }
+            let motion = if how == "down" { Motion::Down } else { Motion::Damage(0) };
+            if a.motion != a.actual(motion) {
+                a.play(motion);
+            }
+            a.frame = if how == "down" { a.body.down_frames[1] } else { 0 };
+            (a.lean, a.left) = (lean, left);
+        });
     }
 
     fn release(&self, foe: &Self) {
@@ -231,6 +248,8 @@ pub(crate) fn teach(engine: &mut Engine) {
         "mp_max" => |a| f64::from(a.stats.mp_max),
         "char_level" => |a| i64::from(a.stats.level),
         "weight" => |a| f64::from(a.stats.weight),
+        "jump_power" => |a| f64::from(a.stats.jump_power),
+        "barrier_left" => |a| f64::from(a.barrier.map_or(0.0, |b| b[1])),
         "alive" => |a| a.alive() && !a.gone,
         "frame" => |a| a.frame as i64,
         "frames" => |a| a.clip().frames.len() as i64,
@@ -246,8 +265,23 @@ pub(crate) fn teach(engine: &mut Engine) {
         "move_speed" => |a| f64::from(a.stats.move_speed * 0.001),
         "armored" => |a| a.armor() != DamageType::Normal,
         "lies" => |a| matches!(a.state, State::Thrown | State::Lying),
+        // Reeling from a blow, lying or getting up: whatever a blow did to it.
+        "flinching" => |a| matches!(a.state, State::Flinch | State::Thrown | State::Lying | State::GetUp),
         "holdable" => |a| a.holdable(),
+        // What the last blow that reached it was made of, as in `weapon_element`, and 0 for nothing.
+        "hit_by_element" => |a| a.last_hit.map_or(0, |(_, e)| e as i64),
+        "struck_by_magic" => |a| a.last_hit.is_some_and(|(kind, _)| matches!(kind, HitKind::Magical)),
+        // Whether the last blow came from a thing that someone made rather than from themselves.
+        "hit_by_thing" => |a| a.hit_by_thing,
+        // Hits of its own in a row, as the counter on the screen has them.
+        "combo" => |a| i64::from(a.combo.0),
+        // How many kinds of bad states it is in.
+        "ailments" => |a| a.ailing() as i64,
         "held" => |a| a.held.is_some(),
+        // Thrown and not yet on the ground again, whether it bounced off it already, and whether a wall is in its way.
+        "flung" => |a| a.state == State::Thrown,
+        "bounced" => |a| a.bounced,
+        "blocked" => |a| a.blocked,
         "weapon" => |a| a.body.weapon.map_or(-1, i64::from),
         // 0 ordinary, 1 champion, 2 named, 3 boss.
         "rank" => |a| i64::from(a.rank),
@@ -291,6 +325,8 @@ fn numbers_of_the_skill(engine: &mut Engine) {
         f64::from(me.room(|r| r.library.as_ref().and_then(|l| l.tuned.get(name)).copied()).unwrap_or(0.0))
     });
     engine.register_fn("fixed_of", |me: &mut Me, s: D, i: i64| others(me, &s, |l| l.fixed(i as usize)));
+    // A skill's `[skill class]`, such as 1 for the Fighter's Nen skills; -1 for one not learned.
+    engine.register_fn("class_of", |me: &mut Me, s: D| me.skill(&s).map_or(-1, |l| i64::from(l.info.class)));
 }
 
 fn playing(engine: &mut Engine) {
@@ -314,6 +350,7 @@ fn playing(engine: &mut Engine) {
             "move" => Motion::Move,
             "rest" => Motion::Rest,
             "get item" => Motion::GetItem,
+            "buff" => Motion::Buff,
             _ => Motion::Waiting,
         });
     });
@@ -381,16 +418,26 @@ fn playing(engine: &mut Engine) {
     engine.register_fn("last", |me: &mut Me, ms: D| me.cast(|c| c.left_ms = Some(num(&ms))));
 
     // What the fighter is at besides skills.
-    engine.register_fn("doing", |me: &mut Me, what: &str| {
-        me.of(|a| match what {
-            "attack" => matches!(a.state, State::Attack(_) | State::Shoot(_)),
-            "dash attack" => a.state == State::DashAttack,
-            "jump" => matches!(a.state, State::Jump | State::JumpAttack),
-            "run" => a.state == State::Run,
-            "skill" => matches!(a.state, State::Skill(..)),
-            _ => matches!(a.state, State::Stand | State::Walk | State::Run),
-        })
+    fn is(state: State, what: &str) -> bool {
+        match what {
+            "attack" => matches!(state, State::Attack(_) | State::Shoot(_)),
+            "dash attack" => state == State::DashAttack,
+            "jump attack" => state == State::JumpAttack,
+            "jump" => matches!(state, State::Jump | State::JumpAttack),
+            "run" => state == State::Run,
+            "last shot" => state == State::Shoot(crate::guns::GunStep::LastShot),
+            "skill" => matches!(state, State::Skill(..)),
+            _ => matches!(state, State::Stand | State::Walk | State::Run),
+        }
+    }
+    engine.register_fn("doing", |me: &mut Me, what: &str| me.of(|a| is(a.state, what)));
+    // Which of the ordinary attacks it is at, from 0; -1 if none.
+    engine.register_get("attack_number", |me: &mut Me| {
+        me.of(|a| if let State::Attack(n) = a.state { i64::from(n) } else { -1 })
     });
+    // What it was at when this skill began, and how fast it went forward.
+    engine.register_fn("came_from", |me: &mut Me, what: &str| me.cast(|c| c.came.is_some_and(|(s, _)| is(s, what))));
+    engine.register_get("came_at", |me: &mut Me| me.cast(|c| c.came.map_or(0.0, |(_, speed)| f64::from(speed))));
     // Performing this other skill of its own.
     engine.register_fn("using", |me: &mut Me, which: &str| {
         let skill = me.skill(&D::from(which.to_owned())).map(|l| l.skill);
@@ -445,6 +492,26 @@ fn moving(engine: &mut Engine) {
     engine.register_fn("face", |me: &mut Me, foe: Me| {
         let x = foe.of(|f| f.pos[0]);
         me.of(|a| a.left = x < a.pos[0]);
+    });
+    // A wall round it, so wide and so strong, that takes the blows its side would get from outside.
+    engine.register_fn("barrier", |me: &mut Me, wide: D, strength: D| {
+        me.of(|a| a.barrier = Some([num(&wide), num(&strength)]));
+    });
+    // Mana takes this share of each blow, at so much mana for each point. As much as there is mana for.
+    engine.register_fn("mana_shield", |me: &mut Me, share: D, price: D| {
+        me.of(|a| a.mana_shield = Some([num(&share), num(&price)]));
+    });
+    engine.register_fn("no_mana_shield", |me: &mut Me| me.of(|a| a.mana_shield = None));
+    engine.register_fn("no_barrier", |me: &mut Me| me.of(|a| a.barrier = None));
+    // Makes the foe want this one above everyone else for a while.
+    engine.register_fn("provoke", |me: &mut Me, foe: Me, much: D| {
+        let id = me.id;
+        foe.of(|f| *f.grudges.entry(id).or_default() += num(&much));
+    });
+    // Turns the foe so that its back is to this one.
+    engine.register_fn("turn_away", |me: &mut Me, foe: Me| {
+        let x = me.of(|a| a.pos[0]);
+        foe.of(|f| f.left = x < f.pos[0]);
     });
     // Forwards at a speed that shrinks by so much each second; the speed follows the pace.
     engine.register_fn("slide", |me: &mut Me, speed: D, brake: D| {
@@ -512,6 +579,11 @@ fn moving(engine: &mut Engine) {
         };
         me.cast(|c| c.armor = armor);
     });
+    // Super armor (or "unbreakable") for so long, whatever the fighter does meanwhile.
+    engine.register_fn("armor_for", |me: &mut Me, kind: &str, ms: D| {
+        let armor = if kind == "unbreakable" { DamageType::Unbreakable } else { DamageType::SuperArmor };
+        me.of(|a| a.shield_for(armor, num(&ms)));
+    });
     // Keep off these shares of physical and magical blows from the front.
     engine.register_fn("ward", |me: &mut Me, physical: D, magical: D| {
         me.cast(|c| c.ward = Some([num(&physical), num(&magical)]));
@@ -546,6 +618,8 @@ fn striking(engine: &mut Engine) {
     engine.register_fn("disarm", |me: &mut Me| me.of(|a| a.swing = None));
     // Those already struck can be struck again.
     engine.register_fn("again", |me: &mut Me| me.swing(|s| s.done.clear()));
+    // This one will not be struck.
+    engine.register_fn("spare", |me: &mut Me, foe: Me| me.swing(|s| s.done.push(foe.id)));
     engine.register_get("struck", |me: &mut Me| me.swing(|s| s.done.len() as i64));
     engine.register_fn("percent", |me: &mut Me, p: D| me.swing(|s| s.boost.rate = num(&p) * 0.01));
     // Damage on top that no bonus changes.
@@ -592,6 +666,20 @@ fn striking(engine: &mut Engine) {
         let (by, to) = (me.id, foe.id);
         me.room(|r| r.hurt(to, by));
     });
+    // The same for those this blow has not struck yet.
+    engine.register_fn("hit_once", |me: &mut Me, foe: Me| {
+        let fresh = me.swing(|s| !s.done.contains(&foe.id));
+        if fresh {
+            let (by, to) = (me.id, foe.id);
+            me.room(|r| r.hurt(to, by));
+        }
+        fresh
+    });
+    // A status effect by level alone: no roll, and as long as the original's table says for that level.
+    engine.register_fn("suffer", |me: &mut Me, foe: Me, name: &str, level: D| {
+        let (to, level) = (foe.id, num(&level));
+        me.room(|r| r.suffer(to, name, level));
+    });
     engine.register_fn("afflict", |me: &mut Me, foe: Me, name: &str, list: Array| {
         let (by, to) = (me.id, foe.id);
         me.room(|r| r.afflict(Some(by), to, name, &numbers(&list)));
@@ -599,6 +687,45 @@ fn striking(engine: &mut Engine) {
 }
 
 fn others(engine: &mut Engine) {
+    // A bullet of the gun in hand, as the Gunner's skills fire them: see `Room::shoot` for what `given` may hold.
+    engine.register_fn("shoot", |me: &mut Me, aim: &str| {
+        let (id, learned) = (me.id, me.learned.clone());
+        me.room(|r| r.shoot(id, aim, learned, Map::new()));
+    });
+    engine.register_fn("shoot", |me: &mut Me, aim: &str, given: Map| {
+        let (id, learned) = (me.id, me.learned.clone());
+        me.room(|r| r.shoot(id, aim, learned, given));
+    });
+    // A number of the gun in hand, with what skills change: "shots", "jump shots", "recoil", "reaction" and "delay"
+    // (ms), "reload", "draw" and "rapid" (1 is normal), "walk delay" (ms), "piercing", and where bullets leave:
+    // "level ahead", "level up", "low ...", "air ...". 0 without a gun.
+    engine.register_fn("gun", |me: &mut Me, what: &str| {
+        me.of(|a| {
+            let Some(kit) = a.body.gun.clone() else { return 0.0 };
+            let (g, s) = (&kit.gun, &a.stats);
+            f64::from(match what {
+                "shots" => g.shots as f32,
+                "jump shots" => g.jump_shots as f32 + s.jump_shots,
+                "recoil" => g.recoil,
+                "reaction" => g.reaction_ms,
+                "delay" => g.delay_ms * (1.0 - s.gun_delay * 0.01).max(0.0),
+                "reload" => g.reload_speed * (1.0 + s.gun_reload * 0.01),
+                "draw" => g.draw_speed * (1.0 + s.gun_draw * 0.01),
+                "rapid" => g.rapid_speed,
+                "walk delay" => g.walk_delay_ms,
+                "piercing" => g.piercing + s.gun_piercing,
+                "level ahead" => kit.muzzle(0)[0],
+                "level up" => kit.muzzle(0)[1],
+                "low ahead" => kit.muzzle(1)[0],
+                "low up" => kit.muzzle(1)[1],
+                "air ahead" => kit.muzzle(2)[0],
+                "air up" => kit.muzzle(2)[1],
+                _ => 0.0,
+            })
+        })
+    });
+    // More chance, as a gun's own number, that an object goes on through whom it strikes.
+    engine.register_fn("pierce", |me: &mut Me, n: D| me.of(|a| a.piercing += num(&n)));
     engine.register_fn("foes", |me: &mut Me, behind: D, ahead: D, depth: D| me.around(true, &behind, &ahead, &depth));
     engine
         .register_fn("friends", |me: &mut Me, behind: D, ahead: D, depth: D| me.around(false, &behind, &ahead, &depth));
@@ -624,11 +751,12 @@ fn others(engine: &mut Engine) {
         master.map_or(D::UNIT, |id| D::from(me.other(id)))
     });
     // What this one made or summoned, by number, or all for 0.
-    engine.register_fn("made", |me: &mut Me, index: i64| -> Array {
+    engine.register_fn("made", |me: &mut Me, index: D| -> Array {
+        let index = num(&index) as i32;
         let id = me.id;
         let mine = me.room(|r| {
             let own = |a: &&Actor| {
-                a.master == Some(id) && !a.gone && a.alive() && (index == 0 || a.body.index == index as i32)
+                a.master == Some(id) && !a.gone && a.alive() && (index == 0 || a.body.index == index)
             };
             r.actors.values().filter(own).map(|a| a.id).collect::<Vec<_>>()
         });
@@ -637,16 +765,36 @@ fn others(engine: &mut Engine) {
     // Keep someone at a place from here until let go or the skill ends. False if that cannot be.
     engine.register_fn("hold", |me: &mut Me, foe: Me, x: D, y: D, z: D| me.hold(&foe, [num(&x), num(&y), num(&z)]));
     engine.register_fn("release", |me: &mut Me, foe: Me| me.release(&foe));
-    // Knock over, away from here.
+    // How someone held looks: reeling or lying, by how many degrees leaning forward, and whether facing away.
+    engine.register_fn("pose", |me: &mut Me, foe: Me, how: &str, lean: D| me.pose(&foe, how, num(&lean), false));
+    engine.register_fn("pose", |me: &mut Me, foe: Me, how: &str, lean: D, away: bool| {
+        me.pose(&foe, how, num(&lean), away);
+    });
+    // Knock over, away from here. Whoever was held cannot help it.
     engine.register_fn("throw_off", |me: &mut Me, foe: Me, push: D, lift: D| {
+        let held = foe.of(|a| a.held.is_some());
         me.release(&foe);
         let forward = me.of(|a| a.forward());
         foe.of(|a| {
-            if a.alive() && a.armor() == DamageType::Normal {
+            if a.alive() && (held || a.state == State::Thrown || a.armor() == DamageType::Normal) {
                 a.left = forward > 0.0;
                 a.throw(num(&push) * forward, num(&lift));
             }
         });
+    });
+    // Let go of someone who then lies on the ground.
+    engine.register_fn("lay", |me: &mut Me, foe: Me| {
+        me.release(&foe);
+        foe.of(Actor::lie_down);
+    });
+    // Whether two bodies touch, as their pictures' boxes say.
+    engine.register_fn("touches", |a: &mut Me, b: Me| {
+        a.room(|r| {
+            let (Some(a), Some(b)) = (r.actors.get(&a.id), r.actors.get(&b.id)) else { return false };
+            let boxes = |x: &Actor| x.clip_frame().into_iter().flat_map(|f| &f.body).map(|b| x.place(b)).collect::<Vec<_>>();
+            let theirs = boxes(b);
+            boxes(a).iter().any(|one| theirs.iter().any(|other| crate::actor::overlap(one, other)))
+        })
     });
     engine.register_fn("pull", |me: &mut Me, foe: Me, x: D, y: D, ms: D| {
         let forward = me.of(|a| a.forward());
@@ -656,12 +804,13 @@ fn others(engine: &mut Engine) {
             }
         });
     });
-    engine.register_fn("make", |me: &mut Me, index: i64, x: D, y: D, z: D| me.make(index, [&x, &y, &z], Map::new()));
-    engine.register_fn("make", |me: &mut Me, index: i64, x: D, y: D, z: D, given: Map| {
-        me.make(index, [&x, &y, &z], given);
+    engine.register_fn("make", |me: &mut Me, index: D, x: D, y: D, z: D| me.make(num(&index) as i64, [&x, &y, &z], Map::new()));
+    engine.register_fn("make", |me: &mut Me, index: D, x: D, y: D, z: D, given: Map| {
+        me.make(num(&index) as i64, [&x, &y, &z], given);
     });
     // A monster on one's own side, for so long, or for good if the time is 0.
-    engine.register_fn("summon", |me: &mut Me, index: i64, level: D, x: D, y: D, life: D| {
+    engine.register_fn("summon", |me: &mut Me, index: D, level: D, x: D, y: D, life: D| {
+        let index = num(&index) as i32;
         let (pos, left) = me.spot(&x, &y, &D::ZERO);
         let id = me.id;
         me.room(|r| {
@@ -671,13 +820,39 @@ fn others(engine: &mut Engine) {
                 pos: [pos[0], pos[1], 0.0],
                 left,
                 life_ms: Some(num(&life)).filter(|ms| *ms > 0.0),
-                ..Arrival::of(a, Sort::Monster, index as i32)
+                ..Arrival::of(a, Sort::Monster, index)
+            });
+        });
+    });
+    // The same on no one's side, so that everyone's blows reach it, such as the Nen Master's flowers; `z` is how high.
+    engine.register_fn("summon_apart", |me: &mut Me, index: D, level: D, x: D, y: D, z: D, life: D| {
+        let index = num(&index) as i32;
+        let (pos, left) = me.spot(&x, &y, &z);
+        let id = me.id;
+        me.room(|r| {
+            let Some(a) = r.actors.get(&id) else { return };
+            r.arrivals.push(Arrival {
+                level: num(&level).max(1.0) as u32,
+                pos,
+                left,
+                team: NO_SIDE,
+                life_ms: Some(num(&life)).filter(|ms| *ms > 0.0),
+                ..Arrival::of(a, Sort::Monster, index)
             });
         });
     });
 }
 
 fn living(engine: &mut Engine) {
+    // Gone in so long, without falling: for what a fighter left behind.
+    engine.register_fn("fade", |me: &mut Me, ms: D| me.of(|a| a.life_ms = Some(num(&ms).max(0.0))));
+    // How much an object withstands; its `hurt` hears of each blow.
+    engine.register_fn("toughen", |me: &mut Me, hp: D| {
+        me.of(|a| (a.hp, a.stats.hp_max) = (num(&hp), num(&hp)));
+    });
+    // Unseen by enemies for so long, as camouflage makes one.
+    engine.register_fn("hide", |me: &mut Me, ms: D| me.of(|a| a.hidden_ms = a.hidden_ms.max(num(&ms))));
+    engine.register_fn("drain_mp", |me: &mut Me, amount: D| me.of(|a| a.mp = (a.mp - num(&amount)).max(0.0)));
     engine.register_fn("heal", |me: &mut Me, amount: D| {
         let (id, amount) = (me.id, num(&amount));
         me.of(|a| a.hp = (a.hp + amount).min(a.stats.hp_max));
@@ -715,6 +890,13 @@ fn living(engine: &mut Engine) {
         let Some(skill) = me.skill(&which).map(|l| l.skill) else { return };
         me.of(|a| a.cool(skill, num(&ms)));
     });
+    // How long another skill still cools down.
+    engine.register_fn("cooling", |me: &mut Me, which: D| {
+        let Some(skill) = me.skill(&which).map(|l| l.skill) else { return 0.0 };
+        me.of(|a| a.cooldowns.iter().find(|(s, _)| *s == skill).map_or(0.0, |(_, ms)| f64::from(*ms)))
+    });
+    // Whether another skill is of the magical kind.
+    engine.register_fn("is_magical", |me: &mut Me, which: D| me.skill(&which).is_some_and(|l| l.info.magical));
     engine.register_fn("suffers", |me: &mut Me, name: &str| me.of(|a| a.suffers(name)));
     engine.register_fn("cure", |me: &mut Me, name: &str| {
         let status = Status::named(name);
@@ -733,6 +915,22 @@ fn living(engine: &mut Engine) {
             a.named.remove(key);
             a.refresh_stats();
         });
+    });
+    // Takes away so many of the things that strengthen someone for a while.
+    engine.register_fn("unbless", |me: &mut Me, count: D| {
+        me.of(|a| {
+            let good = |list: &[(String, bool, f32)]| list.iter().any(|(_, _, n)| *n > 0.0);
+            let mut keys: Vec<_> = a.named.iter().filter(|(_, (_, l))| good(l)).map(|(k, _)| k.clone()).collect();
+            keys.sort();
+            keys.truncate(num(&count).max(0.0) as usize);
+            keys.iter().for_each(|k| drop(a.named.remove(k)));
+            a.refresh_stats();
+            keys.len() as i64
+        })
+    });
+    // What someone withstands of an element: 1 fire, 2 water, 3 dark, 4 light.
+    engine.register_fn("resistance", |me: &mut Me, element: D| {
+        me.of(|a| a.stats.resistance.get(num(&element) as usize - 1).map_or(0.0, |r| f64::from(*r)))
     });
     engine.register_fn("boosted", |me: &mut Me, key: &str| me.of(|a| a.named.contains_key(key)));
     // For `passive`: what the skill always gives.

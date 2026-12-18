@@ -112,6 +112,12 @@ impl Actor {
         self.ailments.iter().any(|a| a.status == status)
     }
 
+    /// How many kinds of bad states it is in.
+    pub(crate) fn ailing(&self) -> usize {
+        let bad = |s: &Status| !matches!(s, Status::Haste | Status::Bless | Status::Element);
+        Status::ALL.iter().filter(|(s, _)| bad(s) && self.has(*s)).count()
+    }
+
     pub(crate) fn suffers(&self, name: &str) -> bool {
         Status::named(name).is_some_and(|s| self.has(s))
     }
@@ -161,7 +167,7 @@ impl Actor {
         let falls = matches!(self.state, State::Flinch | State::Thrown | State::Lying);
         let held = [Status::Freeze, Status::Stone, Status::Hold].into_iter().any(|s| self.has(s));
         if self.state == State::Bound {
-            if !self.ailments.iter().any(|a| a.status.binds()) {
+            if self.held.is_none() && !self.ailments.iter().any(|a| a.status.binds()) {
                 self.stand();
             }
         } else if held || (self.has(Status::Stun) && !falls && self.state != State::GetUp) {
@@ -203,6 +209,24 @@ impl Room {
             power[0] *= by_level;
             power[1] *= by_level;
         }
+        self.impose(by, to, status, ms, level, power);
+    }
+
+    /// Give someone a status effect by its level alone, with no roll and the time that the original's table gives
+    /// that level (code 008b98b0), as a skill does to its own user.
+    pub fn suffer(&mut self, to: Id, name: &str, level: f32) {
+        let Some(status) = Status::named(name) else { return };
+        let Some(library) = self.library.clone() else { return };
+        if !self.actors.get(&to).is_some_and(|a| a.alive()) {
+            return;
+        }
+        let ms = library.tables.statuses.ms(status as usize, f64::from(level)) as f32;
+        if ms > 0.0 {
+            self.impose(None, to, status, ms, level, [0.0; 4]);
+        }
+    }
+
+    fn impose(&mut self, by: Option<Id>, to: Id, status: Status, ms: f32, level: f32, power: [f32; 4]) {
         let new = Ailment {
             status,
             ms,

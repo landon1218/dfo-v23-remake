@@ -50,7 +50,7 @@ pub use powers::{Answer, Moment, Only, Outcome, Powers, SkillChange, SkillPart, 
 pub use quest::{Apparition, Episode, Feat, Find, Goal, Grade, Prey, Quest, QuestRules, Reward, Target, quest_list};
 pub use skill::{Skill, SkillMode};
 pub use stackable::{Effect, Prices, Shop, Stackable};
-pub use tables::{Difficulty, MonsterBase, Tables};
+pub use tables::{Difficulty, MonsterBase, StatusTimes, Tables};
 pub use things::{Dialog, End, Homing, Npc, Object, Pass, Speech};
 pub use tree::{Amount, Ask, Node, Tree};
 pub use scrap::Scraps;

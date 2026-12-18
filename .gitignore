@@ -20,3 +20,7 @@
 *.ani
 *.ogg
 *.wav
+
+# Original game data unpacked outside client/game, and Python caches
+/content/passiveobject/
+__pycache__/

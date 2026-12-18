@@ -32,6 +32,8 @@ pub struct Skill {
     pub cost: u32,
     pub required_skills: Vec<(i32, i32)>,
     pub magical: bool,
+    /// `[skill class]`: which of the class's kinds of skill, such as Nen for the Fighter.
+    pub class: u32,
     /// Else its own code starts the cooldown later.
     pub cools_itself: bool,
     pub icons: Vec<(String, u32)>,
@@ -116,6 +118,7 @@ impl Skill {
             required_skills: ints("pre required skill").chunks_exact(2).map(|p| (p[0], p[1])).collect(),
             cools_itself: first("auto cooltime apply", 1) != 0,
             magical: tag_name(&s, "weapon effect type").as_deref() == Some("magical"),
+            class: first("skill class", 0),
             icons: values(&s, "icon")
                 .windows(2)
                 .filter_map(|w| Some((normalize_path(w[0].as_str()?), w[1].as_i64()? as u32)))

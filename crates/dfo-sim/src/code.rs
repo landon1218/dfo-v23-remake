@@ -52,6 +52,11 @@ impl Program {
     fn freed(&self) -> Option<String> {
         self.uses.iter().find_map(|u| u.strip_prefix("free ")).map(str::to_owned)
     }
+
+    /// Those that cost less mana by the share in this one's first column.
+    fn cheapened(&self) -> impl Iterator<Item = &str> {
+        self.uses.iter().filter_map(|u| u.strip_prefix("cheaper "))
+    }
 }
 
 /// All programs, each read when it is first needed.
@@ -193,6 +198,13 @@ impl Library {
         let name = stem.rsplit('/').next().unwrap_or(stem).to_owned();
         // Skills that all classes have are written once.
         let own = self.programs.get(&self.content, &format!("remake/{stem}.rhai"));
+        // The female Gunner runs the Gunner's code (there is one class, CNGunner, that asks which she is), so her
+        // skills fall back on his programs.
+        let his = || {
+            let his = stem.strip_prefix("skill/atgunner/")?;
+            self.programs.get(&self.content, &format!("remake/skill/gunner/{his}.rhai"))
+        };
+        let own = own.or_else(his);
         let program = own.or_else(|| self.programs.get(&self.content, &format!("remake/skill/common/{name}.rhai")));
         let first = info.required_skills.first().map(|r| r.0 as u16);
         let opens = first.filter(|_| name.starts_with("cancel"));
@@ -241,6 +253,28 @@ impl Library {
                 amount: -100.0,
             };
             l.changes.push(none);
+        }
+        // Some make those their `[static data]` names cheaper by the share in their first column.
+        let cheaper = known.iter().filter(|l| l.program.as_ref().is_some_and(|p| p.used("lowers mana")));
+        let cheaper: Vec<(u16, f32)> = cheaper
+            .flat_map(|l| l.info.dungeon.static_data.iter().map(|n| (*n as u16, l.column(0))).collect::<Vec<_>>())
+            .collect();
+        for l in &mut known {
+            for (_, share) in cheaper.iter().filter(|(s, _)| *s == l.skill) {
+                let part = SkillPart::Mana;
+                l.changes.push(SkillChange { job: job.to_owned(), skill: l.skill, part, percent: true, amount: -share });
+            }
+        }
+        // Others name those themselves.
+        let named = known.iter().flat_map(|l| {
+            let names = l.program.iter().flat_map(|p| p.cheapened()).map(str::to_owned);
+            names.map(|name| (name, l.column(0))).collect::<Vec<_>>()
+        });
+        for (name, share) in named.collect::<Vec<_>>() {
+            for l in known.iter_mut().filter(|l| l.name == name) {
+                let part = SkillPart::Mana;
+                l.changes.push(SkillChange { job: job.to_owned(), skill: l.skill, part, percent: true, amount: -share });
+            }
         }
         // What one lacks can matter too: those who never learned to wear plate are slow in it.
         let lacks = list.keys().map(|s| *s as u16).filter(|s| known.iter().all(|l| l.skill != *s));
@@ -292,6 +326,8 @@ pub struct Cast {
     pub(crate) landed: bool,
     /// Whom it keeps where, from its own place.
     pub(crate) holds: Vec<(Id, [f32; 3])>,
+    /// What the fighter was doing before, and how fast it went forward.
+    pub(crate) came: Option<(State, f32)>,
 }
 
 impl Cast {
@@ -316,6 +352,7 @@ impl Cast {
             hurt_by: Vec::new(),
             landed: false,
             holds: Vec::new(),
+            came: None,
         }
     }
 
@@ -357,6 +394,10 @@ impl Actor {
     /// Start performing a skill. Its program begins at the end of the tick.
     pub(crate) fn begin_cast(&mut self, learned: Arc<Learned>) {
         let Some(program) = learned.program.clone() else { return };
+        let came = Some((self.state, self.vel[0] * self.forward()));
+        if matches!(self.state, State::Skill(..)) && !program.used("skill") {
+            self.notes.entry("muscle shift".to_owned()).and_modify(|n| *n -= 1.0);
+        }
         self.left_casts.extend(self.cast.take());
         self.state = State::Skill(learned.skill, 0);
         self.swing = None;
@@ -364,7 +405,7 @@ impl Actor {
             self.vel = [0.0; 3];
         }
         self.halt();
-        self.cast = Some(Cast::new(program, Some(learned)));
+        self.cast = Some(Cast { came, ..Cast::new(program, Some(learned)) });
     }
 
     /// Some skills change the ordinary attacks while they linger. They start with a stage of their own.
@@ -396,8 +437,16 @@ impl Actor {
             if learned.info.cools_itself {
                 self.cool(learned.skill, learned.cooldown_ms());
             }
+            self.used.push(learned.skill);
         }
-        self.begin_cast(learned);
+        // Some take effect without a pause in what the fighter does; only their `buff_...` functions run.
+        match learned.program.clone().filter(|p| p.used("apart")) {
+            Some(program) => {
+                let cast = Cast { left_ms: Some(0.0), ..Cast::new(program, Some(learned.clone())) };
+                self.left_buffs.extend(self.buffs.insert(learned.skill, cast));
+            }
+            None => self.begin_cast(learned),
+        }
     }
 
     /// The skill cannot be used again for so long.
@@ -407,16 +456,27 @@ impl Actor {
         self.cooled.push((skill, ms));
     }
 
+    /// How many more times one skill may follow another just now.
+    fn shifts_left(&self) -> f32 {
+        if self.named.contains_key("muscle shift") { self.notes.get("muscle shift").copied().unwrap_or(0.0) } else { 0.0 }
+    }
+
     /// May this skill start from what the fighter is doing?
     pub(crate) fn opens(&self, learned: &Learned) -> bool {
-        let Some(program) = learned.program.as_ref().filter(|p| p.has("start")) else { return false };
-        match self.state {
+        let Some(program) = learned.program.as_ref().filter(|p| p.has("start") || p.used("apart")) else {
+            return false;
+        };
+        // What some skills do instead of an ordinary attack can be broken off like one.
+        let attacks = self.cast.as_ref().is_some_and(|c| c.stage >= 10 && c.program.used("instead of attack"));
+        let state = if attacks && matches!(self.state, State::Skill(..)) { State::Attack(0) } else { self.state };
+        match state {
             State::Stand | State::Walk | State::Run => !program.used("not standing"),
             State::Jump | State::JumpAttack => program.used("air"),
             State::Attack(_) | State::DashAttack | State::Shoot(_) => {
                 program.used("attack") || self.skills.values().any(|l| l.opens == Some(learned.skill))
             }
-            State::Skill(now, _) => program.used("skill") && now != learned.skill,
+            // Muscle Shift lets any skill follow another a few times.
+            State::Skill(now, _) => now != learned.skill && (program.used("skill") || self.shifts_left() >= 1.0),
             State::Flinch | State::Thrown | State::Lying | State::GetUp => program.used("hurt"),
             _ => false,
         }
@@ -563,6 +623,7 @@ impl Room {
             self.end_casts(id);
             self.run_buffs(id, dt_ms);
             self.run_cast(id, dt_ms);
+            self.tell_used(id);
             self.end_casts(id);
         }
         self.keep_holds();
@@ -746,6 +807,24 @@ impl Room {
         }
         if let Some(a) = self.actors.get_mut(&id) {
             a.refresh_stats();
+        }
+    }
+
+    /// Learned skills whose programs have `used(me, skill)` hear of each skill used, once it has begun, as the
+    /// Fighter's own "use skill" does for Overstrain (code 00693960).
+    fn tell_used(&mut self, id: Id) {
+        let Some(a) = self.actors.get_mut(&id).filter(|a| !a.used.is_empty()) else { return };
+        let (used, skills) = (std::mem::take(&mut a.used), a.skills.clone());
+        for skill in used {
+            let Some(name) = skills.get(&skill).map(|l| l.name.clone()) else { continue };
+            for learned in skills.values() {
+                let Some(program) = learned.program.as_ref().filter(|p| p.has("used")) else { continue };
+                let data = &mut Dynamic::from(Map::new());
+                let name = name.clone();
+                _ = self.run(program, Some(learned.clone()), id, Slot::Passing, "used", data, move |_| {
+                    vec![Dynamic::from(name.clone())]
+                });
+            }
         }
     }
 

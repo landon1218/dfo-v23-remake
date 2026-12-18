@@ -47,6 +47,8 @@ pub enum Motion {
     Extra(u8),
     /// What an object does last.
     Last,
+    /// Gathering strength for a buff.
+    Buff,
 }
 
 impl From<Deed> for Motion {
@@ -66,7 +68,7 @@ impl From<Deed> for Motion {
     }
 }
 
-const NAMED: [(Motion, &str); 14] = [
+const NAMED: [(Motion, &str); 15] = [
     (Motion::Waiting, "waiting"),
     (Motion::Move, "move"),
     (Motion::Sit, "sit"),
@@ -79,6 +81,7 @@ const NAMED: [(Motion, &str); 14] = [
     (Motion::Dash, "dash"),
     (Motion::DashAttack, "dashattack"),
     (Motion::GetItem, "getitem"),
+    (Motion::Buff, "buff"),
     (Motion::SimpleRest, "simple rest"),
     (Motion::SimpleMove, "simple move"),
 ];

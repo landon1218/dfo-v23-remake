@@ -223,7 +223,8 @@ impl Object {
                 Some("pass only blue team") => Pass::Team(1),
                 _ => Pass::All,
             },
-            piercing: number("piercing power").unwrap_or(0.0),
+            // Written in percent, unlike a gun's (code 004e9030).
+            piercing: number("piercing power").unwrap_or(0.0) * 10.0,
             ani: ani.or_else(|| path(&s, file, "basic motion")),
             etc_anis: paths(&s, file, "etc motion"),
             action,

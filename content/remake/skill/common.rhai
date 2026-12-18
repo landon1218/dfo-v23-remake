@@ -17,6 +17,25 @@ fn spell(me, rest) {
     true
 }
 
+// Buffs take a state of their own: strength gathers about the fighter for the casting time, and at its end the buff is
+// there, without a rest (state 0xe of every class, client 004de370). Use it like `spell`.
+fn gather_buff(me) {
+    if me.stage == 0 {
+        let ms = me.casting_ms / me.cast_speed;
+        me.play("buff");
+        me.stop();
+        me.within(ms);
+        me.last(ms);
+        me.casting(ms);
+        me.effect("common/commoneffect/animation/buffchargeglow", 1, 0, 30);
+        me.burst("common/commoneffect/particle/buffchargeparticle.ptl", 0, 0, 0);
+        me.sound("MOON_CURTAIN_LIGHT");
+        return false;
+    }
+    me.last(0);
+    true
+}
+
 // What `over` does for spells.
 fn after_spell(me) {
     if me.stage == 0 { me.enter(1); } else { me.done(); }
@@ -51,4 +70,11 @@ fn share(n) { `${n}%` }
 // How many someone counts for where a skill gets stronger with every enemy: ordinary ones, champions, named, bosses.
 fn counts_for(foe, champion, named, boss) {
     switch foe.rank { 1 => champion, 2 => named, 3 => boss, _ => 1 }
+}
+
+// The fighter and the friends standing within a stretch so wide, for spells that help the whole party.
+fn party_near(me, wide) {
+    let near = me.friends(wide / 2, wide / 2, wide / 4);
+    near.insert(0, me);
+    near
 }

@@ -2,7 +2,7 @@
 
 use crate::{
     body::{Body, Clip, ClipFrame, Motion, Sort},
-    code::{Cast, Learned, Pace, Skills},
+    code::{Cast, Learned, Me, Pace, Skills},
     guns::{GunStep, Shooting},
     items::Mending,
     rules::{Boost, GRAVITY, Stats, launch_speed},
@@ -137,6 +137,8 @@ pub struct Actor {
     pub(crate) left_buffs: Vec<Cast>,
     /// A skill that wants to see first whether it can be used.
     pub(crate) asks: Option<u16>,
+    /// Skills just used, for the programs of passive skills to hear of.
+    pub(crate) used: Vec<u16>,
     /// What the room has to tell others.
     pub(crate) cooled: Vec<(u16, f32)>,
     pub(crate) spent: Vec<(i32, u32)>,
@@ -168,10 +170,19 @@ pub struct Actor {
     pub(crate) gear_rest: Vec<f32>,
     pub invincible_ms: f32,
     pub grabable: bool,
+    /// Degrees that whoever holds it leans it forward.
+    pub lean: f32,
     /// Hits take the weapon's feel from here: the body's own, or the maker's.
     pub weapon_hit: Option<WeaponHit>,
     /// Chance in a thousand that a thrown object goes on through whom it hits.
     pub piercing: f32,
+    /// A wall round it, as wide as the first number and as strong as the second, that takes the blows its side would
+    /// get from outside.
+    pub barrier: Option<[f32; 2]>,
+    /// Hits in a row so far, and how long the next may take to count as one more.
+    pub(crate) combo: (u32, f32),
+    /// Mana Shield: the share of a blow that mana takes instead of life, and how much mana each point of it costs.
+    pub mana_shield: Option<[f32; 2]>,
     /// What it sounds like when a bullet hits.
     pub(crate) hit_sound: Option<String>,
     pub(crate) shooting: Shooting,
@@ -187,6 +198,7 @@ pub struct Actor {
     pub(crate) grudges: HashMap<Id, f32>,
     /// Kind and element of the last hit taken.
     pub(crate) last_hit: Option<(HitKind, Element)>,
+    pub(crate) hit_by_thing: bool,
     pub(crate) ailments: Vec<Ailment>,
     pub(crate) mending: Vec<Mending>,
     /// Protection that does not depend on what it is doing, and for how long.
@@ -217,7 +229,7 @@ pub struct Actor {
     pub(crate) timer_ms: f32,
     pub(crate) brake: f32,
     air_speed: [f32; 2],
-    bounced: bool,
+    pub(crate) bounced: bool,
     pub(crate) finished: bool,
     queue: VecDeque<(Press, f32)>,
     act: Option<Arc<Act>>,
@@ -260,6 +272,7 @@ impl Actor {
             left_casts: Vec::new(),
             left_buffs: Vec::new(),
             asks: None,
+            used: Vec::new(),
             cooled: Vec::new(),
             spent: Vec::new(),
             gifts: Vec::new(),
@@ -281,8 +294,12 @@ impl Actor {
             leaps_back: None,
             invincible_ms: 0.0,
             grabable: true,
+            lean: 0.0,
             weapon_hit: body.weapon_hit.clone(),
             piercing: body.object.as_ref().map_or(0.0, |o| o.piercing),
+            barrier: None,
+            mana_shield: None,
+            combo: (0, 0.0),
             hit_sound: None,
             shooting: Shooting::default(),
             gone: false,
@@ -291,6 +308,7 @@ impl Actor {
             wounds: Vec::new(),
             grudges: HashMap::new(),
             last_hit: None,
+            hit_by_thing: false,
             ailments: Vec::new(),
             mending: Vec::new(),
             shields: Vec::new(),
@@ -321,8 +339,11 @@ impl Actor {
         }
     }
 
-    /// Degrees its picture is turned by, for objects that point where they fly.
+    /// Degrees its picture is turned by, for objects that point where they fly and those someone holds.
     pub fn tilt(&self) -> f32 {
+        if self.held.is_some() {
+            return self.lean;
+        }
         let turns = self.body.object.as_ref().and_then(|o| o.homing).is_some_and(|h| h.turns_picture);
         self.heading.filter(|_| turns).map_or(0.0, |h| {
             let turned = h.to_degrees();
@@ -380,6 +401,11 @@ impl Actor {
         self.clip().frames.get(self.frame)
     }
 
+    /// Armor of some kind for so long, whatever is being done.
+    pub fn shield_for(&mut self, armor: DamageType, ms: f32) {
+        self.shields.push((armor, ms));
+    }
+
     pub fn armor(&self) -> DamageType {
         let by_skill = match (self.state, &self.cast) {
             (State::Skill(..), Some(cast)) if cast.armor == DamageType::Unbreakable => {
@@ -410,7 +436,7 @@ impl Actor {
         let rate = match self.state {
             State::Shoot(_) | State::JumpAttack if self.body.gun.is_some() => {
                 let kit = self.body.gun.as_ref().expect("checked above");
-                self.shooting.rate(self.state, &kit.gun, s.attack_speed * 0.001)
+                self.shooting.rate(self.state, &kit.gun, s)
             }
             State::Walk | State::Run => s.move_speed * 0.001,
             State::Attack(_) | State::DashAttack | State::JumpAttack => s.attack_speed * 0.001,
@@ -532,6 +558,10 @@ impl Actor {
             if self.boosts.len() != before {
                 self.refresh_stats();
             }
+        }
+        self.combo.1 -= dt_ms;
+        if self.combo.1 <= 0.0 {
+            self.combo.0 = 0;
         }
         if !self.named.is_empty() {
             let before = self.named.len();
@@ -829,8 +859,10 @@ impl Actor {
 
     /// Whether someone can take hold of it.
     pub(crate) fn holdable(&self) -> bool {
-        let free = !self.untouchable() && self.armor() == DamageType::Normal && self.held.is_none();
-        self.alive() && self.sort() != Sort::Object && self.grabable && self.rank < 3 && free
+        // Source: client 004adce0. What cannot reel or fall cannot be lifted either.
+        let moves = [Motion::Damage(0), Motion::Down].iter().all(|m| self.body.clips.contains_key(m));
+        let free = !self.untouchable() && self.held.is_none() && !self.has(Status::Freeze) && !self.has(Status::Stone);
+        self.alive() && self.sort() != Sort::Object && self.grabable && moves && free
     }
 
     /// Take over what its maker told it: its blow, and how it sets off.
@@ -845,6 +877,8 @@ impl Actor {
             number("plus").into_iter().for_each(|n| swing.boost.add = n as f32);
             number("push").into_iter().for_each(|n| swing.push = n as f32);
             number("raise").into_iter().for_each(|n| swing.lift = n as f32);
+            let spared = given.get("spare").and_then(|d| Some(d.read_lock::<Me>()?.id));
+            swing.done.extend(spared);
         }
         number("size").into_iter().for_each(|n| self.scale = n as f32 * 0.01);
         let forward = self.forward();
@@ -973,6 +1007,14 @@ impl Actor {
         self.brake = FLINCH_SPEED * 1000.0 / stun_ms.min(FLINCH_PUSH_MS);
     }
 
+    /// Falls where it is and lies on the ground at once, without bouncing.
+    pub fn lie_down(&mut self) {
+        if self.alive() {
+            self.throw(0.0, 0.0);
+            self.bounced = true;
+        }
+    }
+
     /// `push` is signed by direction.
     pub fn throw(&mut self, push: f32, lift: f32) {
         let weight = self.stats.weight;
@@ -984,6 +1026,7 @@ impl Actor {
 
     pub fn die(&mut self) {
         self.hp = 0.0;
+        self.held = None;
         (self.mending, self.shields) = (Vec::new(), Vec::new());
         if self.body.scripts.contains_key(&self.actual(Motion::Last)) {
             self.set(State::Dead, Motion::Last);
