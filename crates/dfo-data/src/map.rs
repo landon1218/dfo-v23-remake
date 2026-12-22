@@ -82,10 +82,54 @@ pub struct MapMonster {
     pub rank: String,
 }
 
+/// What a `special passive object` gives away once it is broken.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Inside {
+    /// How often to try for something of one of the dungeon's own lists, and for anything at all.
+    Items { list: i32, own: u32, any: u32 },
+    /// Another object, such as a fairy or a cloud of poison.
+    Object { index: i32, level: u32, chance: f32 },
+    Monster { index: i32, level: u32, chance: f32 },
+}
+
 #[derive(Debug, Clone)]
 pub struct MapObject {
     pub index: i32,
     pub pos: [f32; 3],
+    pub inside: Vec<Inside>,
+}
+
+/// Each has its place and how many rows follow; a row is a word and five numbers.
+fn special_objects(tokens: &[Token]) -> Vec<MapObject> {
+    let mut found: Vec<MapObject> = Vec::new();
+    let mut place = Vec::new();
+    let mut at = 0;
+    while let Some(token) = tokens.get(at) {
+        at += 1;
+        if let Some(n) = token.as_f64() {
+            place.push(n as f32);
+            if place.len() == 5 {
+                found.push(MapObject { index: place[0] as i32, pos: xyz(&place[1..]), inside: Vec::new() });
+                place.clear();
+            }
+            continue;
+        }
+        let values: Vec<f32> = numbers(&tokens[at..tokens.len().min(at + 5)]);
+        at += values.len();
+        let (Some(kind), Some(object), &[a, b, c, d, ..]) = (name(token), found.last_mut(), values.as_slice()) else {
+            continue;
+        };
+        let tries = |n: f32| n.max(0.0) as u32;
+        // The last two read like "3 in 10"; without a second number it is certain.
+        let (level, chance) = (b.max(1.0) as u32, if d > 0.0 { (c / d).min(1.0) } else { 1.0 });
+        object.inside.extend(match kind.as_str() {
+            "item" => Some(Inside::Items { list: a as i32, own: tries(b), any: tries(c) }),
+            "trap" => Some(Inside::Object { index: a as i32, level, chance }),
+            "monster" => Some(Inside::Monster { index: a as i32, level, chance }),
+            _ => None,
+        });
+    }
+    found
 }
 
 #[derive(Debug, Clone)]
@@ -200,7 +244,8 @@ impl Map {
                 .collect(),
             objects: numbers(block("passive object"))
                 .chunks_exact(4)
-                .map(|v| MapObject { index: v[0] as i32, pos: xyz(&v[1..]) })
+                .map(|v| MapObject { index: v[0] as i32, pos: xyz(&v[1..]), inside: Vec::new() })
+                .chain(special_objects(block("special passive object")))
                 .collect(),
             npcs: npcs
                 .iter()

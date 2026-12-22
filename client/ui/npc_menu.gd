@@ -69,7 +69,7 @@ func open(who: Dictionary, at := Vector2(-1, -1)) -> void:
 	light()
 	var beside: Vector2 = at if at.x >= 0 else person.get("screen_at", Vector2(320, 260)) + Vector2(24, -size.y * 0.75)
 	position = beside.round().clamp(Vector2(4, 24), Vector2(636, 390) - size)
-	game.play_sound(person.voice)
+	game.greet(person.voice)
 	show()
 	move_to_front()
 

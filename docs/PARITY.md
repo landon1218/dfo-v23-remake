@@ -384,6 +384,25 @@ beside them in `[int data]`.
   coat 500/900/1800, hair 2000, weapon front 2600 (data). The bare body goes at 1000: a guess from
   the gap between "back" and "front" parts, checked only by eye.
 
+## Things on a map (data: `[passive object]` and `[special passive object]` of `.map`, `passiveobject/`)
+- What can be struck wears down in stages, each with its own picture, health or number of blows, and stays in the
+  way until its file says that the ruin no longer is.
+- `[special passive object]` says what is inside: tries at the dungeon's own lists, monsters, traps, or a fairy.
+
+## Avatars, creatures and the cash shop (data `equipment/`, `creature/*.cre`, `etc/newcashshop.etc`)
+- A picture's name with a `%04d` hole takes both numbers of `[variation]`: a hundred times the first, plus the second.
+  Skin `0 2` is `sm_body0002.img`.
+- `[animation job]` says for which class the layers after it are. All 691 guns have layers for both gunners; the male
+  one's pictures of pistols are empty while he sprints.
+- An egg's `[output index]` is the creature that hatches from it; `[creature species]` is that creature's `.cre`.
+- `newcashshop.etc` lists what is sold, in order: 5,482 avatars, the eggs, and items. A row has the shop's number first
+  and the item's second.
+
+## Map select (`interface/selectdungeon.img`, `worldmap/`)
+A sign is a file: 0 chosen, 1 its glow, 2 not chosen, 3 pointed at, 4 locked, 5 to 7 the title in the colour of a
+higher difficulty. The arrows 10 to 15 go in the plate at its lower edge, at (61, 65) and (84, 65) from its corner:
+measured on all 56 signs.
+
 ## Guesses in use
 These work but did not come from the original. Replace them when the real rule is found.
 
@@ -414,6 +433,10 @@ These work but did not come from the original. Replace them when the real rule i
 | Champions | No stronger than ordinary monsters |
 | Attack speed | `[attack speed]` / 1000 times the animation (Slayer 850 bare-handed), by analogy with walking; not read from the code |
 | Skill tree | V23 has no places for skills: ours are by level |
+| Things on a map | How much health a fairy gives, how long and strongly the others help; gatekeepers step aside once everyone is beaten; no damage numbers; the numbers of trap and monster rows are read as "3 in 10" |
+| Creatures | How closely they follow; an egg hatches when it is put on |
+| Cash shop | All prices, consumables in tens, and the last eggs, which the original only had in packages. Remy's Touch and Mana-Aid do what their descriptions say |
+| Mouse pointer | How fast its pictures change |
 
 ## Not yet recovered
 - Critical multiplier value (its writer was not found), hit stop.
@@ -423,4 +446,6 @@ These work but did not come from the original. Replace them when the real rule i
 - Computer-controlled players (`aicharacter/`), whom about 30 quests want beaten or saved.
 - Goals for duels (`pvp rank`); quests for creatures, and those that need dungeons this version lacks.
   None of these is offered yet.
+- Creatures' own skills, hunger and growth.
+- Cash shop goods that need a system of their own: contracts, megaphones, the owl, resealing, packages.
 - Each skill's hard-coded behaviour.

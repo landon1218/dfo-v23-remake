@@ -431,3 +431,148 @@ fn nobody_walks_off_the_ground_of_any_dungeon_room() {
     assert!(rooms > 100, "only {rooms} rooms");
     assert!(bad.is_empty(), "{} of {rooms} rooms let one out:\n{}", bad.len(), bad.join("\n"));
 }
+
+/// Barrels and pillars are in the way of whoever walks or runs.
+#[test]
+fn solid_objects_stop_whoever_walks_into_them() {
+    for (index, run_up) in [(221, false), (221, true), (801, false), (801, true), (325, true), (811, true)] {
+        let mut r = room();
+        r.add(Actor::new(1, 0, slayer(1), [300.0, 200.0, 0.0]));
+        r.place(index, 1, [600.0, 200.0, 0.0]).unwrap();
+        run(&mut r, 1000.0, |_| {});
+        r.actors.get_mut(&1).unwrap().control = Control { x: 1, run: run_up, ..Control::default() };
+        run(&mut r, 4000.0, |_| {});
+        let at = r.actors[&1].pos;
+        assert!(at[0] < 600.0, "walked through object {index} (running: {run_up}) to {at:?}");
+    }
+}
+
+/// A barrel falls apart at the first blow and gives up what is inside; a stone pillar stays as a stump.
+#[test]
+fn things_of_the_map_break() {
+    let blow = |index: i32, blows: usize| {
+        let mut r = room();
+        r.add(Actor::new(1, 0, slayer(1), [300.0, 200.0, 0.0]));
+        let id = r.place(index, 1, [350.0, 200.0, 0.0]).unwrap();
+        let mut events = Vec::new();
+        for _ in 0..blows {
+            r.actors.get_mut(&1).unwrap().control.presses.push(Press::Attack);
+            for _ in 0..90 {
+                r.step();
+                events.append(&mut r.events);
+            }
+        }
+        let opened = events.iter().filter(|e| matches!(e, Event::Opened { id: i, .. } if *i == id)).count();
+        (r.actors.get(&id).map(|a| a.motion), opened)
+    };
+    assert_eq!(blow(221, 1), (None, 1), "barrel");
+    assert_eq!(blow(231, 1), (Some(Motion::Etc(0)), 1), "pillar");
+    assert_eq!(blow(231, 4), (Some(Motion::Etc(0)), 1), "pillar struck again");
+}
+
+/// Whoever touches the fairy out of a barrel is healed, once.
+#[test]
+fn fairies_heal_who_touches_them() {
+    let mut r = room();
+    r.add(Actor::new(1, 0, slayer(10), [300.0, 200.0, 0.0]));
+    r.actors.get_mut(&1).unwrap().hp = 1.0;
+    let id = r.let_out(2002, 1, [360.0, 200.0, 0.0]).unwrap();
+    run(&mut r, 1000.0, |_| {});
+    assert!(r.actors.contains_key(&id), "it waits");
+    assert!(r.actors[&1].hp < 5.0);
+    r.actors.get_mut(&1).unwrap().control = Control { x: 1, ..Control::default() };
+    run(&mut r, 1500.0, |_| {});
+    let me = &r.actors[&1];
+    assert!(me.hp >= me.stats.hp_max && !r.actors.contains_key(&id), "{} of {}", me.hp, me.stats.hp_max);
+}
+
+/// The ground of a room as squares, and which of them can be walked to from its first door.
+struct Walk {
+    size: [usize; 2],
+    seen: Vec<bool>,
+}
+
+const STEP: [f32; 2] = [8.0, 6.0];
+
+impl Walk {
+    fn new(ground: &Ground, from: [f32; 2], reach: [f32; 2], blocks: &[([f32; 3], [f32; 2])]) -> Self {
+        let size = [(ground.width() / STEP[0]) as usize + 1, (ground.depth() / STEP[1]) as usize + 1];
+        let mut walk = Self { size, seen: vec![false; size[0] * size[1]] };
+        let at = |[x, y]: [usize; 2]| [x as f32 * STEP[0], y as f32 * STEP[1]];
+        let free = |c: [usize; 2]| {
+            let hit = |(pos, r): &([f32; 3], [f32; 2])| (0..2).all(|i| (at(c)[i] - pos[i]).abs() < r[i] + reach[i]);
+            ground.fits(at(c), reach, false) && !blocks.iter().any(hit)
+        };
+        // Who comes in on top of something can walk off it.
+        let cells = (0..size[0]).flat_map(|x| (0..size[1]).map(move |y| [x, y]));
+        let far = |c: &[usize; 2]| (at(*c)[0] - from[0]).hypot(at(*c)[1] - from[1]) as i32;
+        let mut open: Vec<_> = cells.filter(|c| free(*c)).min_by_key(far).into_iter().collect();
+        while let Some([x, y]) = open.pop() {
+            for [x, y] in [[x + 1, y], [x.wrapping_sub(1), y], [x, y + 1], [x, y.wrapping_sub(1)]] {
+                if x < size[0] && y < size[1] && !walk.seen[y * size[0] + x] && free([x, y]) {
+                    walk.seen[y * size[0] + x] = true;
+                    open.push([x, y]);
+                }
+            }
+        }
+        walk
+    }
+
+    /// One can walk to within so many squares of this place.
+    fn near(&self, to: [f32; 2], squares: [i32; 2]) -> bool {
+        let c = [0, 1].map(|i| (to[i] / STEP[i]) as i32);
+        (-squares[1]..=squares[1]).any(|dy| {
+            (-squares[0]..=squares[0]).any(|dx| {
+                let (x, y) = (c[0] + dx, c[1] + dy);
+                x >= 0 && y >= 0 && (x as usize) < self.size[0] && (y as usize) < self.size[1] && self.seen[y as usize * self.size[0] + x as usize]
+            })
+        })
+    }
+}
+
+/// What cannot be broken never closes the way between the doors of a room, nor to those one must beat there.
+#[test]
+fn solid_objects_leave_a_way_through_every_dungeon_room() {
+    let reach = slayer(1).reach;
+    let mut closed = Vec::new();
+    for path in LIBRARY.content.list("map/map.usa.lst").unwrap().into_values().filter(|p| LIBRARY.content.exists(p)) {
+        let map = Map::load(&LIBRARY.content, &path).unwrap();
+        let (Some(gates), Some(doors)) = (map.gates, map.doors) else { continue };
+        if map.dungeons.is_empty() {
+            continue;
+        }
+        let Ok(ground) = Ground::load(&LIBRARY.content, &map) else { continue };
+        let blocks: Vec<([f32; 3], [f32; 2])> = map
+            .objects
+            .iter()
+            .filter_map(|o| {
+                let body = LIBRARY.object(o.index, 1).ok()?;
+                let object = body.object.as_ref()?;
+                let lasts = object.wear.as_ref().is_none_or(|w| !w.crumbles && !w.clears) && object.hp_max.is_none();
+                // Those who watch over doors step aside, and barriers have a script of their own.
+                let lasts = lasts && object.action.is_none() && ![30397, 30398].contains(&o.index);
+                (object.pass == dfo_data::Pass::Nobody && lasts).then_some((o.pos, body.reach))
+            })
+            .collect();
+        // Doors in the order of `gates`: left, right, up, down.
+        let bits = [dfo_data::LEFT, dfo_data::RIGHT, dfo_data::UP, dfo_data::DOWN];
+        let mut ends: Vec<([f32; 2], [i32; 2])> = (0..4)
+            .filter(|&i| doors & bits[i] != 0)
+            // Where the server puts whoever comes in.
+            .map(|i| ground.nearest_free([0, 1].map(|n| gates[i][n] + [[80.0, 0.0], [-80.0, 0.0], [0.0, 60.0], [0.0, -60.0]][i][n]), reach))
+            .map(|at| (at, [16, 16]))
+            .collect();
+        let Some(&(first, _)) = ends.first() else { continue };
+        // About as far as a blow goes.
+        ends.extend(map.monsters.iter().map(|m| ([m.pos[0], m.pos[1]], [9, 3])));
+        let [before, after] = [&[][..], &blocks[..]].map(|b| {
+            let walk = Walk::new(&ground, first, reach, b);
+            ends.iter().map(|(at, squares)| walk.near(*at, *squares)).collect::<Vec<_>>()
+        });
+        let lost: Vec<_> = (0..ends.len()).filter(|&i| before[i] && !after[i]).map(|i| ends[i].0).collect();
+        if !lost.is_empty() {
+            closed.push(format!("{path} from {first:?} to {lost:?}"));
+        }
+    }
+    assert!(closed.is_empty(), "{} rooms:\n{}", closed.len(), closed.join("\n"));
+}

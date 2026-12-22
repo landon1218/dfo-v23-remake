@@ -103,7 +103,8 @@ var dungeon_select: Control
 var revive: Control
 var result: Control
 var over := false
-var hint := Art.label("", Vector2(0, 366), Art.GOLD)
+## Right of the chat, whose lines are up to 300 wide.
+var hint := Art.label("", Vector2(304, 366), Art.GOLD)
 
 # Authentic loading screen cover (`loading_screen_map_transition.png`)
 var cover := Control.new()
@@ -128,7 +129,7 @@ func _ready() -> void:
 	minimap.hud = self
 	minimap.position = Vector2(640, 0)
 	add_child(minimap)
-	hint.size.x = 640
+	hint.size.x = 332
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(hint)

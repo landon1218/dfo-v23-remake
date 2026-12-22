@@ -5,6 +5,7 @@ extends Control
 signal finished
 
 const Art = preload("res://ui/art.gd")
+const Ink = preload("res://ui/ink.gd")
 const Layer = preload("res://ui/layer.gd")
 const RESULT = "interface/newresult/result.img"
 const REWARD = "interface/newresult/reward.img"
@@ -26,6 +27,8 @@ var step := COME
 var since := 0.0
 var clock := 0.0
 var things: Array[Dictionary] = []
+## The words on the cards.
+var names: Control
 var packed := 0
 ## Cards turned over: what the server said about them, and when.
 var turned := {}
@@ -144,6 +147,7 @@ func paint_circle(on: Control) -> void:
 
 
 func paint_chest(on: Control) -> void:
+	var ink := Ink.over(on)
 	Art.put(on, REWARD, 84, Vector2(0, -62), fade())
 	if step > GLITTER:
 		return
@@ -151,13 +155,12 @@ func paint_chest(on: Control) -> void:
 	Art.put(on, REWARD, 35, Vector2.ZERO, minf(fade() * left, 220 / 255.0))
 	for i in mini(packed, MOST_SACKS):
 		Art.put(on, REWARD, i * 3, Vector2.ZERO, left)
-	var font := get_theme_default_font()
 	for row in mini(things.size() - packed, 4):
 		var thing := things[packed + row]
 		var at := Vector2(105, 177 + row * 31)
 		if not thing.is_empty():
 			on.draw_texture(thing.icon, at, Color(1, 1, 1, fade()))
-			on.draw_string(font, at + Vector2(28, 18), thing.name, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(Art.RARITY[thing.rarity], fade()))
+			ink.write(thing.name, at + Vector2(28, 18), Color(Art.RARITY[thing.rarity], fade()), 0)
 	Art.put(on, REWARD, 53, Vector2.ZERO, fade() * left)
 
 
@@ -185,6 +188,7 @@ func dealt(paid: bool, place: int) -> Array:
 
 
 func paint_cards(on: Control) -> void:
+	names = Ink.over(on)
 	if step < DEAL:
 		return
 	for paid: bool in ROWS:
@@ -230,23 +234,21 @@ func open_card(on: Control, card: Dictionary, at: Vector2) -> void:
 	if not card.opened:
 		card.opened = true
 		game.play_sound("REWARD_OPEN2")
-	var font := get_theme_default_font()
 	if not card.thing.is_empty():
 		on.draw_texture(card.thing.icon, at + Vector2(65, 17), Color(1, 1, 1, alpha))
-		centred(on, font, at + Vector2(79, 64), card.thing.name, Color(Art.RARITY[card.thing.rarity], alpha))
+		centred(at + Vector2(79, 64), card.thing.name, Color(Art.RARITY[card.thing.rarity], alpha))
 	if card.gold:
-		centred(on, font, at + Vector2(85, 87), "%d Gold" % card.gold, Color(Art.GOLD, alpha))
+		centred(at + Vector2(85, 87), "%d Gold" % card.gold, Color(Art.GOLD, alpha))
 	var plate := Vector2(at.x + 3, 60 if not card.paid else 313)
 	Art.put(on, REWARD, 60 if card.mine else 61, plate, alpha)
 	on.draw_texture_rect(Art.tex(FACES, card.job), Rect2(plate + Vector2(5, 5), Vector2(24, 24)), false, Color(1, 1, 1, alpha))
-	on.draw_string(font, plate + Vector2(36, 21), card.name, HORIZONTAL_ALIGNMENT_LEFT, 105, 11, Color(1, 1, 1, alpha))
+	names.write(card.name, plate + Vector2(36, 21), Color(1, 1, 1, alpha), 0, 105)
 
 
-func centred(on: Control, font: Font, at: Vector2, text: String, colour: Color) -> void:
+func centred(at: Vector2, text: String, colour: Color) -> void:
 	var lines := text.split("\n")[0]
-	var wide := minf(font.get_string_size(lines, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x, 140)
-	on.draw_string_outline(font, at - Vector2(wide / 2, 0).round(), lines, HORIZONTAL_ALIGNMENT_LEFT, 140, 11, 2, Color(0, 0, 0, colour.a))
-	on.draw_string(font, at - Vector2(wide / 2, 0).round(), lines, HORIZONTAL_ALIGNMENT_LEFT, 140, 11, colour)
+	var wide := minf(get_theme_default_font().get_string_size(lines, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x, 140)
+	names.write(lines, (at - Vector2(wide / 2, 0)).round(), colour, 2, 140)
 
 
 func paint_glow(on: Control) -> void:

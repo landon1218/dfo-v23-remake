@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use dfo_data::{
-    Action, Ani, AudioTags, Character, Content, Dungeon, Episode, Equipment, Goods, GoodsList, GraphicEffect, List,
+    Action, Ani, AudioTags, Character, Content, Creature, Dungeon, Episode, Equipment, Goods, GoodsList, GraphicEffect, List,
     Monster, Npc, Object, Particle, Prices, Quest, QuestRules, RegionMap, Shop, Skill, Tables, Town, Upgrades, Voices, WorldMap, fill_image_name, normalize_job,
     quest_list,
 };
@@ -99,6 +99,8 @@ pub struct Costume {
     /// What kinds of monster it is, as pictures of `category.img`.
     pub kinds: Vec<u32>,
     pub layer: Option<dfo_data::Layer>,
+    /// Goes along with whoever wears this.
+    pub creature: Option<Rc<Creature>>,
 }
 
 /// The bare body's place among the layers. Read off the original's numbers:
@@ -143,6 +145,8 @@ pub struct Assets {
     dungeons: List,
     world_maps: List,
     towns: List,
+    creature_files: List,
+    creatures: Cache<i32, Creature>,
     /// By monster number.
     voices: HashMap<i32, Voices>,
     pictures: Cache<(String, u32, Ink), Picture>,
@@ -190,6 +194,8 @@ impl Assets {
             dungeons: content.list("dungeon/dungeon.usa.lst")?,
             world_maps: content.list("worldmap/worldmap.usa.lst")?,
             towns: content.list("town/town.usa.lst")?,
+            creature_files: content.list("creature/creature.usa.lst")?,
+            creatures: Cache::new(),
             voices: Voices::of_monsters(&content),
             pictures: Cache::new(),
             particles: Cache::new(),
@@ -260,146 +266,72 @@ impl Assets {
         self.items.get(&index, &|| format!("item {index}"), || self.goods.read(&self.content, index))
     }
 
-    /// Curated real avatars for a class and optional slot filter (e.g. `"hair avatar"`, or `""` for all slots).
-    pub fn nx_avatars(&self, job: i32, slot_filter: &str) -> Vec<i32> {
-        let key = (job, slot_filter.to_owned());
+    /// What the original's shop sells in one of its tabs, in its order. Each row is as long as `wide`.
+    /// It names some things that this version does not have.
+    fn sold(&self, tab: &str, wide: usize) -> Vec<i32> {
+        let Some(script) = self.script("etc/newcashshop.etc") else { return Vec::new() };
+        let mut seen = std::collections::HashSet::new();
+        let rows = script.get(tab).unwrap_or_default().chunks_exact(wide);
+        let known = |i: &i32| self.goods.equipment.contains_key(i) || self.goods.stackables.contains_key(i);
+        rows.filter_map(|row| Some(row[1].as_i64()? as i32)).filter(|i| known(i) && seen.insert(*i)).collect()
+    }
+
+    /// The avatars for one place of a class, such as `hair avatar`.
+    pub fn nx_avatars(&self, job: i32, slot: &str) -> Vec<i32> {
+        let key = (job, slot.to_owned());
         if let Some(cached) = self.nx_avatar_cache.borrow().get(&key) {
             return cached.clone();
         }
-        let prefix = match job {
-            0 => "equipment/character/swordman/avatar/",
-            1 => "equipment/character/fighter/avatar/",
-            2 => "equipment/character/gunner/avatar/",
-            3 => "equipment/character/mage/avatar/",
-            4 => "equipment/character/priest/avatar/",
-            5 => "equipment/character/gunner/at_avatar/",
+        let folder = match job {
+            0 => "swordman/avatar",
+            1 => "fighter/avatar",
+            2 => "gunner/avatar",
+            3 => "mage/avatar",
+            4 => "priest/avatar",
+            5 => "gunner/at_avatar",
             _ => return Vec::new(),
         };
-        let Some(class) = self.class(job) else { return Vec::new() };
-        let sub_hint: Option<&str> = match slot_filter {
-            "hat avatar" => Some("/cap/"),
-            "hair avatar" => Some("/hair/"),
-            "face avatar" => Some("/face/"),
-            "breast avatar" => Some("/neck/"),
-            "coat avatar" => Some("/coat/"),
-            "skin avatar" => Some("/skin/"),
-            "waist avatar" => Some("/belt/"),
-            "pants avatar" => Some("/pants/"),
-            "shoes avatar" => Some("/shoes/"),
-            _ => None,
+        let kind = match slot {
+            "hat avatar" => "cap",
+            "hair avatar" => "hair",
+            "face avatar" => "face",
+            "breast avatar" => "neck",
+            "coat avatar" => "coat",
+            "skin avatar" => "skin",
+            "waist avatar" => "belt",
+            "pants avatar" => "pants",
+            "shoes avatar" => "shoes",
+            _ => return Vec::new(),
         };
-        let mut out = Vec::new();
-        let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut per_slot: HashMap<String, usize> = HashMap::new();
-        let cap_per_slot: usize = if slot_filter.is_empty() { 8 } else { 36 };
-        let total_cap: usize = if slot_filter.is_empty() { 72 } else { 36 };
-
-        // Step stride across matching paths so we sample visually diverse avatar series across the archive.
-        let candidates: Vec<(i32, &String)> = self
-            .goods
-            .equipment
-            .iter()
-            .filter(|(_, p)| {
-                let p = p.as_str();
-                p.starts_with(prefix) && sub_hint.is_none_or(|h| p.contains(h))
-            })
-            .map(|(&id, p)| (id, p))
-            .collect();
-
-        // Sample with small stride when huge so player sees varied sets rather than 30 variants of 1 hat.
-        let stride = (candidates.len() / 260).max(1);
-        for &(id, _) in candidates.iter().step_by(stride).chain(candidates.iter()) {
-            if out.len() >= total_cap {
-                break;
-            }
-            if out.contains(&id) {
-                continue;
-            }
-            let Some(goods) = self.item(id) else { continue };
-            let Goods::Equipment(e) = &*goods else { continue };
-            if !e.slot.contains("avatar") {
-                continue;
-            }
-            if !slot_filter.is_empty() && e.slot != slot_filter {
-                continue;
-            }
-            if e.name.trim().is_empty() || e.icon.is_none() || !goods.suits(&class.job) {
-                continue;
-            }
-            if e.slot != "skin avatar" && e.layers.is_empty() {
-                continue;
-            }
-            let lower_name = e.name.to_lowercase();
-            if lower_name.contains("default") || lower_name.contains("basic ") || lower_name.contains("clone") {
-                continue;
-            }
-            let slot_count = per_slot.entry(e.slot.clone()).or_insert(0);
-            if *slot_count >= cap_per_slot {
-                continue;
-            }
-            if !seen_names.insert(lower_name) {
-                continue;
-            }
-            *slot_count += 1;
-            out.push(id);
-        }
+        let folder = format!("equipment/character/{folder}/{kind}/");
+        let mut out = self.sold("avatar", 6);
+        out.retain(|i| self.goods.equipment.get(i).is_some_and(|p| p.starts_with(&folder)));
+        out.retain(|i| self.gear(*i).is_some_and(|e| e.slot == slot && e.icon.is_some() && !e.name.trim().is_empty()));
         self.nx_avatar_cache.borrow_mut().insert(key, out.clone());
         out
     }
 
-    /// Real usable consumables from `stackable/cash/` for the NX Item Shop.
+    /// The consumables that do something here.
     pub fn nx_cash_items(&self) -> Vec<i32> {
         if let Some(cached) = self.nx_item_cache.borrow().as_ref() {
             return cached.clone();
         }
-        let mut out = Vec::new();
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for (&id, path) in &self.goods.stackables {
-            if out.len() >= 20 {
-                break;
-            }
-            if !path.starts_with("stackable/cash/") {
-                continue;
-            }
-            let Some(goods) = self.item(id) else { continue };
-            let Goods::Stackable(s) = &*goods else { continue };
-            if s.name.trim().is_empty() || s.icon.is_none() || s.effects.is_empty() {
-                continue;
-            }
-            if seen.insert(s.name.to_lowercase()) {
-                out.push(id);
-            }
-        }
+        let mut out = self.sold("item", 9);
+        out.retain(|i| matches!(self.item(*i).as_deref(), Some(Goods::Stackable(s)) if !s.effects.is_empty()));
         *self.nx_item_cache.borrow_mut() = Some(out.clone());
         out
     }
 
-    /// Real creatures & creature artifacts for the NX Creature tab.
+    /// Eggs: those the shop sold one by one, then those that came in its packages.
     pub fn nx_creatures(&self) -> Vec<i32> {
         if let Some(cached) = self.nx_creature_cache.borrow().as_ref() {
             return cached.clone();
         }
-        let mut out = Vec::new();
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for (&id, path) in &self.goods.equipment {
-            if out.len() >= 30 {
-                break;
-            }
-            if !path.starts_with("equipment/creature/") {
-                continue;
-            }
-            let Some(goods) = self.item(id) else { continue };
-            let Goods::Equipment(e) = &*goods else { continue };
-            if e.name.trim().is_empty() || e.icon.is_none() {
-                continue;
-            }
-            if !(e.slot.contains("creature") || e.slot.contains("artifact")) {
-                continue;
-            }
-            if seen.insert(e.name.to_lowercase()) {
-                out.push(id);
-            }
-        }
+        let mut out = self.sold("creature", 9);
+        let others = self.goods.equipment.iter().filter(|(_, p)| p.starts_with("equipment/creature/egg_"));
+        let others: Vec<i32> = others.map(|(i, _)| *i).filter(|i| !out.contains(i)).collect();
+        out.extend(others);
+        out.retain(|i| self.creature(*i).is_some());
         *self.nx_creature_cache.borrow_mut() = Some(out.clone());
         out
     }
@@ -514,7 +446,8 @@ impl Assets {
                 let added = self.scripted(&mut files, monster_scripts(&m));
                 let mut layers = vec![Layer { order: BODY_ORDER, files, numbers: Vec::new() }];
                 for item in m.equipment.iter().map(|e| format!("equipment/{e}")).filter(|p| self.content.exists(p)) {
-                    layers.extend(worn_layers(&Equipment::load(&self.content, &item)?));
+                    let item = Equipment::load(&self.content, &item)?;
+                    layers.extend(worn_layers(&item, item.layers.iter()));
                 }
                 let weight = m.stat("weight", m.level[0]).unwrap_or(60_000.0) as f32;
                 Ok(Costume {
@@ -563,6 +496,13 @@ impl Assets {
         all.into_iter().filter(|(_, a)| !a.sub_anis.is_empty()).map(|(m, a)| (m, a.sub_anis.clone())).collect()
     }
 
+    /// The companion that an item brings, if it is one.
+    pub fn creature(&self, item: i32) -> Option<Rc<Creature>> {
+        let species = self.gear(Some(item).filter(|&i| i >= 0)?).filter(|e| e.slot == "creature")?.species?;
+        let file = self.creature_files.get(&species)?;
+        self.creatures.get(&species, &|| format!("creature {species}"), || Creature::load(&self.content, file))
+    }
+
     fn dress(&self, job: i32, worn: &[i32]) -> Result<Costume> {
         let class = self.class(job).context("no such class")?;
         let file = format!("remake/class/{}.cls", normalize_job(&class.job));
@@ -576,12 +516,13 @@ impl Assets {
         let skin = by_slot.get("skin avatar").map(|s| s.variation.clone()).unwrap_or_default();
         let files = motions(motion_files(&class.motions, &class.attack_motions, &class.etc_motions));
         let mut layers = vec![Layer { order: BODY_ORDER, files, numbers: skin }];
-        layers.extend(by_slot.values().flat_map(|i| worn_layers(i)));
+        layers.extend(by_slot.values().flat_map(|i| worn_layers(i, i.layers_for(&class.job))));
         let weapon = by_slot.get("weapon").map_or(0, |w| w.sub_type as usize);
         Ok(Costume {
             weapon_sounds: class.weapon_sounds.get(weapon).cloned().unwrap_or_default(),
             voices: own.map(|s| Voices::of_class(&s)).unwrap_or_default(),
             weight: class.initial.get("weight") as f32,
+            creature: worn.iter().find_map(|&i| self.creature(i)),
             ..Costume::new(layers)
         })
     }
@@ -651,13 +592,13 @@ fn motions<'a>(files: impl Iterator<Item = (Motion, &'a str)>) -> HashMap<Motion
     files.map(|(motion, file)| (motion, file.to_owned())).collect()
 }
 
-fn worn_layers(item: &Equipment) -> Vec<Layer> {
+fn worn_layers<'a>(item: &Equipment, layers: impl Iterator<Item = &'a dfo_data::EquipLayer>) -> Vec<Layer> {
     let layer = |l: &dfo_data::EquipLayer| Layer {
         order: l.order,
         files: motions(motion_files(&l.motions, &l.attack_motions, &l.etc_motions)),
         numbers: item.variation.clone(),
     };
-    item.layers.iter().map(layer).collect()
+    layers.map(layer).collect()
 }
 
 /// The picture of an animation frame, in the ink it asks for unless another is given.

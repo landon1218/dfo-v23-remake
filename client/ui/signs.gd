@@ -2,12 +2,15 @@ extends Control
 ## Signs over people's heads, and the quests one follows at the right edge of the screen.
 
 const Art = preload("res://ui/art.gd")
+const Ink = preload("res://ui/ink.gd")
 const SIGNS = "common/etc/npcquest.img"
 const GUIDE = "interface/quest/questguide.img"
 const DONE = Color8(255, 213, 3)
 const PULSE = 400.0
 const WIDE = 158.0
 const LINE = 15.0
+## From here down the number of hits in a row takes the place of the quests.
+const COMBO_TOP = 100.0
 
 var game: DfoGame
 var hud: Control
@@ -16,6 +19,8 @@ var lights := Control.new()
 var lines: Array[Array] = []
 var close_rects: Array[Dictionary] = []
 var signs: Array[Dictionary] = []
+## How much of the quests behind the number of hits is to be seen.
+var clear := 1.0
 
 
 func _ready() -> void:
@@ -74,8 +79,9 @@ func _input(event: InputEvent) -> void:
 				return get_viewport().set_input_as_handled()
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	signs = game.quest_signs()
+	clear = move_toward(clear, 0.0 if hud.score.counting() else 1.0, delta * 6)
 	queue_redraw()
 	lights.queue_redraw()
 
@@ -94,6 +100,8 @@ func _draw() -> void:
 	for one in signs:
 		Art.put(self, SIGNS, one.frame + 1, corner(one))
 	var font := get_theme_default_font()
+	var ink := Ink.over(self)
+	var seen := func(y: float) -> Color: return Color(1, 1, 1, clear if y > COMBO_TOP else 1.0)
 	for line in lines:
 		var first: bool = line[3] >= 0
 		var wide := WIDE - 32 if first else WIDE - 18
@@ -101,8 +109,7 @@ func _draw() -> void:
 		while font.get_string_size(words, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x > wide:
 			words = words.trim_suffix("...").left(-1).strip_edges() + "..."
 		if first:
-			draw_texture(Art.tex(GUIDE, clampi(line[3], 0, 8)), line[2] + Vector2(-16, -11))
-		draw_string_outline(font, line[2], words, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, 2, Color(0, 0, 0, 0.85))
-		draw_string(font, line[2], words, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, line[1])
+			draw_texture(Art.tex(GUIDE, clampi(line[3], 0, 8)), line[2] + Vector2(-16, -11), seen.call(line[2].y))
+		ink.write(words, line[2], line[1] * seen.call(line[2].y))
 	for entry in close_rects:
-		draw_texture(Art.tex(Art.COMMON, 42), entry.rect.position + Vector2(1, 2))
+		draw_texture(Art.tex(Art.COMMON, 42), entry.rect.position + Vector2(1, 2), seen.call(entry.rect.position.y + 11))

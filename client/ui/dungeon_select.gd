@@ -1,8 +1,6 @@
 extends Control
-## Authentic DFO Dungeon Map Selection screen (`map_selection.png`):
-## Parchment world map, dungeon banner signs with additive glow halos, difficulty selector arrows
-## with 4 color-coded difficulty pips (Normal / Expert's / Master's / King's Road) & unlock hints,
-## floating dark Dungeon Info Card, and full keyboard/controller navigation.
+## The world map at a town's gate. Each dungeon has a file of its own with its sign: chosen, its
+## glow, normal, its glow, locked, and what the harder ways lay over the chosen one.
 
 const Art = preload("res://ui/art.gd")
 const Controls = preload("res://ui/controls.gd")
@@ -182,21 +180,27 @@ func place_card() -> void:
 	info_card.size.y = card_unlock.position.y + 20
 	var high := info_card.size.y
 	var corner: Vector2 = infos[chosen].corner
-	var taken: Array[Rect2] = [Rect2(416, 350, 224, 100), Rect2(corner, Vector2(172, 100))]
+	var taken: Array[Rect2] = [Rect2(416, 350, 224, 100), Rect2(corner, Vector2(172, 100)), sign_box(chosen, 0)]
 	for i in list.size():
 		if i != chosen and infos[i].region == infos[chosen].region:
-			taken.append(Rect2(infos[i].corner, Vector2(124, 58)))
+			taken.append(sign_box(i, 2))
 	var best := INF
 	for spot in [Vector2(corner.x - 230, corner.y - 30), Vector2(corner.x + 178, corner.y - 30), Vector2(corner.x - 24, corner.y - high - 8),
 			Vector2(corner.x - 24, corner.y + 104), Vector2(corner.x - 230, corner.y - high), Vector2(corner.x + 178, corner.y - high),
 			Vector2(corner.x - 230, corner.y + 60), Vector2(corner.x + 178, corner.y + 60), Vector2(12, 32), Vector2(408, 32)]:
 		var at := Vector2(clampf(spot.x, 8, 632 - info_card.size.x), clampf(spot.y, 32, 448 - high)).round()
 		var hidden := at.distance_to(corner) * 0.5
-		for sign_box in taken:
-			hidden += Rect2(at, info_card.size).intersection(sign_box).get_area()
+		for box in taken:
+			hidden += Rect2(at, info_card.size).intersection(box).get_area()
 		if hidden < best:
 			best = hidden
 			info_card.position = at
+
+
+## Where a sign and its mark on the map are.
+func sign_box(i: int, frame: int) -> Rect2:
+	var file: String = infos[i].sign
+	return Rect2(game.texture_offset(file, frame), Art.tex(file, frame).get_size())
 
 
 func add_sign(i: int) -> void:
@@ -235,47 +239,17 @@ func add_sign(i: int) -> void:
 	if difficulty > 0:
 		signs.add_child(Art.pic(file, 4 + difficulty, corner))
 
-	# Difficulty Selector Bar + 4 colored difficulty pips directly under the selected sign (`map_selection.png`)!
-	var max_diff: int = int(list[i].difficulty)
-	var bar_pos := Vector2(clampf(corner.x + 2.0, 8.0, 480.0), clampf(corner.y + 67.0, 20.0, 326.0 if corner.x > 268 else 418.0))
-	var bar := Panel.new()
-	bar.position = bar_pos
-	bar.size = Vector2(146, 30)
-	bar.add_theme_stylebox_override("panel", Art.flat(Color(0.03, 0.04, 0.07, 0.92), Color(0.55, 0.52, 0.44, 0.90)))
-	signs.add_child(bar)
-
-	var left_btn := Art.picture_button(SELECT, [10, 11, 12, 23], Vector2(4, 5))
-	left_btn.disabled = difficulty <= 0
-	if not left_btn.disabled:
-		left_btn.pressed.connect(turn_difficulty.bind(-1))
-	bar.add_child(left_btn)
-
-	var d_lbl := Art.field(DIFF_NAMES[difficulty], Vector2(22, 2), 102, DIFF_COLORS[difficulty], HORIZONTAL_ALIGNMENT_CENTER)
-	bar.add_child(d_lbl)
-
-	var right_btn := Art.picture_button(SELECT, [13, 14, 15, 24], Vector2(126, 5))
-	right_btn.disabled = difficulty >= max_diff
-	if not right_btn.disabled:
-		right_btn.pressed.connect(turn_difficulty.bind(1))
-	bar.add_child(right_btn)
-
-	# 4 clickable difficulty pips (White = Normal, Blue = Expert, Purple = Master, Red/Gold = King)
-	for d in 4:
-		var unlocked := d <= max_diff
-		var pip := ColorRect.new()
-		pip.position = Vector2(27 + d * 24, 19)
-		pip.size = Vector2(20, 6)
-		pip.color = DIFF_COLORS[d] if d == difficulty else (DIFF_COLORS[d] * Color(0.55, 0.55, 0.60, 0.85) if unlocked else Color(0.18, 0.18, 0.22, 0.85))
-		pip.mouse_filter = Control.MOUSE_FILTER_STOP
-		pip.tooltip_text = DIFF_NAMES[d] if unlocked else "%s: clear %s first" % [DIFF_NAMES[d], DIFF_NAMES[d - 1]]
-		if unlocked:
-			var target_d := d
-			pip.gui_input.connect(func(event: InputEvent):
-				if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-					difficulty = target_d
-					game.play_sound("MAP_SELECT")
-					choose(chosen))
-		bar.add_child(pip)
+	# Every sign has a plate at its lower edge whose halves are just as large as the arrows.
+	var last: int = int(list[i].difficulty)
+	for way in [[-1, [10, 11, 12, 23], Vector2(61, 65), difficulty > 0], [1, [13, 14, 15, 24], Vector2(84, 65), difficulty < last]]:
+		var arrow := Art.picture_button(SELECT, way[1], corner + way[2])
+		arrow.disabled = not way[3]
+		if way[3]:
+			arrow.tooltip_text = DIFF_NAMES[difficulty + way[0]]
+			arrow.pressed.connect(turn_difficulty.bind(way[0]))
+		elif way[0] > 0 and last < 3:
+			arrow.tooltip_text = "%s: clear %s first" % [DIFF_NAMES[last + 1], DIFF_NAMES[last]]
+		signs.add_child(arrow)
 
 
 func turn_difficulty(step: int) -> void:

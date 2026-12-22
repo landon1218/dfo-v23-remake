@@ -12,7 +12,7 @@ use std::{
 };
 
 /// Raise this whenever a message changes shape.
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 pub const PORT: u16 = 7050;
 /// Starting NX granted to every character.
 pub const STARTING_NX: u32 = 2_000;
@@ -21,6 +21,9 @@ pub const NX_TOKEN_10: i32 = -1001;
 pub const NX_TOKEN_30: i32 = -1002;
 pub const NX_SKILL_RESET: i32 = -1003;
 pub const NX_SAFE_UPGRADE: i32 = -1004;
+
+/// Consumables come in sets of so many.
+pub const NX_SET: u32 = 10;
 
 /// NX cost for virtual shop bundles/services.
 pub fn nx_virtual_price(item: i32) -> Option<u32> {
@@ -49,10 +52,9 @@ pub fn nx_item_price(tab: Tab, rarity: u32) -> u32 {
             _ => 600,
         },
         _ => match rarity {
-            0 => 40,
-            1 => 60,
-            2 => 100,
-            _ => 150,
+            0..=1 => 5,
+            2 => 10,
+            _ => 15,
         },
     }
 }

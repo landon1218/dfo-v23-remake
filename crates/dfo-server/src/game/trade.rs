@@ -122,6 +122,9 @@ impl Game {
         ensure!(suits, "Your class cannot use {}.", e.name);
         let learned = |skill| play.save.skills.get(&skill).is_some_and(|&level| level > 0);
         ensure!(e.required_skill.is_none_or(learned), "You have not learned the skill needed to use {}.", e.name);
+        // A creature leaves its egg when one takes it along.
+        let hatched = e.becomes.filter(|_| e.slot == "creature" && e.sub_type == 1);
+        let item = Item { index: hatched.unwrap_or(item.index), ..item };
         let save = &mut self.playing_mut(conn)?.save;
         save.bag.items.remove(&place);
         if let Some(old) = save.worn.insert(e.slot.clone(), item) {

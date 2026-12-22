@@ -14,7 +14,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use dfo_data::{
-    Character, Dungeon, Map, MapIndex, Npc, Prices, Quest, QuestRules, Scraps, Shop, Skill, Target, Town, Upgrades,
+    Character, Dungeon, Inside, Map, MapIndex, Npc, Prices, Quest, QuestRules, Scraps, Shop, Skill, Target, Town, Upgrades,
     WorldMap,
 };
 use dfo_protocol::{
@@ -94,6 +94,8 @@ struct Scene {
     drops: Vec<Drop>,
     /// Where things stand that may have something in them.
     crates: BTreeMap<Id, [f32; 2]>,
+    /// What the map says is inside of others.
+    inside: BTreeMap<Id, ([f32; 2], Vec<Inside>)>,
     /// No enemies left.
     open: bool,
 }
@@ -585,7 +587,7 @@ impl Game {
         let ground = Ground::load(&self.library.content, &map)?;
         let seed = self.tick as u32 ^ self.last_id.wrapping_mul(0x9e37_79b9);
         let mut room = Room::new(ground, seed).with_library(self.library.clone(), difficulty.into());
-        let mut crates = BTreeMap::new();
+        let (mut crates, mut inside) = (BTreeMap::new(), BTreeMap::new());
         for o in &map.objects {
             match self.library.object(o.index, level) {
                 // The client draws these itself.
@@ -594,6 +596,9 @@ impl Game {
                     let id = room.place(o.index, level, o.pos)?;
                     if body.object.as_ref().is_some_and(|o| o.breakable) {
                         crates.insert(id, [o.pos[0], o.pos[1]]);
+                    }
+                    if !o.inside.is_empty() {
+                        inside.insert(id, ([o.pos[0], o.pos[1]], o.inside.clone()));
                     }
                 }
                 Err(e) => eprintln!("object {} in {map_path}: {e:#}", o.index),
@@ -609,6 +614,7 @@ impl Game {
             ranks: BTreeMap::new(),
             drops: Vec::new(),
             crates,
+            inside,
             open: true,
         })
     }
@@ -1127,6 +1133,7 @@ impl Game {
             for event in &events {
                 match event {
                     Event::Died { id, .. } => self.died(at, *id),
+                    Event::Opened { id, .. } => self.opened(at, *id),
                     Event::Gone { id } => self.gone(at, *id),
                     Event::Spent { id, item, count } => self.spent(at, *id, *item, *count),
                     _ => {}
@@ -1181,10 +1188,71 @@ impl Game {
         }
     }
 
+    /// A thing of the map gives away what is inside.
+    fn opened(&mut self, at: Where, id: Id) {
+        let (Some(scene), Where::Run(run, _)) = (self.scenes.get_mut(&at), at) else { return };
+        let Some((pos, inside)) = scene.inside.remove(&id) else { return };
+        let Some((dungeon, difficulty)) = self.runs.get(&run).map(|r| (r.dungeon.clone(), r.difficulty)) else { return };
+        let mut found = Vec::new();
+        for thing in inside {
+            match thing {
+                Inside::Items { list, own, any } => {
+                    let rows = dungeon.hidden.iter().find(|(n, _)| *n == list).map_or(&[][..], |(_, rows)| rows);
+                    for (item, chance) in (0..own).flat_map(|_| rows) {
+                        if self.rng.percent(*chance as f32 / 100.0) && self.store.get(*item).is_ok() {
+                            found.push(*item);
+                        }
+                    }
+                    (0..any).for_each(|_| self.leave_loot(at, pos, None, dungeon.basis_level, 0));
+                }
+                Inside::Object { index, level, chance } if self.rng.percent(chance * 100.0) => {
+                    let Some(scene) = self.scenes.get_mut(&at) else { return };
+                    match scene.room.let_out(index, level, [pos[0], pos[1], 0.0]) {
+                        Ok(id) => self.appears(at, id, 0),
+                        Err(e) => eprintln!("object {index} out of another: {e:#}"),
+                    }
+                }
+                Inside::Monster { index, level, chance } if self.rng.percent(chance * 100.0) => {
+                    let body = match self.library.monster(index, level, difficulty.into()) {
+                        Ok(body) => body,
+                        Err(e) => {
+                            eprintln!("monster {index} out of an object: {e:#}");
+                            continue;
+                        }
+                    };
+                    let id = self.fresh_id();
+                    let Some(scene) = self.scenes.get_mut(&at) else { return };
+                    scene.ranks.insert(id, 0);
+                    scene.room.add(Actor::new(id, MONSTERS, body, [pos[0], pos[1], 0.0]));
+                    if let Some(r) = self.runs.get_mut(&run) {
+                        r.tally.monsters += 1;
+                    }
+                    self.appears(at, id, 0);
+                }
+                Inside::Object { .. } | Inside::Monster { .. } => {}
+            }
+        }
+        for (i, item) in found.into_iter().enumerate() {
+            let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+            self.drop(at, [pos[0] + side * 20.0 * i.div_ceil(2) as f32, pos[1]], Loot::Item(item), None);
+        }
+    }
+
+    /// Tell everyone about somebody who is new in the room.
+    fn appears(&mut self, at: Where, id: Id, rank: usize) {
+        let Some(scene) = self.scenes.get_mut(&at) else { return };
+        let Some(card) = scene.room.actors.get(&id).map(|a| card_of(a, rank)) else { return };
+        scene.cards.insert(id, card.clone());
+        self.broadcast(at, &ToClient::Appear(card));
+    }
+
     /// The room took something away.
     fn gone(&mut self, at: Where, id: Id) {
         let Some(scene) = self.scenes.get_mut(&at) else { return };
         scene.ranks.remove(&id);
+        // Not all of them can say when they break, only that they are gone.
+        self.opened(at, id);
+        let Some(scene) = self.scenes.get_mut(&at) else { return };
         let broken = scene.crates.remove(&id);
         if let (Some(pos), Where::Run(run, _)) = (broken, at)
             && let Some(level) = self.runs.get(&run).map(|r| r.dungeon.basis_level)
@@ -1237,6 +1305,7 @@ impl Game {
             return;
         }
         scene.open = true;
+        scene.room.open_gates();
         self.broadcast(at, &ToClient::DoorsOpen);
         self.quest_room(at);
         if self.runs.get(&run).is_some_and(|r| r.is_boss(cell) && !r.cleared) {

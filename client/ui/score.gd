@@ -118,11 +118,16 @@ func paint_glow(on: Control) -> void:
 		Art.put(on, COMBO, 108 if since < 125 else 109 if since < 250 else 110, Vector2(415, 195))
 
 
+## The number of hits is on the screen.
+func counting() -> bool:
+	return hits >= 2 and Time.get_ticks_msec() - last_hit < SHOWN
+
+
 func paint(on: Control) -> void:
 	var now := Time.get_ticks_msec()
 	if not score.is_empty():
 		running_score(on)
-	if hits >= 2 and now - last_hit < SHOWN:
+	if counting():
 		counter(on, now - last_hit)
 	if now >= aerial_at and now - aerial_at < 725:
 		Art.put(on, COMBO, 100, Vector2(555, 200))

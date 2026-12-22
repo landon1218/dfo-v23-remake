@@ -44,6 +44,7 @@ var tab := 0
 var page := 0
 var picture := TextureRect.new()
 var figure: DfoPuppet
+var pet: DfoPuppet
 var stage := Control.new()
 var side_tabs: Control
 var tabs: Control
@@ -83,6 +84,9 @@ func _ready() -> void:
 	add_child(stage)
 	figure = DfoPuppet.new()
 	stage.add_child(figure)
+	pet = DfoPuppet.new()
+	pet.position = Vector2(98, 122)
+	stage.add_child(pet)
 	purse.mouse_filter = MOUSE_FILTER_IGNORE
 	purse.add_child(Art.pic(PICTURE, 13, CORNER + Vector2(-3, 315)))
 	add_child(purse)
@@ -159,6 +163,7 @@ func turn(to_side: int, to_tab: int, to_page: int) -> void:
 	picture.position = CORNER + Vector2(-3, 39)
 	stage.size.y = STAGE.size.y if side == 0 else 152.0
 	figure.position = Vector2(118, 114) if side == 0 else Vector2(70, 128)
+	pet.visible = side == 2
 	figure.visible = side < 2
 	for slot: String in worn:
 		worn[slot].visible = SIDES[side][4].has(slot)
@@ -200,6 +205,7 @@ func fill() -> void:
 	gold.text = commas(sheet.gold)
 	if sheet.job >= 0:
 		figure.dress(game, sheet.job, sheet.outfit)
+	pet.show_creature(game, sheet.worn.get("creature", {}).get("index", -1))
 
 
 ## What the cards of things in the bag end with.

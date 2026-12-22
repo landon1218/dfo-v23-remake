@@ -4,6 +4,7 @@ extends Control
 signal picked(which: int)
 
 const Art = preload("res://ui/art.gd")
+const Ink = preload("res://ui/ink.gd")
 const PICTURE = "interface/newwindowui/commontabbutton.img"
 ## Tabs come in 23 widths, from 35 pixels up in steps of 3; the middle of one stretches to any other.
 const FIRST = 24
@@ -82,6 +83,7 @@ func _gui_input(event: InputEvent) -> void:
 
 func _draw() -> void:
 	var font := get_theme_default_font()
+	var ink := Ink.over(self)
 	line(0, 3)
 	var x := 3.0
 	for i in names.size():
@@ -97,8 +99,7 @@ func _draw() -> void:
 		var words := font.get_string_size(names[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
 		var spot := Vector2(box.position.x + roundf((box.size.x - words) / 2), 15)
 		var colour := Color(0.45, 0.43, 0.4) if state == 3 else (Color(1, 0.95, 0.78) if i == chosen else Color(0.78, 0.71, 0.55))
-		draw_string(font, spot + Vector2.ONE, names[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color.BLACK)
-		draw_string(font, spot, names[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, colour)
+		ink.write(names[i], spot, colour, 0)
 		x = box.end.x
 		line(x, x + 1)
 	line(x + 1, size.x)

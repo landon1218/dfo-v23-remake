@@ -174,10 +174,104 @@ func placed(info: Dictionary) -> void:
 			over = true
 			await forging(main.options["forge"])
 			end(true, "done forging")
+		if main.options.has("sprint") and not over:
+			over = true
+			await sprint()
+			end(true, "sprinted")
+		if main.options.has("avatars") and not over:
+			over = true
+			await dress_up(int(main.options.avatars))
+			end(true, "dressed up")
 		if main.options.has("shop") and not over:
 			over = true
 			await shopping()
 			end(true, "went shopping")
+
+
+## Pictures of oneself standing, walking and sprinting to both sides.
+func sprint() -> void:
+	await wait(0.6)
+	await shoot("standing")
+	for side: int in [-1, 1]:
+		game.steer(side, 0, false)
+		await wait(0.5)
+		await shoot("walk")
+		game.steer(side, 0, true)
+		await wait(0.35)
+		for i in 4:
+			await wait(0.12)
+			await shoot("sprint")
+	game.steer(0, 0, false)
+
+
+## Buy one avatar for every place with NX, put them all on, and take pictures of oneself.
+func dress_up(which: int) -> void:
+	var hud: Control = main.screen
+	await wait(1.0)
+	await shoot("before")
+	hud.nx_shop.open_shop()
+	for slot: String in hud.nx_shop.GRID:
+		var began := Time.get_ticks_msec()
+		var list: Array = game.nx_catalog(job, "avatar", slot)
+		print("%d in %d ms" % [list.size(), Time.get_ticks_msec() - began])
+		if list.is_empty():
+			print("nothing for ", slot)
+			continue
+		var goods: Dictionary = list[which % list.size()]
+		print("%s: %s %s" % [slot, goods.index, goods.name])
+		hud.nx_shop.try_on(goods)
+		hud.nx_shop.add_to_cart(goods)
+	for tab in ["item", "creature"]:
+		hud.nx_shop.set_category(tab)
+		await wait(0.2)
+		await shoot("shop " + tab)
+	for goods in game.nx_catalog(job, "item", ""):
+		if goods.index == 8:
+			hud.nx_shop.add_to_cart(goods)
+	hud.nx_shop.set_category("avatar")
+	var pets: Array = game.nx_catalog(job, "creature", "").filter(func(g): return g.slot == "creature")
+	hud.nx_shop.add_to_cart(pets[which % pets.size()])
+	print("creature: ", pets[which % pets.size()].name)
+	await wait(0.3)
+	await shoot("tried on")
+	hud.nx_shop.open_checkout()
+	hud.nx_shop.confirm_purchase()
+	await wait(0.6)
+	hud.nx_shop.close_shop()
+	hud.toggle(hud.bag)
+	hud.bag.turn(1, 0, 0)
+	await wait(0.4)
+	await shoot("bought")
+	for round in 12:
+		var worn := false
+		for cell in hud.bag.cells:
+			if cell.item and not worn:
+				hud.bag.use(cell)
+				worn = true
+		await wait(0.25)
+	print("worn: ", hud.bag.sheet.get("worn", {}).keys() if hud.bag.get("sheet") else [])
+	await shoot("worn")
+	hud.bag.turn(2, 0, 0)
+	await wait(0.4)
+	await shoot("egg")
+	for cell in hud.bag.cells:
+		if cell.item:
+			hud.bag.use(cell)
+			break
+	await wait(0.5)
+	await shoot("hatched")
+	hud.bag.hide()
+	await wait(0.3)
+	await shoot("in town")
+	game.steer(-1, 0, false)
+	await wait(0.8)
+	await shoot("walking")
+	game.steer(0, 0, false)
+	hud.toggle(hud.status)
+	hud.status.set_tab(1)
+	await wait(0.3)
+	await shoot("status")
+	hud.status.hide()
 
 
 ## Use skills one after the other, and take pictures of each for a while.
@@ -330,6 +424,11 @@ func run_ui_check() -> void:
 	hud.nx_shop.open_checkout()
 	await wait(0.25)
 	await shoot("nx_checkout")
+	hud.nx_shop.dark.hide()
+	for tab in ["item", "creature"]:
+		hud.nx_shop.set_category(tab)
+		await wait(0.25)
+		await shoot("nx_" + tab)
 	hud.nx_shop.close_shop()
 
 	# 7. ESC Menu & Game Settings (Image / Sound / Controls)
@@ -362,6 +461,13 @@ func gate(list: Array[Dictionary]) -> void:
 	main.screen.dungeon_select.choose(0)
 	await wait(0.2)
 	await shoot("gate_first")
+	if main.options.has("ways"):
+		for i in 3:
+			main.screen.dungeon_select.turn_difficulty(1)
+			await wait(0.2)
+			await shoot("way")
+		end(true, "saw the ways")
+		return
 	main.screen.dungeon_select.enter()
 
 
@@ -370,9 +476,14 @@ func cleared(ending: Dictionary) -> void:
 	var hud: Control = main.screen
 	for i in [4.2, 1.0, 1.0, 1.0, 1.0, 0.7, 1.4, 1.0]:
 		await wait(i)
+		# The server may be gone by now.
+		if not is_instance_valid(hud):
+			return
 		await shoot("result")
-	while not hud.result.has_method("ask"):
+	while is_instance_valid(hud) and not hud.result.has_method("ask"):
 		await wait(0.05)
+	if not is_instance_valid(hud):
+		return
 	for i in 4:
 		await wait(0.5)
 		await shoot("chest")

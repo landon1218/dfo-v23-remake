@@ -56,6 +56,7 @@ var tabs: Control
 var pages: Array[Control] = []
 var cells := {}
 var figures: Array[DfoPuppet] = []
+var pet: DfoPuppet
 var who := Art.field("", Vector2(35, 99), 160, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
 var class_words := Art.field("", Vector2(35, 112), 160, Art.GOLD, HORIZONTAL_ALIGNMENT_CENTER)
 var values := {}
@@ -171,6 +172,8 @@ func make_character(page: Control) -> void:
 func make_looks(page: Control) -> void:
 	page.add_child(Art.pic(PICTURE, 5))
 	figure(page, Rect2(2, 2, 120, 150), Vector2(58, 138))
+	figure(page, Rect2(42, 168, 148, 116), Vector2(98, 264))
+	pet = figures.pop_back()
 	for name: String in LOOKS:
 		slot(page, name, LOOKS[name])
 	var shop := Art.button("Item Shop", Vector2(74, 288), 82)
@@ -221,6 +224,7 @@ func refresh() -> void:
 			cell.put(sheet.worn.get(name, {}))
 	for one in figures:
 		one.dress(game, sheet.job, sheet.outfit)
+	pet.show_creature(game, sheet.worn.get("creature", {}).get("index", -1))
 
 	var span := maxi(sheet.exp_to - sheet.exp_from, 1)
 	var got := clampi(sheet.exp - sheet.exp_from, 0, span)
@@ -265,7 +269,7 @@ func list_skills() -> void:
 		if sheet.skills[skill] > 0 and info:
 			rows.append([info.level * 1000 + skill, info, sheet.skills[skill]])
 	rows.sort_custom(func(a, b): return a[0] < b[0])
-	skill_words.text = "%d skills    SP %d" % [rows.size(), sheet.skill_points]
+	skill_words.text = "%d %s    SP %d" % [rows.size(), "skill" if rows.size() == 1 else "skills", sheet.skill_points]
 	for row: Array in rows:
 		var bar := Art.bar(Vector2.ZERO, Vector2(211, 32))
 		var icon := TextureRect.new()

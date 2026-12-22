@@ -43,6 +43,20 @@ pub struct Dungeon {
     pub minimap: Option<String>,
     /// The sign on the world map: its pictures, and the corner of the chosen one.
     pub sign: Option<(String, [i32; 2])>,
+    /// What its barrels and chests may hold: the number of the list, then items and their chances out of 10000.
+    pub hidden: Vec<(i32, Vec<(i32, u32)>)>,
+}
+
+/// `[special passive object item]`: list, a number nobody explains, how many rows, and the rows.
+fn hidden_items(numbers: &[f64]) -> Vec<(i32, Vec<(i32, u32)>)> {
+    let mut lists = Vec::new();
+    let mut rest = numbers;
+    while let &[list, _, count, ref more @ ..] = rest {
+        let long = (count.max(0.0) as usize * 2).min(more.len());
+        lists.push((list as i32, more[..long].chunks_exact(2).map(|r| (r[0] as i32, r[1] as u32)).collect()));
+        rest = &more[long..];
+    }
+    lists
 }
 
 impl Dungeon {
@@ -86,6 +100,10 @@ impl Dungeon {
                 let number = |i: usize| Some(t.get(i)?.as_i64()? as i32);
                 Some((normalize_path(t.get(4)?.as_str()?), [number(2)?, number(3)?]))
             }),
+            hidden: {
+                let tokens = s.block("special passive object item").unwrap_or_default();
+                hidden_items(&tokens.iter().filter_map(Token::as_f64).collect::<Vec<_>>())
+            },
         })
     }
 }

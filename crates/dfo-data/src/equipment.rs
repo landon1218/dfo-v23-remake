@@ -13,6 +13,8 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Default)]
 pub struct EquipLayer {
     pub order: i32,
+    /// The class it is drawn for, from the `[animation job]` before it. Guns have layers for both gunners.
+    pub job: Option<String>,
     pub motions: BTreeMap<String, String>,
     pub attack_motions: Vec<Option<String>>,
     pub etc_motions: Vec<Option<String>>,
@@ -52,6 +54,9 @@ pub struct Equipment {
     /// Fills the `%02d` or `%04d` parts of the layers' image names.
     pub variation: Vec<u32>,
     pub layers: Vec<EquipLayer>,
+    /// Of creatures: which one it is, and what comes out of an egg or of growing up.
+    pub species: Option<i32>,
+    pub becomes: Option<i32>,
     pub move_wav: Option<String>,
     /// What the class's own code makes of them, such as how a gun shoots.
     pub int_data: Vec<i64>,
@@ -79,6 +84,12 @@ pub(crate) fn image(s: &Script, tag: &str) -> Option<(String, u32)> {
 }
 
 impl Equipment {
+    /// What a class shows of it.
+    pub fn layers_for(&self, job: &str) -> impl Iterator<Item = &EquipLayer> {
+        let job = crate::normalize_job(job);
+        self.layers.iter().filter(move |l| l.job.as_ref().is_none_or(|j| *j == job))
+    }
+
     pub fn load(content: &Content, file: &str) -> Result<Self> {
         let text = content.text(file)?;
         let s = Script::parse(&text);
@@ -124,6 +135,8 @@ impl Equipment {
             element: Element::of(&s),
             pieces: sets.pieces,
             set: sets.set,
+            species: s.i64("creature species").map(|n| n as i32),
+            becomes: s.i64("output index").map(|n| n as i32),
             set_of: s.i64("set item master").map(|n| n as i32),
             set_name: content.tag_text(&s, "set name"),
             set_explain: texts(&["fullset explain", "fullset basic explain", "fullset detail explain"]),
@@ -137,6 +150,10 @@ impl Equipment {
 fn layers(content: &Content, file: &str, s: &Script) -> Vec<EquipLayer> {
     let is_layer = |t: &Token| matches!(t, Token::Tag(n) if n == "layer" || n == "layer variation");
     let starts: Vec<usize> = (0..s.tokens.len()).filter(|&i| is_layer(&s.tokens[i])).collect();
+    let job_at = |at: usize| {
+        let i = s.tokens[..at].iter().rposition(|t| matches!(t, Token::Tag(n) if n == "animation job"))?;
+        Some(crate::normalize_job(&crate::name(s.tokens.get(i + 1)?)?))
+    };
     let mut out = Vec::new();
     for (n, &start) in starts.iter().enumerate() {
         let body = &s.tokens[start + 1..starts.get(n + 1).copied().unwrap_or(s.tokens.len())];
@@ -147,7 +164,7 @@ fn layers(content: &Content, file: &str, s: &Script) -> Vec<EquipLayer> {
             _ => None,
         });
         let template = include.map_or_else(|| body.to_vec(), |s| s.tokens);
-        out.push(layer(file, order as i32, folder, template));
+        out.push(EquipLayer { job: job_at(start), ..layer(file, order as i32, folder, template) });
     }
     out
 }
@@ -167,10 +184,11 @@ fn layer(file: &str, order: i32, folder: Option<&str>, tokens: Vec<Token>) -> Eq
             motions.extend(motion_name(tag).and_then(|name| Some((name, place(path)?))));
         }
     }
-    EquipLayer { order, motions, attack_motions: many("attack motion"), etc_motions: many("etc motion") }
+    EquipLayer { order, job: None, motions, attack_motions: many("attack motion"), etc_motions: many("etc motion") }
 }
 
-/// Fill `%02d`-style holes in an image name, in order.
+/// Fill `%02d`-style holes in an image name, in order. Numbers come in pairs of two digits
+/// each, so a hole of four takes both: skin `0 2` is the picture `sm_body0002.img`.
 pub fn fill_image_name(pattern: &str, numbers: &[u32]) -> String {
     let (mut out, mut rest, mut numbers) = (String::new(), pattern, numbers.iter());
     while let Some(at) = rest.find('%') {
@@ -182,7 +200,11 @@ pub fn fill_image_name(pattern: &str, numbers: &[u32]) -> String {
             continue;
         };
         let width = body[..end].parse().unwrap_or(0);
-        out.push_str(&format!("{:0width$}", numbers.next().copied().unwrap_or(0)));
+        let mut number = numbers.next().copied().unwrap_or(0);
+        if width == 4 {
+            number = numbers.next().map_or(number, |second| number * 100 + second);
+        }
+        out.push_str(&format!("{number:0width$}"));
         rest = &body[end + 1..];
     }
     out + rest
@@ -196,6 +218,8 @@ mod tests {
     fn fills_image_names() {
         assert_eq!(fill_image_name("sswd%02d%02dc.img", &[3, 12]), "sswd0312c.img");
         assert_eq!(fill_image_name("sm_body%04d.img", &[]), "sm_body0000.img");
+        assert_eq!(fill_image_name("sm_body%04d.img", &[0, 2]), "sm_body0002.img");
+        assert_eq!(fill_image_name("sm_body%04d.img", &[0, 13]), "sm_body0013.img");
         assert_eq!(fill_image_name("plain.img", &[1]), "plain.img");
         assert_eq!(fill_image_name("100%.img", &[1]), "100%.img");
     }

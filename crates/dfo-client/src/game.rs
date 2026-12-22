@@ -7,13 +7,14 @@ use crate::{
     assets::{Assets, BODY_ORDER, Costume, Ink},
     effects::{Effects, Host, Mood, SPEECH_MS, Shot, Tie, Whose, paint_statuses, status_loop, status_particles, status_sound},
     paint::{Band, Painter, Spot, material},
+    pet::Pet,
     stage::{Stage, VIEW, band},
 };
 use dfo_data::{
     Ani, Character, Effect, Element, Equipment, Goods, GraphicEffect, Powers, SkillPart, Stackable, Tab,
 };
 use dfo_protocol::{
-    ActorCard, ActorFrame, Drop, Ending, Forging, FriendInfo, Item, Look, Loot, NX_SAFE_UPGRADE, NX_SKILL_RESET,
+    ActorCard, ActorFrame, Drop, Ending, Forging, FriendInfo, Item, Look, Loot, NX_SAFE_UPGRADE, NX_SET, NX_SKILL_RESET,
     NX_TOKEN_10, NX_TOKEN_30, NxPurchase, OnlinePlayer, PORT, PartyInfo, PartySummary, Place, PlaceKind, Prize,
     QuestBook, Repair, SAFE_LOAD, SAFES, STORAGE, Score, Sheet, ToClient, ToServer, connect, nx_item_price,
     nx_virtual_price, receive, send,
@@ -36,6 +37,8 @@ use std::{
 /// Milliseconds between the server's snapshots, over which movement is smoothed.
 const SNAPSHOT_MS: f64 = 1000.0 / 60.0;
 const VOICES: usize = 24;
+/// How long until the same person greets one again.
+const GREET_AGAIN_MS: f64 = 60_000.0;
 /// How long a dungeon's name shows on entering it.
 const TITLE_MS: f64 = 2800.0;
 
@@ -55,6 +58,7 @@ struct Fighter {
     /// How it was struck last.
     struck: Spark,
     mood: Mood,
+    pet: Option<Pet>,
 }
 
 impl Fighter {
@@ -70,6 +74,7 @@ impl Fighter {
             dash_landed: false,
             struck: Spark::default(),
             mood: Mood::default(),
+            pet: None,
         }
     }
 
@@ -135,6 +140,10 @@ pub struct DfoGame {
     cooling: BTreeMap<(bool, i32), (f64, f64)>,
     control: Control,
     voices: Vec<Gd<AudioStreamPlayer>>,
+    /// Whoever one talks to. Only one of them speaks at a time.
+    greeter: Option<Gd<AudioStreamPlayer>>,
+    /// What was said last, and when it may be said again.
+    greeted: (String, f64),
     /// Fighters whose animation went on: the frame before, if it is the same one, and the new one.
     reached: Vec<(Id, Option<u16>, u16)>,
     next_voice: usize,
@@ -180,6 +189,8 @@ impl INode2D for DfoGame {
             cooling: BTreeMap::new(),
             control: Control::default(),
             voices: Vec::new(),
+            greeter: None,
+            greeted: (String::new(), 0.0),
             reached: Vec::new(),
             next_voice: 0,
             music: None,
@@ -193,10 +204,14 @@ impl INode2D for DfoGame {
     fn ready(&mut self) {
         self.base_mut().set_material(&material());
         self.base_mut().set_texture_filter(TextureFilter::NEAREST);
-        for i in 0..=VOICES {
+        for i in 0..=VOICES + 1 {
             let player = AudioStreamPlayer::new_alloc();
             self.base_mut().add_child(&player);
-            if i == VOICES { self.music = Some(player) } else { self.voices.push(player) }
+            match i {
+                VOICES => self.music = Some(player),
+                i if i > VOICES => self.greeter = Some(player),
+                _ => self.voices.push(player),
+            }
         }
     }
 
@@ -217,6 +232,7 @@ impl INode2D for DfoGame {
             let [x, y, _] = self.position(me);
             self.camera = stage.follow(self.camera, [x, y]);
         }
+        self.lead_pets(delta as f32);
         let hosts = self.hosts();
         let sounds = self.effects.step(delta as f32, self.clock, |id| hosts.get(&id).copied());
         sounds.iter().for_each(|s| self.play_sound(s.into()));
@@ -421,6 +437,20 @@ impl DfoGame {
         self.fighters.iter().filter_map(|(id, f)| Some((*id, host(f)?))).collect()
     }
 
+    fn lead_pets(&mut self, delta: f32) {
+        let clock = self.clock;
+        let part = ((clock - self.heard) / SNAPSHOT_MS).clamp(0.0, 1.0) as f32;
+        for f in self.fighters.values_mut() {
+            let Some((creature, now)) = f.costume.as_ref().and_then(|c| c.creature.clone()).zip(f.now) else {
+                f.pet = None;
+                continue;
+            };
+            let owner = [0, 1, 2].map(|i| f.was[i] + (now.pos[i] - f.was[i]) * part);
+            let pet = f.pet.get_or_insert_with(|| Pet::beside(owner, now.left, clock));
+            pet.step(&creature, owner, now.left, delta, clock);
+        }
+    }
+
     fn paint_fighters(&self, assets: &Assets, painter: &mut Painter, camera: Vector2) {
         for f in self.fighters.values() {
             let (Some(costume), Some(now)) = (&f.costume, f.now) else { continue };
@@ -428,6 +458,9 @@ impl DfoGame {
             let gone = now.state == State::Dead && now.motion != Motion::Last && f.is_monster();
             if now.hidden || gone {
                 continue;
+            }
+            if let (Some(pet), Some(creature)) = (&f.pet, &costume.creature) {
+                pet.paint(assets, painter, creature, camera, self.clock, self.show_shadows);
             }
             let pos = self.position(f);
             let (tint, size) = f.mood.look(self.clock);
@@ -929,7 +962,11 @@ impl DfoGame {
                 self.effects.spark(&assets, spark, at, self.clock);
                 let whose = self.whose(by, to);
                 let pos = self.fighters.get(&to).and_then(|f| f.now).map_or(at, |n| [at[0], at[1], n.pos[2] + 40.0]);
-                self.effects.number(amount, whose, critical, false, pos, self.clock);
+                // Barrels and the like only crack.
+                let thing = self.fighters.get(&to).is_some_and(|f| matches!(f.card.look, Look::Object { index } if assets.object(index).is_some_and(|o| o.wear.is_some())));
+                if !thing {
+                    self.effects.number(amount, whose, critical, false, pos, self.clock);
+                }
                 sounds.iter().for_each(|s| self.play_sound(s.into()));
             }
             Event::Hurt { to, amount } => {
@@ -957,7 +994,7 @@ impl DfoGame {
             }
             Event::Show { by, show } => self.show(&assets, by, show),
             // Snapshots say who has what, and cards who comes and goes.
-            Event::Status { .. } | Event::Arrived { .. } | Event::Gone { .. } | Event::Spent { .. } => {}
+            Event::Status { .. } | Event::Arrived { .. } | Event::Opened { .. } | Event::Gone { .. } | Event::Spent { .. } => {}
             Event::Cooling { id, skill, ms } => {
                 if self.place.as_ref().is_some_and(|p| p.you == id) {
                     let ms = f64::from(ms);
@@ -1921,53 +1958,27 @@ impl DfoGame {
         let Some(assets) = &self.assets else { return out };
         let cat = category.to_string();
         if cat == "item" {
-            let virtuals: [(i32, &str, &str, &str, u32); 4] = [
-                (
-                    NX_TOKEN_10,
-                    "Life Token x10",
-                    "Instantly adds 10 Life Tokens to revive in dungeons.",
-                    "interface/base.img",
-                    138,
-                ),
-                (
-                    NX_TOKEN_30,
-                    "Life Token x30 (Value Pack)",
-                    "Instantly adds 30 Life Tokens to revive in dungeons.",
-                    "interface/base.img",
-                    138,
-                ),
-                (
-                    NX_SKILL_RESET,
-                    "Lethe's Bell (Skill Reset)",
-                    "Resets all learned skills and refunds 100% of spent SP immediately.",
-                    "item/stackable/cash.img",
-                    0,
-                ),
-                (
-                    NX_SAFE_UPGRADE,
-                    "Safe Upgrade Kit",
-                    "Immediately expands your Account Storage Safe to the next tier.",
-                    "interface/base.img",
-                    142,
-                ),
+            let services = [
+                (NX_TOKEN_10, "Life Token x10", "Revives you 10 times in dungeons.", "item/iconstackable.img", 5, 0),
+                (NX_TOKEN_30, "Life Token x30", "Revives you 30 times in dungeons.", "item/iconstackable.img", 5, 0),
+                (NX_SKILL_RESET, "Lethe's River Water", "Forgets all skills and gives back all SP.", "item/stackable/cash.img", 0, 3),
+                (NX_SAFE_UPGRADE, "Safe Upgrade Kit", "Makes your safe one size larger.", "item/stackable/cash.img", 1, 2),
             ];
-            for (id, name, explain, img, frame) in virtuals {
-                let price = nx_virtual_price(id).unwrap_or(100);
-                // Fallback icon if img/frame unavailable
-                let icon = self.texture(img.into(), frame);
+            for (id, name, explain, img, frame, rarity) in services {
                 out.push(&vdict! {
-                    "index" => id, "name" => &GString::from(name), "price" => price, "slot" => "virtual",
-                    "rarity" => 3i32, "icon" => &icon, "explain" => &GString::from(explain),
-                    "count" => 1u32, "virtual" => true,
+                    "index" => id, "name" => &GString::from(name), "price" => nx_virtual_price(id).unwrap_or(100),
+                    "slot" => "virtual", "rarity" => rarity, "icon" => &self.texture(img.into(), frame),
+                    "explain" => &GString::from(explain), "count" => 1u32, "virtual" => true,
                 });
             }
             for id in assets.nx_cash_items() {
                 let Some(goods) = assets.item(id) else { continue };
-                let price = nx_item_price(goods.tab(), goods.rarity());
+                let price = nx_item_price(goods.tab(), goods.rarity()) * NX_SET;
+                let name = format!("{} x{NX_SET}", goods.name());
                 out.push(&vdict! {
-                    "index" => id, "name" => &GString::from(goods.name()), "price" => price, "slot" => "use",
+                    "index" => id, "name" => &GString::from(&name), "price" => price, "slot" => "use",
                     "rarity" => goods.rarity() as i32, "icon" => &self.icon(goods.icon()),
-                    "explain" => &GString::from(goods.explain()), "count" => 1u32, "virtual" => false,
+                    "explain" => &GString::from(goods.explain()), "count" => NX_SET, "virtual" => false,
                 });
             }
             return out;
@@ -2252,7 +2263,7 @@ impl DfoGame {
             }
         }
         let sfx_db = Self::linear_to_db(self.sfx_volume, 0.0);
-        for voice in &mut self.voices {
+        for voice in self.voices.iter_mut().chain(&mut self.greeter) {
             voice.set_volume_db(sfx_db);
         }
         let loop_dbs: Vec<(String, f32)> = self.loops.keys().map(|k| (k.clone(), self.loop_db(k))).collect();
@@ -2263,6 +2274,25 @@ impl DfoGame {
                     player.stop();
                 }
             }
+        }
+    }
+
+    /// What somebody says as their menu opens. Nobody repeats themselves while one goes through their menus,
+    /// and who comes next cuts the last one short.
+    #[func]
+    fn greet(&mut self, tag: GString) {
+        let tag = tag.to_string();
+        if tag.is_empty() || (self.greeted.0 == tag && self.clock < self.greeted.1) {
+            return;
+        }
+        let db = Self::linear_to_db(self.sfx_volume, 0.0);
+        let Some(assets) = self.assets.clone().filter(|_| db > -79.0) else { return };
+        let Some((stream, false)) = assets.stream(&tag, godot::global::randf() as f32) else { return };
+        self.greeted = (tag, self.clock + GREET_AGAIN_MS);
+        if let Some(player) = &mut self.greeter {
+            player.set_stream(&stream);
+            player.set_volume_db(db);
+            player.play();
         }
     }
 

@@ -449,7 +449,7 @@ impl Library {
         let file = self.characters.get(&job).with_context(|| format!("no character class {job}"))?;
         let c = Character::load(&self.content, file)?;
         let layers: Vec<_> =
-            worn.iter().flat_map(|e| e.layers.iter().map(|l| (l.clone(), e.slot == "weapon"))).collect();
+            worn.iter().flat_map(|e| e.layers_for(&c.job).map(|l| (l.clone(), e.slot == "weapon"))).collect();
         let clips = self.clips(motion_files(&c.motions, &c.attack_motions, &c.etc_motions), &layers)?;
 
         let mut attacks = HashMap::new();
@@ -552,7 +552,7 @@ impl Library {
         let base = self.tables.monster(level);
         let stats = Stats {
             level,
-            hp_max: o.hp_max.unwrap_or(1.0),
+            hp_max: o.hp_max.or(o.wear.as_ref().map(|w| w.hp)).unwrap_or(1.0),
             strength: base.strength as f32,
             intelligence: base.intelligence as f32,
             physical_attack: (base.physical_attack as f32, base.physical_attack as f32),

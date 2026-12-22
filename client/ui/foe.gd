@@ -3,6 +3,7 @@ extends Control
 ## Places, sizes and times are those of the original (its code at 009b01f0 and 009a5200).
 
 const Art = preload("res://ui/art.gd")
+const Ink = preload("res://ui/ink.gd")
 const BASE = "interface/base.img"
 const KINDS = "common/etc/category.img"
 const DIGITS = "common/etc/combo.img"
@@ -58,6 +59,7 @@ func _process(_delta: float) -> void:
 
 
 func _draw() -> void:
+	var ink := Ink.over(self)
 	if foe.is_empty():
 		return
 	var time := Time.get_ticks_msec()
@@ -76,11 +78,9 @@ func _draw() -> void:
 		var picture := Art.tex(KINDS, kind)
 		draw_texture(picture, Vector2(x, look.text.y))
 		x += picture.get_width() + 1
-	var font := get_theme_default_font()
 	var at := Vector2(x + 2, look.text.y + 12)
 	var text := "Lv%d %s" % [foe.level, foe.name]
-	draw_string_outline(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, 2, Color.BLACK)
-	draw_string(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
+	ink.write(text, at)
 
 
 func draw_health(time: int) -> void:

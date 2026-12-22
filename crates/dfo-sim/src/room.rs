@@ -13,8 +13,8 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use dfo_data::{
-    AttackInfo, CELL, Clause, Content, DamageType, Direction, Element, End, Happening, HitKind, Map, Moment, Pass,
-    Reaction, Strike, TILE_COLUMNS, Tile, WeaponHit,
+    AttackInfo, CELL, Clause, Content, DamageType, Direction, Effect, Element, End, Happening, HitKind, Map, Moment, Object, Pass,
+    Reaction, Strike, TILE_COLUMNS, Tile, Wear, WeaponHit,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -343,6 +343,11 @@ pub enum Event {
         item: i32,
         count: u32,
     },
+    /// What was inside this thing of the map comes out.
+    Opened {
+        id: Id,
+        by: Option<Id>,
+    },
     /// The room made or summoned this one.
     Arrived {
         id: Id,
@@ -361,6 +366,12 @@ pub enum Event {
 const OWN_IDS: Id = 0x8000_0000;
 /// How long a dead monster lies there.
 const CORPSE_MS: f32 = 5000.0;
+/// What hangs higher than this is in nobody's way.
+const HEAD: f32 = 100.0;
+/// They want a key before they open. Here it is enough to have beaten everyone.
+const GATEKEEPERS: [i32; 2] = [30397, 30398];
+/// Numbers of the fairies: 20 to 26 and which kind, then how strong it is.
+const FAIRIES: std::ops::Range<i32> = 2000..2700;
 
 /// What objects do that skills make and that have no program of their own.
 const PLAIN_OBJECT: &str = "remake/passiveobject/plain.rhai";
@@ -459,7 +470,18 @@ impl Room {
         let team = body.object.as_ref().and_then(|o| o.team).map_or(NEUTRAL, |t| t.clamp(0, 255) as u8);
         let id = self.fresh_id();
         let pos = [pos[0], pos[1], pos[2] + body.object.as_ref().map_or(0.0, |o| o.floating_height)];
-        self.add(Actor::new(id, team, body, pos));
+        let mut actor = Actor::new(id, team, body, pos);
+        actor.placed = true;
+        self.add(actor);
+        Ok(id)
+    }
+
+    /// Something comes out of a thing of the map. Only what can be broken stays, and fairies.
+    pub fn let_out(&mut self, index: i32, level: u32, pos: [f32; 3]) -> Result<Id> {
+        let id = self.place(index, level, pos)?;
+        if let Some(a) = self.actors.get_mut(&id) {
+            a.placed = a.body.object.as_ref().is_some_and(|o| o.wear.is_some());
+        }
         Ok(id)
     }
 
@@ -497,7 +519,11 @@ impl Room {
     }
 
     fn move_all(&mut self, dt_ms: f32) {
-        let solid = |a: &&Actor| a.alive() && a.body.object.as_ref().is_some_and(|o| o.pass != Pass::All);
+        let clear = |a: &Actor, o: &Object| a.let_by || o.wear.as_ref().is_some_and(|w| w.clears && a.worn >= w.stages[1]);
+        let solid = |a: &&Actor| {
+            // A chandelier hangs over everyone's head.
+            a.alive() && a.pos[2] < HEAD && a.body.object.as_ref().is_some_and(|o| o.pass != Pass::All && !clear(a, o))
+        };
         let block = |a: &Actor| Block {
             id: a.id,
             pos: [a.pos[0], a.pos[1]],
@@ -723,6 +749,9 @@ impl Room {
     }
 
     fn hit(&mut self, by: Id, to: Id, at: [f32; 3]) {
+        if self.is_fairy(by) {
+            return self.fairy_touches(by, to);
+        }
         let owner = self.origin_of(by);
         self.foresee(to, owner);
         let (Some(attacker), Some(target)) = (self.actors.get(&by), self.actors.get(&to)) else { return };
@@ -852,6 +881,7 @@ impl Room {
         self.happens(by, Happening::Struck, Some(to));
         self.react_to_striking(by);
         let Some(target) = self.actors.get(&to) else { return };
+        let target_wears = target.body.object.as_ref().is_some_and(|o| o.wear.is_some());
         if target.hp <= 0.0 {
             self.kill(to, Some(owner));
             let blow = Blow { info: Some(info), critical, overkill: feats.overkill, ..Blow::default() };
@@ -860,6 +890,10 @@ impl Room {
             return;
         }
         self.happens(to, Happening::Damaged, Some(by));
+        if target_wears {
+            self.chip(to, owner);
+            return;
+        }
         if amount > 0.0 {
             self.shock(to);
         }
@@ -895,6 +929,7 @@ impl Room {
     pub(crate) fn kill(&mut self, id: Id, by: Option<Id>) {
         let Some(a) = self.actors.get_mut(&id).filter(|a| a.alive()) else { return };
         match a.sort() {
+            Sort::Object if a.body.object.as_ref().is_some_and(|o| o.wear.is_some()) => self.crack(id, by),
             Sort::Object => a.gone = true,
             sort => {
                 a.die();
@@ -903,6 +938,93 @@ impl Room {
                 }
                 self.events.push(Event::Died { id, by: by.unwrap_or(id) });
             }
+        }
+    }
+
+    /// A thing of the map was struck: it shows that, and may be a stage nearer to its end.
+    fn chip(&mut self, id: Id, by: Id) {
+        let Some(a) = self.actors.get_mut(&id) else { return };
+        let Some(wear) = a.body.object.as_ref().and_then(|o| o.wear.clone()) else { return };
+        a.blows += 1;
+        if wear.blows.get(a.worn as usize).is_some_and(|n| a.blows >= *n) {
+            self.crack(id, Some(by));
+        } else {
+            self.splinter(id, &wear, false);
+        }
+    }
+
+    /// It reaches the next stage of its wear.
+    fn crack(&mut self, id: Id, by: Option<Id>) {
+        let Some(a) = self.actors.get_mut(&id) else { return };
+        let Some(wear) = a.body.object.as_ref().and_then(|o| o.wear.clone()) else { return };
+        a.worn += 1;
+        let [opens, last] = wear.stages;
+        let ends = wear.crumbles && a.worn >= last;
+        if ends {
+            (a.gone, a.hp) = (true, 0.0);
+        } else {
+            a.hp = a.stats.hp_max;
+            // Some have fewer pictures than stages, and trees only one, in which they shake.
+            let pictures = a.body.object.as_ref().map_or(0, |o| o.etc_anis.iter().take_while(|p| p.is_some()).count());
+            if let Some(n) = (pictures as u32).min(a.worn).checked_sub(1) {
+                a.begin_custom(n as u8);
+            }
+        }
+        if a.worn == opens {
+            self.events.push(Event::Opened { id, by });
+        }
+        self.splinter(id, &wear, ends);
+    }
+
+    fn is_fairy(&self, id: Id) -> bool {
+        let object = self.actors.get(&id).filter(|a| a.sort() == Sort::Object && a.body.object.as_ref().is_some_and(|o| o.wear.is_some()));
+        object.is_some_and(|a| FAIRIES.contains(&a.body.index))
+    }
+
+    /// The fairies that live in barrels help the first player who touches them. What a fairy does and how well
+    /// is in its number; its file has the words for it. How much health it gives, and how
+    /// long and how strongly the others work, are guesses.
+    fn fairy_touches(&mut self, fairy: Id, to: Id) {
+        if self.actors.get(&to).is_none_or(|a| a.sort() != Sort::Player || !a.alive()) {
+            return;
+        }
+        let Some(a) = self.actors.get_mut(&fairy).filter(|a| !a.gone) else { return };
+        a.gone = true;
+        let (number, pos, left, object) = (a.body.index - FAIRIES.start, a.pos, a.left, a.body.object.clone());
+        let Some(wear) = object.and_then(|o| o.wear.clone()) else { return };
+        let grade = (number % 10).min(2) as usize;
+        let (share, ms) = ([25.0, 50.0, 100.0][grade], [10_000.0, 15_000.0, 20_000.0][grade]);
+        let more = |mana| Effect::Recover { mana, percent: true, amount: share, ms: 1.0 };
+        let level = [15.0, 25.0, 35.0][grade];
+        match number / 100 {
+            0 => self.take_effect(to, &more(false)),
+            1 => self.take_effect(to, &more(true)),
+            2 => [false, true].iter().for_each(|mana| self.take_effect(to, &more(*mana))),
+            3 => self.take_effect(to, &Effect::SuperArmor { ms }),
+            4 => self.take_effect(to, &Effect::Unbreakable { ms }),
+            5 => self.afflict(None, to, "bless", &[1000.0, 0.0, 3.0 * ms, level, level, level, level]),
+            _ => self.afflict(None, to, "haste", &[1000.0, 0.0, 3.0 * ms, level, level]),
+        }
+        let show = wear.remains.map(|file| Show::Animation { file, pos, left });
+        self.events.extend(show.map(|show| Event::Show { by: fairy, show }));
+    }
+
+    fn splinter(&mut self, id: Id, wear: &Wear, ends: bool) {
+        let Some(a) = self.actors.get(&id) else { return };
+        let (pos, left, last) = (a.pos, a.left, a.worn >= wear.stages[1]);
+        let at = [0, 1, 2].map(|i| pos[i] + wear.from[i]);
+        let pick = |of: &[Option<String>; 2]| of[1].clone().filter(|_| last).or(of[0].clone());
+        let particle = pick(&wear.particles).map(|file| Show::Particle { file, pos: at, left });
+        let sound = pick(&wear.sounds).map(Show::Sound);
+        let remains = wear.remains.clone().filter(|_| ends).map(|file| Show::Animation { file, pos, left });
+        self.events.extend([particle, sound, remains].into_iter().flatten().map(|show| Event::Show { by: id, show }));
+    }
+
+    /// Those who watch over a door step aside once nobody is left to fight.
+    pub fn open_gates(&mut self) {
+        for a in self.actors.values_mut().filter(|a| a.sort() == Sort::Object && GATEKEEPERS.contains(&a.body.index)) {
+            a.let_by = true;
+            a.begin_custom(0);
         }
     }
 
@@ -1041,7 +1163,7 @@ impl Actor {
             End::Hit => self.last_attacker.is_some(),
         };
         // Without any, it stays until its animation is over, unless it is something to break.
-        let lasts = !object.ends.is_empty() || object.hp_max.is_some() || self.life_ms.is_some();
+        let lasts = self.placed || !object.ends.is_empty() || object.hp_max.is_some() || self.life_ms.is_some();
         let flying = self.flight.as_ref().is_some_and(|f| f.path.life_ms > 0.0) || self.held.is_some();
         object.ends.iter().any(reached) || (!lasts && !flying && played)
     }

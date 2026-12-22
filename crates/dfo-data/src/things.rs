@@ -155,6 +155,100 @@ pub struct Object {
     /// Files named in `[string data]`, which only code gives a meaning.
     pub files: Vec<Option<String>>,
     pub numbers: Vec<i32>,
+    pub wear: Option<Wear>,
+}
+
+/// How a thing that stands on a map wears down as it is struck, such as a barrel or a stone pillar.
+/// The files explain these numbers themselves.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Wear {
+    /// What is inside comes out at the first of these stages; the second is the last.
+    pub stages: [u32; 2],
+    /// Nothing is left of it after the last stage.
+    pub crumbles: bool,
+    /// What is left after the last stage is no longer in the way.
+    pub clears: bool,
+    /// Where its particles come from.
+    pub from: [f32; 3],
+    /// The health of one stage.
+    pub hp: f32,
+    /// After how many blows each stage begins, for the few that count them instead.
+    pub blows: Vec<u32>,
+    /// When it is struck, and when it is gone.
+    pub particles: [Option<String>; 2],
+    pub sounds: [Option<String>; 2],
+    /// Plays where it was.
+    pub remains: Option<String>,
+}
+
+/// When struck, and when it breaks.
+fn sounds(s: &Script) -> [Option<String>; 2] {
+    let words: Vec<&str> = s.block("string data").unwrap_or_default().iter().filter_map(Token::as_str).collect();
+    [4, 5].map(|i| words.get(i).map(|w| w.trim()).filter(|w| !w.is_empty()).map(str::to_owned))
+}
+
+impl Wear {
+    fn read(s: &Script, file: &str) -> Option<Self> {
+        let file_name = file.to_lowercase();
+        let trap = file_name.contains("mapobject/trap/");
+        if !trap && !file_name.contains("mapobject/breakableobject/") {
+            return None;
+        }
+        let numbers: Vec<f32> = s.numbers("int data")?.iter().map(|&n| n as f32).collect();
+        let plain = Self {
+            stages: [1, 1],
+            crumbles: true,
+            clears: false,
+            from: [0.0; 3],
+            hp: 1.0,
+            blows: Vec::new(),
+            particles: [None, path(s, file, "destroy particle")],
+            sounds: [None, None],
+            remains: None,
+        };
+        if file_name.contains("starfishegg") {
+            // Its health is all it says; the second of its other motions is how it bursts.
+            let remains = paths(s, file, "etc motion").into_iter().nth(1).flatten();
+            return Some(Self { hp: numbers.first()?.max(1.0), remains, ..plain });
+        }
+        let &[first, last, crumbles, x, y, z, hp, ..] = numbers.as_slice() else { return None };
+        if let (true, &[hp, broken, ..]) = (file_name.contains("dragonhead"), &numbers[7.min(numbers.len())..]) {
+            // It starts with some health and is broken once it has only so much left.
+            let hp = (hp - broken).max(1.0);
+            return Some(Self { crumbles: false, clears: true, from: [x, y, z], hp, sounds: sounds(s), ..plain });
+        }
+        // A fire bowl never gets to a first stage.
+        if last < 1.0 {
+            return None;
+        }
+        if trap {
+            // What of a pile of skeletons cannot be destroyed is a skull that rolls away.
+            let hp = if hp > 0.0 { hp } else { numbers.get(7).copied().unwrap_or(1.0) };
+            let words = paths(s, file, "string data");
+            let destroyed = words.get(2).cloned().flatten();
+            let particles = [words.get(1).cloned().flatten(), plain.particles[1].clone().or(destroyed.clone())];
+            let crumbles = crumbles == 1.0 || destroyed.is_some();
+            let stages = [(first as u32).max(1), last as u32];
+            return Some(Self { stages, crumbles, from: [x, y, z], hp: hp.max(1.0), particles, sounds: sounds(s), ..plain });
+        }
+        let words: Vec<&str> = s.block("string data")?.iter().filter_map(Token::as_str).collect();
+        let word = |i: usize| words.get(i).copied().map(str::trim).filter(|w| !w.is_empty());
+        let picture = |i: usize| word(i).map(|w| resolve(file, w));
+        // Only the fountain has two more: the blows until it is cracked and until it is in ruins.
+        let blows: Vec<u32> = if numbers.len() == 9 { numbers[7..].iter().map(|&n| n as u32).collect() } else { vec![] };
+        let last = if blows.is_empty() { last as u32 } else { blows.len() as u32 };
+        Some(Self {
+            stages: [(first as u32).max(1), last],
+            crumbles: crumbles == 1.0,
+            clears: false,
+            from: [x, y, z],
+            hp: hp.max(1.0),
+            blows,
+            particles: [picture(1), picture(2)],
+            sounds: sounds(s),
+            remains: picture(6),
+        })
+    }
 }
 
 /// Why an object stops existing.
@@ -191,7 +285,7 @@ impl Object {
     /// Nothing about it ever changes, so whoever draws the map can draw it too.
     pub fn is_scenery(&self) -> bool {
         let acts = self.action.is_some() || self.last_action.is_some() || self.etc_actions.iter().any(Option::is_some);
-        let touches = self.attack.is_some() || self.hp_max.is_some() || self.pass != Pass::All;
+        let touches = self.attack.is_some() || self.hp_max.is_some() || self.wear.is_some() || self.pass != Pass::All;
         !acts && !touches && self.ends.is_empty() && self.homing.is_none()
     }
 
@@ -248,6 +342,7 @@ impl Object {
             sounds: sounds.collect(),
             files: paths(&s, file, "string data"),
             numbers: s.numbers("int data").unwrap_or_default().iter().map(|&n| n as i32).collect(),
+            wear: Wear::read(&s, file),
         })
     }
 }

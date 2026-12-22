@@ -3,11 +3,12 @@
 use dfo_data::{Content, Map};
 use dfo_protocol::*;
 use dfo_server::{Config, net::Server, start};
-use dfo_sim::{Control, Event, Id, Press, State};
+use dfo_sim::{Control, Event, Ground, Id, Library, Press, State};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     net::TcpStream,
     path::PathBuf,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -42,8 +43,10 @@ fn server_with(name: &str, fill: impl FnOnce(&dfo_server::db::Db)) -> (Server, P
 
 struct Bot {
     stream: TcpStream,
-    content: Content,
+    content: Arc<Content>,
+    library: Library,
     map: Option<Map>,
+    ground: Option<Ground>,
     place: Option<Place>,
     open: bool,
     known: BTreeMap<Id, ActorCard>,
@@ -68,10 +71,13 @@ struct Bot {
 
 impl Bot {
     fn new(server: &Server) -> Self {
+        let content = Arc::new(Content::open(client(), vec![root().join("content")]).unwrap());
         Self {
             stream: connect(server.address).unwrap(),
-            content: Content::open(client(), vec![root().join("content")]).unwrap(),
+            library: Library::new(content.clone()).unwrap(),
+            content,
             map: None,
+            ground: None,
             place: None,
             open: false,
             known: BTreeMap::new(),
@@ -110,7 +116,9 @@ impl Bot {
         match message.clone() {
             ToClient::Characters(c) => self.characters = c,
             ToClient::Place(p) => {
-                self.map = Some(Map::load(&self.content, &p.map).unwrap());
+                let map = Map::load(&self.content, &p.map).unwrap();
+                self.ground = Ground::load(&self.content, &map).ok();
+                self.map = Some(map);
                 self.open = matches!(p.kind, PlaceKind::Dungeon { open: true, .. });
                 self.rooms.push(p.map.clone());
                 self.place = Some(p);
@@ -185,8 +193,72 @@ impl Bot {
         }
     }
 
+    /// Where to walk first when something stands between here and there.
+    fn around(&self, from: [f32; 2], to: [f32; 2]) -> Option<[f32; 2]> {
+        const REACH: [f32; 2] = [20.0, 5.0];
+        const STEP: [f32; 2] = [6.0, 3.0];
+        let ground = self.ground.as_ref()?;
+        let solid = |a: &ActorFrame| {
+            let Look::Object { index } = self.known.get(&a.id)?.look else { return None };
+            let body = self.library.object(index, 1).ok()?;
+            let blocks = body.object.as_ref()?.pass == dfo_data::Pass::Nobody;
+            blocks.then_some(([a.pos[0], a.pos[1]], body.reach))
+        };
+        let blocks: Vec<_> = self.actors.values().filter_map(solid).collect();
+        let free = |at: [f32; 2]| {
+            let hit = |(pos, r): &([f32; 2], [f32; 2])| (0..2).all(|i| (at[i] - pos[i]).abs() < r[i] + REACH[i]);
+            ground.fits(at, REACH, false) && !blocks.iter().any(hit)
+        };
+        // One walks both ways at once, then what is left of the longer one.
+        let straight = |to: [f32; 2]| {
+            let mut at = from;
+            while at != to {
+                (0..2).for_each(|i| at[i] += (to[i] - at[i]).clamp(-3.0, 3.0));
+                if !free(at) {
+                    return false;
+                }
+            }
+            true
+        };
+        if blocks.is_empty() || straight(to) {
+            return None;
+        }
+        let size = [(ground.width() / STEP[0]) as usize + 1, (ground.depth() / STEP[1]) as usize + 1];
+        let at = |c: usize| [(c % size[0]) as f32 * STEP[0], (c / size[0]) as f32 * STEP[1]];
+        let open: Vec<bool> = (0..size[0] * size[1]).map(|c| free(at(c))).collect();
+        let nearest = |p: [f32; 2]| {
+            let far = |c: &usize| ((at(*c)[0] - p[0]).hypot(at(*c)[1] - p[1]) * 10.0) as i32;
+            (0..open.len()).filter(|c| open[*c]).min_by_key(far)
+        };
+        let (start, goal) = (nearest(from)?, nearest(to)?);
+        let mut next = vec![usize::MAX; open.len()];
+        let mut queue = VecDeque::from([goal]);
+        next[goal] = goal;
+        while let Some(c) = queue.pop_front().filter(|c| *c != start) {
+            let (x, y) = (c % size[0], c / size[0]);
+            let sides = [(x > 0, -1), (x + 1 < size[0], 1), (y > 0, -(size[0] as isize)), (y + 1 < size[1], size[0] as isize)];
+            for n in sides.into_iter().filter(|s| s.0).map(|s| c.wrapping_add_signed(s.1)) {
+                if open[n] && next[n] == usize::MAX {
+                    next[n] = c;
+                    queue.push_back(n);
+                }
+            }
+        }
+        if next[start] == usize::MAX {
+            return None;
+        }
+        let path = std::iter::successors(Some(start), |c| Some(next[*c]).filter(|n| n != c)).take(open.len());
+        Some(path.map(at).take_while(|p| straight(*p)).last().unwrap_or(at(start)))
+    }
+
     fn toward(&self, x: f32, y: f32, close: [f32; 2]) -> Control {
         let Some(me) = self.me() else { return Control::default() };
+        if (x - me.pos[0]).abs() > close[0] || (y - me.pos[1]).abs() > close[1] {
+            if let Some(to) = self.around([me.pos[0], me.pos[1]], [x, y]) {
+                let way = |i: usize| if (to[i] - me.pos[i]).abs() < 1.0 { 0 } else { (to[i] - me.pos[i]).signum() as i8 };
+                return Control { x: way(0), y: way(1), ..Control::default() };
+            }
+        }
         let way = |d: f32, close: f32| if d.abs() <= close { 0 } else { d.signum() as i8 };
         let (dx, dy) = (x - me.pos[0], y - me.pos[1]);
         Control { x: way(dx, close[0]), y: way(dy, close[1]), run: dx.abs() > 80.0, ..Control::default() }

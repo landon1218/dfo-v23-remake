@@ -12,6 +12,10 @@ var show_item_names := true
 var show_player_names := true
 
 
+func _init() -> void:
+	texture_filter = TEXTURE_FILTER_LINEAR
+
+
 func _process(_delta: float) -> void:
 	queue_redraw()
 

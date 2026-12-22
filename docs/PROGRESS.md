@@ -83,5 +83,14 @@ later 800x600 client: their arrangement, with V23's own art, at 640x480.
 - `dfo-sim/tests/combat.rs` walks against the edges of every room of every dungeon.
 - Tests with `--bot` keep their settings in `user://test.cfg`, not the player's `client.cfg`.
 
+Then, after playing it:
+
+- Things on a map are solid, wear down as they are struck, and give away what is inside.
+- Avatars for the skin show, and creatures hatch and follow their owner; both also in the bag, My Info and the shop.
+- The cash shop sells what the original's did (`etc/newcashshop.etc`), with its pictures and page numbers.
+- Guns are drawn, and hit, only as the wearer's class has them; before, both gunners had each other's guns as well.
+- Text is smooth at any size of the window. The mouse pointer is the original's, one picture for each use.
+- People greet once, not at every menu. Map select has the original's arrows on the signs themselves.
+
 Our own, not the original's: the places of skills in the tree (V23 has no such data) and the NX rules
 (2,000 to begin with; 100 to 250 for clearing a dungeon of one's level, 50 or 100 a quest, 150 a level).

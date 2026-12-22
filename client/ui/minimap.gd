@@ -4,6 +4,7 @@ extends Control
 ## right corner of the screen.
 
 const Art = preload("res://ui/art.gd")
+const Ink = preload("res://ui/ink.gd")
 const TOWN = "interface/minimap_minimap_town.img"
 const PEOPLE = "interface/minimap_minimap_npc_icon.img"
 const MAZE = "interface/minimap.img"
@@ -27,6 +28,7 @@ var large := 1
 var lit := true
 ## What a click does, by its rectangle.
 var spots: Array[Array] = []
+var ink: Control
 ## Where the map of the place ends, for what is drawn below.
 var bottom := TOP
 
@@ -85,13 +87,12 @@ func _process(_delta: float) -> void:
 
 
 func write(words: String, at: Vector2, color := Color.WHITE, wide := -1.0) -> void:
-	var font := get_theme_default_font()
-	draw_string(font, at + Vector2.ONE, words, HORIZONTAL_ALIGNMENT_LEFT, wide, 11, Color.BLACK)
-	draw_string(font, at, words, HORIZONTAL_ALIGNMENT_LEFT, wide, 11, color)
+	ink.write(words, at, color, 0, wide)
 
 
 func _draw() -> void:
 	spots.clear()
+	ink = Ink.over(self)
 	# The strip over everything, darkest at the top.
 	for i in 21:
 		draw_rect(Rect2(-640, i, 640, 1), Color(0, 0, 0, 0.75 - i * 0.018))
@@ -186,7 +187,9 @@ func draw_town() -> void:
 	draw_texture(Art.tex(TOWN, 4), at - Vector2(3, 6))
 	if lit:
 		draw_arc(at, 16, 0, TAU, 40, Color(0.2, 0.9, 1, 0.8), 1)
-	write(place.name, view.position + Vector2(32, 12), Color(1, 0.96, 0.86))
+	# The map has names of its own, which must not run into this one.
+	draw_rect(Rect2(view.position, Vector2(view.size.x, 17)), Color(0, 0, 0, 0.6))
+	write(place.name, view.position + Vector2(32, 13), Color(1, 0.96, 0.86))
 	for sign in [["+", 0.0, 1], ["-", 13.0, -1]]:
 		var button := Rect2(view.position + Vector2(3 + sign[1], 3), Vector2(11, 11))
 		draw_rect(button, Color8(40, 34, 28))

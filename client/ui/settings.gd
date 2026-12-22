@@ -154,7 +154,7 @@ func build_controls(page: Control) -> void:
 		Controls.pads = Controls.DEFAULT_PADS.duplicate()
 		refresh_binds())
 	page.add_child(defaults)
-	for head in [["Action", 6], ["Keyboard", 122], ["Controller", 190]]:
+	for head in [["Action", 6], ["Keyboard", 119], ["Controller", 189]]:
 		page.add_child(Art.label(head[0], Vector2(head[1], 24), Art.GOLD))
 	page.add_child(Art.scroller(Vector2(2, 40), Vector2(270, 180), bind_list))
 	var part := ""
@@ -166,10 +166,10 @@ func build_controls(page: Control) -> void:
 			bind_list.add_child(head)
 		var row := Control.new()
 		row.custom_minimum_size = Vector2(254, 23)
-		row.add_child(Art.field(one[1], Vector2(4, 4), 112, TEXT))
+		row.add_child(Art.field(one[1], Vector2(4, 4), 110, TEXT))
 		var pair := []
 		for i in 2:
-			var button := Art.button("", Vector2(118 + i * 68, 0), 66)
+			var button := Art.button("", Vector2(116 + i * 65, 0), 73 if i else 63)
 			button.pressed.connect(start_capture.bind(one[0], "pad" if i else "key"))
 			row.add_child(button)
 			pair.append(button)

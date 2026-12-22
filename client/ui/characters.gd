@@ -232,10 +232,8 @@ func ask_to_delete() -> void:
 		return
 	var card: Dictionary = main.characters[chosen]
 	var ask := Art.window("Delete Character", Vector2(190, 180), Vector2(260, 114))
-	var msg := Art.label("Delete %s (Lv.%d)?" % [card.name, card.level], Vector2(12, 38))
-	msg.size = Vector2(236, 20)
-	msg.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	ask.add_child(msg)
+	ask.add_child(Art.field("Delete %s (Lv.%d)?" % [card.name, card.level], Vector2(12, 38), 236, Color.WHITE,
+			HORIZONTAL_ALIGNMENT_CENTER))
 	var yes := Art.button("Delete", Vector2(55, 76))
 	yes.pressed.connect(func():
 		game.delete_character(card.id)

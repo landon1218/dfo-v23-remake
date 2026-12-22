@@ -326,16 +326,17 @@ static func checkbox(at: Vector2, on: bool, act: Callable) -> TextureButton:
 static var made_fonts := {}
 
 
-## The original writes everything in small letters without smoothing, which grow with the picture.
+## Letters of the size of the original's, drawn as finely as the screen allows.
 static func font(weight := 400) -> Font:
 	if not made_fonts.has(weight):
 		var made := SystemFont.new()
 		made.font_names = PackedStringArray(["Tahoma", "Verdana", "DejaVu Sans", "Liberation Sans", "Arial"])
 		made.font_weight = weight
-		made.antialiasing = TextServer.FONT_ANTIALIASING_NONE
-		made.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
-		made.hinting = TextServer.HINTING_NORMAL
-		made.oversampling = 1.0
+		made.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
+		made.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
+		made.hinting = TextServer.HINTING_LIGHT
+		# 0 is that of the window.
+		made.oversampling = 0.0
 		made_fonts[weight] = made
 	return made_fonts[weight]
 

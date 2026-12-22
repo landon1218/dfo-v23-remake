@@ -4,6 +4,7 @@ extends Panel
 ## Levels are put together here first and only learned with "Apply".
 
 const Art = preload("res://ui/art.gd")
+const Ink = preload("res://ui/ink.gd")
 const Ask = preload("res://ui/ask.gd")
 const Bag = preload("res://ui/bag.gd")
 const Controls = preload("res://ui/controls.gd")
@@ -525,16 +526,12 @@ func update_tiles() -> void:
 
 
 func draw_tree() -> void:
-	var font := get_theme_default_font()
+	var ink := Ink.over(tree)
 	for row in rows:
 		var y: float = row[1] * STEP.y + 2
 		tree.draw_line(Vector2(0, y), Vector2(TREE.size.x, y), Color(1, 1, 1, 0.07), 1)
-		var words := str(row[0])
 		# Slanted golden numbers.
-		tree.draw_set_transform_matrix(Transform2D(Vector2(1, 0), Vector2(-0.3, 1), Vector2(3, y + 14)))
-		tree.draw_string_outline(font, Vector2.ZERO, words, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, 2, Color.BLACK)
-		tree.draw_string(font, Vector2.ZERO, words, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, GOLD)
-		tree.draw_set_transform_matrix(Transform2D.IDENTITY)
+		ink.write(str(row[0]), Vector2(3, y + 14), GOLD, 2, -1, 11, 0.3)
 	for edge in edges:
 		var from: Vector2 = place(tiles[edge[0]].cell) + Vector2(TILE.x / 2, TILE.y)
 		var to: Vector2 = place(tiles[edge[1]].cell) + Vector2(TILE.x / 2, 0)

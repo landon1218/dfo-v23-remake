@@ -9,7 +9,7 @@ use crate::{
     script::{Flight, Held, Rule, Run},
     status::{Ailment, Status},
 };
-use dfo_data::{AttackInfo, Box3, DamageType, Element, HitKind, WeaponHit};
+use dfo_data::{AttackInfo, Box3, DamageType, Element, HitKind, Wear, WeaponHit};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -223,6 +223,13 @@ pub struct Actor {
     pub(crate) fall_speed: Option<f32>,
     pub(crate) turns_to_target: Option<bool>,
     pub(crate) reach: [f32; 2],
+    /// It belongs to the map and stays when its picture has played.
+    pub(crate) placed: bool,
+    /// How far a thing of the map is worn down, and the blows it took.
+    pub(crate) worn: u32,
+    pub(crate) blows: u32,
+    /// Still there, but no longer in the way.
+    pub(crate) let_by: bool,
     pub(crate) swing: Option<Swing>,
     frame_ms: f32,
     /// Counts down in states that last a set time.
@@ -331,6 +338,10 @@ impl Actor {
             timer_ms: 0.0,
             brake: 0.0,
             air_speed: [0.0; 2],
+            placed: false,
+            worn: 0,
+            blows: 0,
+            let_by: false,
             bounced: false,
             finished: false,
             queue: VecDeque::new(),
@@ -389,7 +400,8 @@ impl Actor {
 
     /// Nothing can touch it.
     pub fn untouchable(&self) -> bool {
-        let solid = self.body.object.as_ref().is_none_or(|o| o.hp_max.is_some());
+        let lasts = |w: &Wear| w.crumbles || self.worn < w.stages[1];
+        let solid = self.body.object.as_ref().is_none_or(|o| o.hp_max.is_some() || o.wear.as_ref().is_some_and(lasts));
         !solid || self.invincible_ms > 0.0 || self.armor() == DamageType::Unbreakable
     }
 

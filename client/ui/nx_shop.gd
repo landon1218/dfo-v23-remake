@@ -35,6 +35,8 @@ var slot := "hat avatar"
 var page := 0
 var chosen := 0
 var catalog: Array[Dictionary] = []
+## The class, tab and slot that the catalog is for.
+var listed := []
 ## Slot to what is tried on.
 var tried := {}
 var cart: Array[Dictionary] = []
@@ -48,6 +50,7 @@ var slot_tabs := {}
 var classes := OptionButton.new()
 var cards := Control.new()
 var pager := Control.new()
+var pages := Art.field("", Vector2(18, 1), 50, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
 var turns: Array[TextureButton] = []
 var stage := Control.new()
 var puppet := DfoPuppet.new()
@@ -113,6 +116,7 @@ func _ready() -> void:
 		turn.pressed.connect(func(): turn_to(page + way[2]))
 		turns.append(turn)
 		pager.add_child(turn)
+	pager.add_child(pages)
 	add_child(pager)
 	add_child(cards)
 	build_stage()
@@ -136,12 +140,15 @@ func _ready() -> void:
 func build_stage() -> void:
 	stage.mouse_filter = MOUSE_FILTER_IGNORE
 	add_child(stage)
-	stage.add_child(Art.pic(CASH, 63, Vector2(395, 196)))
-	stage.add_child(Art.pic(CASH, 62, Vector2(400, 200)))
-	puppet.position = Vector2(502, 214)
+	# Small enough to leave the picture's own words free.
+	for ring in [[63, Vector2(411, 197)], [62, Vector2(414, 199)]]:
+		var picture := Art.pic(CASH, ring[0], ring[1])
+		picture.scale = Vector2(0.57, 0.65)
+		stage.add_child(picture)
+	puppet.position = Vector2(474, 212)
 	stage.add_child(puppet)
-	for way in [[26, 428, true], [30, 562, false]]:
-		var turn := Art.picture_button(CASH, [way[0], way[0] + 1, way[0] + 2, way[0] + 3], Vector2(way[1], 168))
+	for way in [[26, 412, true], [30, 521, false]]:
+		var turn := Art.picture_button(CASH, [way[0], way[0] + 1, way[0] + 2, way[0] + 3], Vector2(way[1], 150))
 		turn.pressed.connect(func(): puppet.left = way[2])
 		stage.add_child(turn)
 	var grid := Vector2(538, 44)
@@ -293,13 +300,17 @@ func turn_to(to: int) -> void:
 	for name: String in slot_tabs:
 		var first: int = SLOTS.filter(func(one): return one[0] == name)[0][1]
 		slot_tabs[name].texture_normal = Art.tex(CASH, first + 2 if name == slot else first)
-	catalog.assign(game.nx_catalog(view_job, category, slot if category == "avatar" else ""))
+	var wanted := [view_job, category, slot if category == "avatar" else ""]
+	if wanted != listed:
+		listed = wanted
+		catalog.assign(game.nx_catalog(wanted[0], wanted[1], wanted[2]))
 	var each: int = PAGES[category][4] * 2
 	var last := maxi(ceili(catalog.size() / float(each)) - 1, 0)
 	page = clampi(to, 0, last)
 	chosen = page * each
 	turns[0].disabled = page == 0
 	turns[1].disabled = page == last
+	pages.text = "%d / %d" % [page + 1, last + 1]
 	Art.empty(cards)
 	for i in mini(each, catalog.size() - page * each):
 		cards.add_child(card(page * each + i, Vector2(13 + (i % 2) * 193, PAGES[category][3] + roundf((i / 2) * 79.4))))
@@ -318,15 +329,13 @@ func card(which: int, at: Vector2) -> Control:
 	node.add_child(Art.field(goods.name, Vector2(4, 3), 183, Art.RARITY[clampi(goods.rarity, 0, Art.RARITY.size() - 1)], HORIZONTAL_ALIGNMENT_CENTER))
 	node.add_child(Art.field("%s NX" % Bag.commas(goods.price), Vector2(80, 25), 104, Color.WHITE, HORIZONTAL_ALIGNMENT_RIGHT))
 	if goods.get("virtual", false):
-		var about := Art.label(goods.explain, Vector2(44, 40), Art.DIM)
-		about.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		about.clip_text = true
-		about.custom_minimum_size = Vector2(142, 32)
-		about.size = about.custom_minimum_size
+		var about := Art.words(Vector2(44, 41), Vector2(142, 34))
+		about.mouse_filter = MOUSE_FILTER_IGNORE
+		Art.say(about, goods.explain, Color(0.8, 0.8, 0.78))
 		node.add_child(about)
 	var cell := Cell.make(game, "look", goods.index, Vector2(8, 25))
 	node.add_child(cell)
-	cell.put({"index": goods.index, "count": 1, "wear": 0, "upgrade": 0, "virtual": goods.get("virtual", false),
+	cell.put({"index": goods.index, "count": goods.count, "wear": 0, "upgrade": 0, "virtual": goods.get("virtual", false),
 			"name": goods.name, "price": goods.price, "icon": goods.get("icon"), "explain": goods.get("explain", "")})
 	cell.clicked.connect(pick.bind(which))
 	cell.used.connect(add_to_cart.bind(goods))
@@ -432,7 +441,7 @@ func confirm_purchase() -> void:
 		return
 	var orders: Array[Dictionary] = []
 	for goods in cart:
-		orders.append({"item": int(goods.index), "count": 1})
+		orders.append({"item": int(goods.index), "count": int(goods.count)})
 	before = sheet.get("nx", 0)
 	game.buy_nx(orders)
 

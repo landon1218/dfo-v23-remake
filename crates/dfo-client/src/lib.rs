@@ -4,6 +4,7 @@ mod assets;
 mod effects;
 mod game;
 mod paint;
+mod pet;
 mod puppet;
 mod stage;
 

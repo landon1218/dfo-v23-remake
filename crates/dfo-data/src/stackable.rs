@@ -92,13 +92,23 @@ impl Stackable {
             use_wav: s.str("use wav").map(str::to_owned),
             cooldown_ms: int("cool time").max(0) as f32,
             cooldown_group: int("cooltime group") as i32,
-            effects: effects(&s, kind.get(1).and_then(Token::as_i64).unwrap_or(1)),
+            effects: match file.rsplit('/').next() {
+                // The original does these in code; their descriptions say what.
+                Some("hands_remy.stk") => vec![(restore(false), false), (restore(true), false)],
+                Some("ade_mana.stk") => vec![(restore(true), false)],
+                _ => effects(&s, kind.get(1).and_then(Token::as_i64).unwrap_or(1)),
+            },
             consumes: counted(s.block("consume item").or_else(|| s.get("consume item")).unwrap_or_default()),
             needs: counted(s.get("need material").unwrap_or_default()),
             medals: int("medal").max(0) as u32,
             attach: tag_name(&s, "attach type").unwrap_or_default(),
         })
     }
+}
+
+/// 30% of all health or mana at once.
+fn restore(mana: bool) -> Effect {
+    Effect::Recover { mana, percent: true, amount: 30.0, ms: 0.0 }
 }
 
 /// Values after a tag, whether or not it has a closing one.

@@ -109,7 +109,7 @@ fn lorien_matches_the_script() {
     assert_eq!((d.min_level, d.mazes.len(), d.difficulty.len()), (1, 2, 13));
     assert_eq!((d.mazes[0].size, d.mazes[0].doors.len()), ([3, 2], 6));
     let m = Map::load(&CONTENT, "map/lorien/104.map").unwrap();
-    assert_eq!((m.tiles.len(), m.monsters.len(), m.objects.len(), m.props.len()), (5, 5, 26, 13));
+    assert_eq!((m.tiles.len(), m.monsters.len(), m.objects.len(), m.props.len()), (5, 5, 27, 13)); // one of the objects is special
     assert_eq!(m.monsters[0].pos, [526.0, 219.0, 0.0]);
     let monsters = CONTENT.list("monster/monster.usa.lst").unwrap();
     let goblin = Monster::load(&CONTENT, &monsters[&1]).unwrap();
@@ -172,6 +172,15 @@ fn swords_bring_the_attack_boxes() {
     let goblin = Equipment::load(&CONTENT, "equipment/monster/goblin/weapon01.equ").unwrap();
     assert_eq!(goblin.layers.len(), 1);
     assert!(CONTENT.exists(&goblin.layers[0].motions["waiting"]));
+}
+
+/// The files of guns have the pictures of both gunners.
+#[test]
+fn guns_show_only_what_is_for_their_class() {
+    let gun = Equipment::load(&CONTENT, "equipment/character/gunner/weapon/revolver/rev_default.equ").unwrap();
+    let dashes = |job: &str| gun.layers_for(job).map(|l| l.motions["dash"].rsplit('/').nth(1).unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(dashes("gunner"), ["revc", "revb"]);
+    assert_eq!(dashes("at gunner"), ["at_revc", "at_revb"]);
 }
 
 #[test]

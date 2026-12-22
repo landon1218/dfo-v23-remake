@@ -41,6 +41,8 @@ func _ready() -> void:
 	config.load(Controls.config_path)
 	Controls.ensure_loaded()
 	init_display()
+	get_tree().node_added.connect(smooth_text)
+	get_tree().root.size_changed.connect(fit_cursor)
 	game = DfoGame.new()
 	Controls.apply_settings(game)
 	add_child(game)
@@ -54,6 +56,26 @@ func _ready() -> void:
 		ask_for_client(problem)
 		return
 	start()
+
+
+func _process(delta: float) -> void:
+	Cursor.tick(delta)
+
+
+## The cursor is as large as the rest of the picture.
+func _exit_tree() -> void:
+	Cursor.done()
+
+
+func fit_cursor() -> void:
+	var fits := Vector2(get_tree().root.size) / Vector2(640, 480)
+	Cursor.set_scale(fits if current_aspect == "ignore" else Vector2.ONE * minf(fits.x, fits.y))
+
+
+## Letters are drawn at the size of the screen, so unlike the pictures they must not be scaled by whole pixels.
+func smooth_text(node: Node) -> void:
+	if node is Label or node is RichTextLabel or node is LineEdit or node is TextEdit or node is Button:
+		node.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 
 
 func client_folders() -> Array[String]:
@@ -214,6 +236,7 @@ func ask_for_client(problem: String) -> void:
 func start() -> void:
 	Art.game = game
 	Cursor.init()
+	fit_cursor()
 	Controls.apply_settings(game)
 	game.characters.connect(func(list: Array[Dictionary]):
 		characters = list

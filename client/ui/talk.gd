@@ -121,7 +121,6 @@ func meet(person: Dictionary) -> void:
 	lines = []
 	entries.clear()
 	Art.empty(topics)
-	game.play_sound(person.voice)
 	move_to_front()
 
 

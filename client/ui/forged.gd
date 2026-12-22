@@ -28,10 +28,8 @@ func _ready() -> void:
 		var title: Array = TITLES[what.how]
 		add_child(Art.pic(PICTURE, title[0], Vector2(title[1], 10)))
 	else:
-		var done := Art.label("You have successfully disassembled the item.", Vector2(0, 10), Art.GOLD)
-		done.size = Vector2(size.x, 16)
-		done.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		add_child(done)
+		add_child(Art.field("You have successfully disassembled the item.", Vector2(4, 10), size.x - 8, Art.GOLD,
+				HORIZONTAL_ALIGNMENT_CENTER))
 	for i in lines.size():
 		var info := game.item(lines[i].index)
 		var at := Vector2(12, 34 + i * 34)
