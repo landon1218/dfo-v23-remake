@@ -12,8 +12,50 @@ use std::{
 };
 
 /// Raise this whenever a message changes shape.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 12;
 pub const PORT: u16 = 7050;
+/// Starting NX granted to every character.
+pub const STARTING_NX: u32 = 2_000;
+/// Virtual NX Shop bundle/service item IDs.
+pub const NX_TOKEN_10: i32 = -1001;
+pub const NX_TOKEN_30: i32 = -1002;
+pub const NX_SKILL_RESET: i32 = -1003;
+pub const NX_SAFE_UPGRADE: i32 = -1004;
+
+/// NX cost for virtual shop bundles/services.
+pub fn nx_virtual_price(item: i32) -> Option<u32> {
+    match item {
+        NX_TOKEN_10 => Some(150),
+        NX_TOKEN_30 => Some(400),
+        NX_SKILL_RESET => Some(100),
+        NX_SAFE_UPGRADE => Some(250),
+        _ => None,
+    }
+}
+
+/// Deterministic NX cost for avatars, creatures, and cash consumables.
+pub fn nx_item_price(tab: Tab, rarity: u32) -> u32 {
+    match tab {
+        Tab::Avatar => match rarity {
+            0 => 150,
+            1 => 200,
+            2 => 250,
+            3 => 350,
+            _ => 500,
+        },
+        Tab::Creature => match rarity {
+            0..=1 => 300,
+            2 => 450,
+            _ => 600,
+        },
+        _ => match rarity {
+            0 => 40,
+            1 => 60,
+            2 => 100,
+            _ => 150,
+        },
+    }
+}
 const MAX_MESSAGE: usize = 1 << 20;
 /// How long a server may take to answer a new connection.
 const WAIT: Duration = Duration::from_secs(5);
@@ -37,6 +79,10 @@ pub enum ToServer {
     Revive,
     /// Spend skill points on the next level of a skill.
     LearnSkill { skill: u16 },
+    /// Reset learned skills and refund SP.
+    ResetSkills,
+    /// Purchase items/avatars/bundles with NX from the Item Shop.
+    BuyNx { items: Vec<NxPurchase> },
     /// Put on what lies in this place of the bag.
     Equip { place: u16 },
     Unequip { slot: String },
@@ -64,6 +110,21 @@ pub enum ToServer {
     FinishQuest { quest: i32, choice: u8 },
     AbandonQuest { quest: i32 },
     Say { text: String },
+    /// Multiplayer: list online players and open parties.
+    ListPlayers,
+    CreateParty { title: String },
+    JoinParty { party: u32 },
+    InviteParty { target: String },
+    RespondInvite { party: u32, accept: bool },
+    LeaveParty,
+    KickParty { member: Id },
+    SayParty { text: String },
+    /// Friends & block list.
+    ListFriends,
+    AddFriend { name: String },
+    RemoveFriend { name: String },
+    BlockPlayer { name: String },
+    UnblockPlayer { name: String },
     /// Back to the character list.
     Leave,
 }
@@ -95,6 +156,11 @@ pub enum ToClient {
     DungeonCleared(Ending),
     CardTurned { paid: bool, place: u8, by: Id, prize: Prize },
     Said { from: String, text: String },
+    PartySaid { from: String, text: String },
+    OnlinePlayers { players: Vec<OnlinePlayer>, parties: Vec<PartySummary> },
+    PartyState(Option<PartyInfo>),
+    PartyInvite { party: u32, from: String, title: String },
+    Friends { friends: Vec<FriendInfo>, blocked: Vec<String> },
     /// A line in the player's own log: experience, loot, level up.
     Notice { text: String },
     /// Whenever one of these lists changes.
@@ -237,8 +303,33 @@ pub struct ActorFrame {
     pub scale: f32,
 }
 
+/// Computed live stats sent with [`Sheet`] for the Character Info window.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CharacterStats {
+    pub strength: f32,
+    pub intelligence: f32,
+    pub vitality: f32,
+    pub spirit: f32,
+    pub physical_attack: [f32; 2],
+    pub magical_attack: [f32; 2],
+    pub physical_defense: f32,
+    pub magical_defense: f32,
+    pub physical_critical: f32,
+    pub magical_critical: f32,
+    pub attack_speed: f32,
+    pub move_speed: f32,
+    pub cast_speed: f32,
+    pub hit_rate: f32,
+    pub evasion: f32,
+    pub hit_recovery: f32,
+    pub jump_power: f32,
+    /// Fire, water, shadow (dark), light.
+    pub resistance: [f32; 4],
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sheet {
+    pub grow_type: u8,
     pub level: u32,
     pub exp: i64,
     /// Total experience at which this level began and at which the next one does.
@@ -248,6 +339,7 @@ pub struct Sheet {
     pub mp: f32,
     pub hp_max: f32,
     pub mp_max: f32,
+    pub stats: CharacterStats,
     /// Place and item.
     pub bag: Vec<(u16, Item)>,
     /// Slot name and item.
@@ -258,6 +350,8 @@ pub struct Sheet {
     pub weight: [f64; 2],
     /// To get up again in a dungeon.
     pub tokens: u32,
+    /// Cash shop currency (starts at 2,000, earned via playing).
+    pub nx: u32,
     /// Victory points from fights between players.
     pub medals: u32,
     /// Which of `SAFES` one has.
@@ -291,6 +385,25 @@ pub struct DungeonChoice {
     pub min_level: u32,
     /// Highest difficulty open to this character, 0 to 3, or `None` if the level is too low.
     pub difficulty: Option<u8>,
+    /// Highest difficulty beaten by this character (0..=3), or `None` if never cleared.
+    pub cleared: Option<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NxPurchase {
+    pub item: i32,
+    pub count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FriendInfo {
+    pub name: String,
+    pub online: bool,
+    pub job: i32,
+    pub grow_type: u8,
+    pub level: u32,
+    pub place: String,
+    pub in_dungeon: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -343,6 +456,50 @@ pub const CARDS: u8 = 4;
 pub struct Prize {
     pub item: Option<(i32, u32)>,
     pub gold: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OnlinePlayer {
+    pub id: Id,
+    pub name: String,
+    pub job: i32,
+    pub grow_type: u8,
+    pub level: u32,
+    pub party: Option<u32>,
+    pub place: String,
+    pub in_dungeon: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PartySummary {
+    pub id: u32,
+    pub title: String,
+    pub leader: String,
+    pub members: u8,
+    pub max_members: u8,
+    pub in_dungeon: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PartyMember {
+    pub id: Id,
+    pub name: String,
+    pub job: i32,
+    pub grow_type: u8,
+    pub level: u32,
+    pub hp: f32,
+    pub hp_max: f32,
+    pub mp: f32,
+    pub mp_max: f32,
+    pub dead: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PartyInfo {
+    pub id: u32,
+    pub title: String,
+    pub leader: Id,
+    pub members: Vec<PartyMember>,
 }
 
 fn bad(e: impl std::fmt::Display) -> io::Error {

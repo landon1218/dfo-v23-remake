@@ -14,22 +14,19 @@ to do with Neople, Nexon or anyone else who made or ran the game.
    drop the folder on `setup.bat`. It downloads the programs and the Godot engine, then copies
    1.7 GB out of your folder into `client/game`. Your own folder is only read, never changed, and
    is not needed afterwards.
-3. Run `play.bat`. It starts a server on your computer and the game. Make an account on the login
-   screen; it is kept in `dfo.sqlite` on the server's side.
+3. Run `server.bat` to start the standalone server (listens on `0.0.0.0:7050` and prints your local and LAN IP addresses), then run `client.bat` to launch the game. On the Login screen, the Server IP defaults to `127.0.0.1` — enter any host IP (or `IP:PORT`) to connect to another machine. Make an account on the login screen; it is kept in `dfo.sqlite` on the server.
 
-To play together, one person runs `play.bat -ServerOnly` (port 7050) and the others
-`play.bat -Server ADDRESS`. To update, download the new version over the old one and run
-`setup.bat` again. Accounts and game files stay.
+You can also run `play.bat` as a one-click shortcut (it connects to an existing local server if one is running, or starts a temporary one for you). To prefill a remote server IP from the command line, run `client.bat -Server ADDRESS`. To update, download the new version over the old one and run `setup.bat` again. Accounts and game files stay.
 
 Keys: arrows move (twice to run), X attack, C jump, A S D F G H skills, 1 to 6 quick items,
-Space talk, I bag, K skills, Q quests, Enter chat, Esc menu.
+Space talk, I bag, M character info, K skills, Q quests, P party/multiplayer, Enter chat (`/p` for party chat), Esc menu (Display settings 800x600–1920x1080), Alt+Enter fullscreen.
 
 ## How far it is
-Working: accounts and all six classes' basic fighting, the towns, dungeons with the original's
+Working: accounts, standalone server & multiplayer (shared towns, parties up to 4 players, co-op dungeons, party chat, online player & party browser), all six classes' basic fighting, the towns, dungeons with the original's
 monsters, scoring, reward cards, shops, items, equipment, reinforcing, the safe and about 1,000 quests. One dungeon,
 Lorien Forest, has been tested from start to end; the others load but have not been played through.
 
-All six classes' active skills, passives, and passive objects (Slayer, Fighter, Male Gunner, Mage, Priest, and Female Gunner) are implemented. Still to come: sub-class advancement quests, parties, guilds, PvP.
+All six classes' active skills, passives, passive objects (Slayer, Fighter, Male Gunner, Mage, Priest, and Female Gunner), sub-class advancement/awakening skill grants, character info/status window (`M`), and display resolution settings (800x600 to 1920x1080) are implemented. Still to come: guilds, PvP.
 
 `docs/PARITY.md` lists every rule taken from the original, with its source, and every guess. `docs/TESTING.md` documents the custom testing tool (`test.ps1` / `crates/dfo-tester`) and in-game Godot Test Bench (`F10`), and `docs/SKILL_REPORT.md` records the automated verification results across all six classes.
 

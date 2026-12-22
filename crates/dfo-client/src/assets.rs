@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use dfo_data::{
     Action, Ani, AudioTags, Character, Content, Dungeon, Episode, Equipment, Goods, GoodsList, GraphicEffect, List,
-    Monster, Npc, Object, Particle, Prices, Quest, QuestRules, Shop, Skill, Tables, Town, Upgrades, Voices, WorldMap, fill_image_name, normalize_job,
+    Monster, Npc, Object, Particle, Prices, Quest, QuestRules, RegionMap, Shop, Skill, Tables, Town, Upgrades, Voices, WorldMap, fill_image_name, normalize_job,
     quest_list,
 };
 use dfo_formats::{Packs, Script};
@@ -134,6 +134,9 @@ pub struct Assets {
     quest_files: List,
     pub quest_rules: QuestRules,
     pub episodes: Vec<Episode>,
+    pub regions: Vec<RegionMap>,
+    /// Large pictures of people for conversations.
+    pub portraits: HashMap<i32, (String, u32)>,
     fighters: List,
     npcs: List,
     objects: List,
@@ -152,6 +155,9 @@ pub struct Assets {
     skills: Cache<(i32, u16), Skill>,
     quests: Cache<i32, Quest>,
     scripts: Cache<String, Script>,
+    nx_avatar_cache: RefCell<HashMap<(i32, String), Vec<i32>>>,
+    nx_item_cache: RefCell<Option<Vec<i32>>>,
+    nx_creature_cache: RefCell<Option<Vec<i32>>>,
 }
 
 fn shops(content: &Content) -> Result<BTreeMap<i32, Shop>> {
@@ -176,6 +182,8 @@ impl Assets {
             quest_files: quest_list(&content)?,
             quest_rules: QuestRules::load(&content)?,
             episodes: Episode::list(&content)?,
+            regions: RegionMap::list(&content),
+            portraits: dfo_data::portraits(&content),
             fighters: content.list("aicharacter/aicharacter.usa.lst")?,
             npcs: content.list("npc/npc.usa.lst")?,
             objects: content.list("passiveobject/passiveobject.usa.lst")?,
@@ -193,6 +201,9 @@ impl Assets {
             skills: Cache::new(),
             quests: Cache::new(),
             scripts: Cache::new(),
+            nx_avatar_cache: RefCell::new(HashMap::new()),
+            nx_item_cache: RefCell::new(None),
+            nx_creature_cache: RefCell::new(None),
             client,
             content,
         })
@@ -247,6 +258,150 @@ impl Assets {
 
     pub fn item(&self, index: i32) -> Option<Rc<Goods>> {
         self.items.get(&index, &|| format!("item {index}"), || self.goods.read(&self.content, index))
+    }
+
+    /// Curated real avatars for a class and optional slot filter (e.g. `"hair avatar"`, or `""` for all slots).
+    pub fn nx_avatars(&self, job: i32, slot_filter: &str) -> Vec<i32> {
+        let key = (job, slot_filter.to_owned());
+        if let Some(cached) = self.nx_avatar_cache.borrow().get(&key) {
+            return cached.clone();
+        }
+        let prefix = match job {
+            0 => "equipment/character/swordman/avatar/",
+            1 => "equipment/character/fighter/avatar/",
+            2 => "equipment/character/gunner/avatar/",
+            3 => "equipment/character/mage/avatar/",
+            4 => "equipment/character/priest/avatar/",
+            5 => "equipment/character/gunner/at_avatar/",
+            _ => return Vec::new(),
+        };
+        let Some(class) = self.class(job) else { return Vec::new() };
+        let sub_hint: Option<&str> = match slot_filter {
+            "hat avatar" => Some("/cap/"),
+            "hair avatar" => Some("/hair/"),
+            "face avatar" => Some("/face/"),
+            "breast avatar" => Some("/neck/"),
+            "coat avatar" => Some("/coat/"),
+            "skin avatar" => Some("/skin/"),
+            "waist avatar" => Some("/belt/"),
+            "pants avatar" => Some("/pants/"),
+            "shoes avatar" => Some("/shoes/"),
+            _ => None,
+        };
+        let mut out = Vec::new();
+        let mut seen_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut per_slot: HashMap<String, usize> = HashMap::new();
+        let cap_per_slot: usize = if slot_filter.is_empty() { 8 } else { 36 };
+        let total_cap: usize = if slot_filter.is_empty() { 72 } else { 36 };
+
+        // Step stride across matching paths so we sample visually diverse avatar series across the archive.
+        let candidates: Vec<(i32, &String)> = self
+            .goods
+            .equipment
+            .iter()
+            .filter(|(_, p)| {
+                let p = p.as_str();
+                p.starts_with(prefix) && sub_hint.is_none_or(|h| p.contains(h))
+            })
+            .map(|(&id, p)| (id, p))
+            .collect();
+
+        // Sample with small stride when huge so player sees varied sets rather than 30 variants of 1 hat.
+        let stride = (candidates.len() / 260).max(1);
+        for &(id, _) in candidates.iter().step_by(stride).chain(candidates.iter()) {
+            if out.len() >= total_cap {
+                break;
+            }
+            if out.contains(&id) {
+                continue;
+            }
+            let Some(goods) = self.item(id) else { continue };
+            let Goods::Equipment(e) = &*goods else { continue };
+            if !e.slot.contains("avatar") {
+                continue;
+            }
+            if !slot_filter.is_empty() && e.slot != slot_filter {
+                continue;
+            }
+            if e.name.trim().is_empty() || e.icon.is_none() || !goods.suits(&class.job) {
+                continue;
+            }
+            if e.slot != "skin avatar" && e.layers.is_empty() {
+                continue;
+            }
+            let lower_name = e.name.to_lowercase();
+            if lower_name.contains("default") || lower_name.contains("basic ") || lower_name.contains("clone") {
+                continue;
+            }
+            let slot_count = per_slot.entry(e.slot.clone()).or_insert(0);
+            if *slot_count >= cap_per_slot {
+                continue;
+            }
+            if !seen_names.insert(lower_name) {
+                continue;
+            }
+            *slot_count += 1;
+            out.push(id);
+        }
+        self.nx_avatar_cache.borrow_mut().insert(key, out.clone());
+        out
+    }
+
+    /// Real usable consumables from `stackable/cash/` for the NX Item Shop.
+    pub fn nx_cash_items(&self) -> Vec<i32> {
+        if let Some(cached) = self.nx_item_cache.borrow().as_ref() {
+            return cached.clone();
+        }
+        let mut out = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (&id, path) in &self.goods.stackables {
+            if out.len() >= 20 {
+                break;
+            }
+            if !path.starts_with("stackable/cash/") {
+                continue;
+            }
+            let Some(goods) = self.item(id) else { continue };
+            let Goods::Stackable(s) = &*goods else { continue };
+            if s.name.trim().is_empty() || s.icon.is_none() || s.effects.is_empty() {
+                continue;
+            }
+            if seen.insert(s.name.to_lowercase()) {
+                out.push(id);
+            }
+        }
+        *self.nx_item_cache.borrow_mut() = Some(out.clone());
+        out
+    }
+
+    /// Real creatures & creature artifacts for the NX Creature tab.
+    pub fn nx_creatures(&self) -> Vec<i32> {
+        if let Some(cached) = self.nx_creature_cache.borrow().as_ref() {
+            return cached.clone();
+        }
+        let mut out = Vec::new();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (&id, path) in &self.goods.equipment {
+            if out.len() >= 30 {
+                break;
+            }
+            if !path.starts_with("equipment/creature/") {
+                continue;
+            }
+            let Some(goods) = self.item(id) else { continue };
+            let Goods::Equipment(e) = &*goods else { continue };
+            if e.name.trim().is_empty() || e.icon.is_none() {
+                continue;
+            }
+            if !(e.slot.contains("creature") || e.slot.contains("artifact")) {
+                continue;
+            }
+            if seen.insert(e.name.to_lowercase()) {
+                out.push(id);
+            }
+        }
+        *self.nx_creature_cache.borrow_mut() = Some(out.clone());
+        out
     }
 
     /// The same for something to wear.

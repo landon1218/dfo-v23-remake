@@ -196,7 +196,7 @@ impl Actor {
                     if ms >= self.shooting.wait_ms {
                         self.gun_step(GunStep::Reload);
                     }
-                } else if ms >= self.shooting.end_ms && self.take_press(|p| p == Press::Attack).is_some() {
+                } else if ms >= self.shooting.end_ms && self.wants_attack() {
                     self.turn();
                     let more = self.shooting.shots + 1 < kit.gun.shots;
                     self.gun_step(if more { GunStep::Shoot } else { GunStep::LastDraw });

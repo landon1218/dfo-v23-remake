@@ -47,7 +47,15 @@ impl Game {
         let players: Vec<(Id, Conn)> = scene.players.iter().map(|(id, conn)| (*id, *conn)).collect();
         r.cleared = true;
         r.tally.finish();
-        let (index, hard, level, score) = (r.index, r.difficulty, r.dungeon.basis_level, score(&r.tally));
+        let (index, hard, level, min_level, d_name, score) = (
+            r.index,
+            r.difficulty,
+            r.dungeon.basis_level,
+            r.dungeon.min_level,
+            r.dungeon.name.clone(),
+            score(&r.tally),
+        );
+        let dungeon_tier_level = level.max(min_level);
         let seconds = ((self.tick - r.started) / u64::from(TICKS_PER_SECOND)) as u32;
         self.quest_clear(at, run, seconds, &score);
         // Ours: finishing is worth ten kills.
@@ -59,12 +67,18 @@ impl Game {
             let exp = gains.exp + alone;
             let rank = (exp as f32 * self.rules.rank_bonus(score.rank)) as i64;
             let mut records = [false; 3];
+            let mut player_level = u32::MAX;
             if let Ok(play) = self.playing_mut(conn) {
+                player_level = play.level;
                 let best = play.save.cleared.entry(index).or_insert(hard);
                 *best = hard.max(*best);
                 let best = play.save.records.entry(format!("{index}/{hard}")).or_insert([0.0, 0.0, f32::MAX]);
                 records = [score.style > best[0], score.technique > best[1], score.loss < best[2]];
                 *best = [best[0].max(score.style), best[1].max(score.technique), best[2].min(score.loss)];
+            }
+            if dungeon_tier_level >= player_level {
+                let nx_reward = [100u32, 150, 200, 250][usize::from(hard).min(3)];
+                self.award_nx(conn, nx_reward, &format!("Cleared {d_name}"));
             }
             self.send(conn, &ToClient::DungeonCleared(Ending {
                 seconds,
@@ -121,11 +135,25 @@ impl Game {
 
     pub(super) fn go_on(&mut self, conn: Conn, again: bool) -> Result<()> {
         let Where::Run(run, _) = self.playing(conn)?.at else { bail!("You are not in a dungeon.") };
-        let r = self.runs.get(&run).filter(|r| r.cleared).context("Finish this dungeon first.")?;
+        let (index, difficulty) = {
+            let r = self.runs.get(&run).filter(|r| r.cleared).context("Finish this dungeon first.")?;
+            (r.index, r.difficulty)
+        };
         if again {
-            return self.enter_dungeon(conn, r.index, r.difficulty);
+            return self.enter_dungeon(conn, index, difficulty);
         }
+        let at = self.playing(conn)?.at;
+        let mates: Vec<Conn> = self
+            .playing(conn)?
+            .party
+            .and_then(|pid| self.parties.get(&pid))
+            .filter(|p| p.leader == conn)
+            .map(|p| p.members.iter().copied().filter(|&c| c != conn && self.playing(c).is_ok_and(|pl| pl.at == at)).collect())
+            .unwrap_or_default();
         self.leave_dungeon(conn)?;
+        for mate in mates {
+            let _ = self.leave_dungeon(mate);
+        }
         let choices = self.choices(conn)?;
         self.send(conn, &ToClient::Gate(choices));
         Ok(())

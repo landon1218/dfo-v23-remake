@@ -13,9 +13,10 @@ use dfo_data::{
     Ani, Character, Effect, Element, Equipment, Goods, GraphicEffect, Powers, SkillPart, Stackable, Tab,
 };
 use dfo_protocol::{
-    ActorCard, ActorFrame, Drop, Ending, Forging, Item, Look, Loot, PORT, Place, PlaceKind, Prize, QuestBook, Repair, SAFE_LOAD, SAFES, STORAGE,
-    Score, Sheet, ToClient, ToServer,
-    connect, receive, send,
+    ActorCard, ActorFrame, Drop, Ending, Forging, FriendInfo, Item, Look, Loot, NX_SAFE_UPGRADE, NX_SKILL_RESET,
+    NX_TOKEN_10, NX_TOKEN_30, NxPurchase, OnlinePlayer, PORT, PartyInfo, PartySummary, Place, PlaceKind, Prize,
+    QuestBook, Repair, SAFE_LOAD, SAFES, STORAGE, Score, Sheet, ToClient, ToServer, connect, nx_item_price,
+    nx_virtual_price, receive, send,
 };
 use dfo_sim::{Control, Event, Id, Motion, Press, Show, Spark, State, Status};
 use godot::{
@@ -33,7 +34,7 @@ use std::{
 };
 
 /// Milliseconds between the server's snapshots, over which movement is smoothed.
-const SNAPSHOT_MS: f64 = 1000.0 / 30.0;
+const SNAPSHOT_MS: f64 = 1000.0 / 60.0;
 const VOICES: usize = 24;
 /// How long a dungeon's name shows on entering it.
 const TITLE_MS: f64 = 2800.0;
@@ -93,6 +94,12 @@ pub struct DfoGame {
     /// Damage numbers.
     #[var]
     show_damage: bool,
+    /// Character and NPC ground shadows.
+    #[var]
+    show_shadows: bool,
+    /// NPC currently under the mouse cursor (-1 when none).
+    #[var]
+    hovered_npc: i32,
     assets: Option<Rc<Assets>>,
     stream: Option<TcpStream>,
     inbox: Option<Receiver<ToClient>>,
@@ -115,6 +122,9 @@ pub struct DfoGame {
     /// How much health one pixel of an enemy's bar stands for.
     health_scale: f32,
     sheet: Sheet,
+    party: Option<PartyInfo>,
+    friends_list: Vec<FriendInfo>,
+    blocked_list: Vec<String>,
     quests: QuestBook,
     /// Offered before, so nothing new.
     quests_seen: BTreeSet<i32>,
@@ -130,6 +140,9 @@ pub struct DfoGame {
     next_voice: usize,
     music: Option<Gd<AudioStreamPlayer>>,
     playing: String,
+    sfx_volume: f32,
+    bgm_volume: f32,
+    env_volume: f32,
 }
 
 #[godot_api]
@@ -138,6 +151,8 @@ impl INode2D for DfoGame {
         Self {
             base,
             show_damage: true,
+            show_shadows: true,
+            hovered_npc: -1,
             assets: None,
             stream: None,
             inbox: None,
@@ -155,6 +170,9 @@ impl INode2D for DfoGame {
             health_scale: 1.0,
             dealt: (0, 0.0),
             sheet: Sheet::default(),
+            party: None,
+            friends_list: Vec::new(),
+            blocked_list: Vec::new(),
             quests: QuestBook::default(),
             quests_seen: BTreeSet::new(),
             cooldowns: BTreeMap::new(),
@@ -166,6 +184,9 @@ impl INode2D for DfoGame {
             next_voice: 0,
             music: None,
             playing: String::new(),
+            sfx_volume: 1.0,
+            bgm_volume: 0.7,
+            env_volume: 0.65,
         }
     }
 
@@ -208,7 +229,7 @@ impl INode2D for DfoGame {
         let (Some(assets), Some(stage)) = (self.assets.clone(), &self.stage) else { return };
         let camera = self.camera + self.effects.quake(self.clock);
         let mut painter = Painter::default();
-        stage.paint(&assets, &mut painter, camera, self.clock, self.sheet.safe);
+        stage.paint(&assets, &mut painter, camera, self.clock, self.sheet.safe, self.show_shadows, self.hovered_npc);
         self.paint_fighters(&assets, &mut painter, camera);
         self.paint_drops(&assets, &mut painter, camera);
         let hosts = self.hosts();
@@ -245,6 +266,28 @@ fn roles_of(npc: &dfo_data::Npc) -> PackedStringArray {
 
 fn class_name(class: &Character) -> GString {
     GString::from(class.growth_names.first().filter(|n| !n.is_empty()).unwrap_or(&class.job))
+}
+
+/// Format DFO skill command tokens (`(UP)`, `&`, `(SKILL)`, `(SPACE)`, etc.) into readable glyphs.
+fn format_command(tokens: &[String]) -> String {
+    let mut parts = Vec::new();
+    for tok in tokens {
+        let s = match tok.as_str() {
+            "(UP)" => "↑",
+            "(DOWN)" => "↓",
+            "(LEFT)" => "←",
+            "(RIGHT)" => "→",
+            "(SKILL)" | "(Z)" => "Z",
+            "(SPACE)" => "Space",
+            "(ATTACK)" | "(X)" => "X",
+            "(JUMP)" | "(C)" => "C",
+            "&" => "+",
+            "," => " ",
+            other => other,
+        };
+        parts.push(s);
+    }
+    parts.join(" ").replace(" + ", " + ").trim().to_owned()
 }
 
 /// What using an item does, in the original's words (its texts 0x1555 to 0x1567).
@@ -402,7 +445,7 @@ impl DfoGame {
                 part = ((self.clock - f.since) as f32 / delay.max(1.0)).min(0.999);
                 ms = body.frames.iter().take(frame).map(|f| f.delay as f32).sum::<f32>() + delay * part;
                 frames = body.frames.len();
-                if body.shadow {
+                if self.show_shadows && body.shadow {
                     let numbers = costume.numbers();
                     let flat = Spot { band: Band::Shadow, at: ground, turn: 0.0, ..spot };
                     painter.shadow(assets, body, frame, numbers, flat);
@@ -503,7 +546,14 @@ impl DfoGame {
             wanted.insert("CAMPFIRE_LOOP");
         }
         for tag in &wanted {
-            if self.loops.get(*tag).is_some_and(|p| p.is_playing()) {
+            let db = self.loop_db(tag);
+            if let Some(player) = self.loops.get_mut(*tag) {
+                player.set_volume_db(db);
+                if player.is_playing() {
+                    continue;
+                }
+            }
+            if db <= -79.0 {
                 continue;
             }
             let Some((stream, _)) = self.assets.as_ref().and_then(|a| a.stream(tag, 0.0)) else { continue };
@@ -517,13 +567,38 @@ impl DfoGame {
                 }
             };
             player.set_stream(&stream);
+            player.set_volume_db(db);
             player.play();
         }
+        let env_vol = self.env_volume;
         for (tag, player) in &mut self.loops {
-            if player.is_playing() && !wanted.contains(tag.as_str()) {
+            let db = Self::loop_db_for(env_vol, tag);
+            if player.is_playing() && (!wanted.contains(tag.as_str()) || db <= -79.0) {
                 player.stop();
             }
         }
+    }
+
+    fn linear_to_db(vol: f32, base_db: f32) -> f32 {
+        if vol <= 0.001 {
+            -80.0
+        } else {
+            (base_db + 20.0 * vol.clamp(0.001, 1.5).log10()).clamp(-80.0, 6.0)
+        }
+    }
+
+    fn loop_db_for(env_volume: f32, tag: &str) -> f32 {
+        let base = match tag {
+            "G_WALK_FLOOR_LOOP" => -18.0,
+            "WALK_SOIL_LOOP" => -14.0,
+            "CAMPFIRE_LOOP" => -12.0,
+            _ => -6.0,
+        };
+        Self::linear_to_db(env_volume, base)
+    }
+
+    fn loop_db(&self, tag: &str) -> f32 {
+        Self::loop_db_for(self.env_volume, tag)
     }
 }
 
@@ -537,6 +612,9 @@ impl DfoGame {
             ToClient::Refused { reason } => self.signals().refused().emit(&GString::from(&reason)),
             ToClient::Characters(cards) => {
                 self.leave_place();
+                self.party = None;
+                self.friends_list.clear();
+                self.blocked_list.clear();
                 self.quests_seen.clear();
                 let list: Array<VarDictionary> = cards
                     .iter()
@@ -544,7 +622,7 @@ impl DfoGame {
                         let worn: PackedInt32Array = c.worn.iter().copied().collect();
                         vdict! {
                             "id" => c.id, "name" => &GString::from(&c.name), "job" => c.job,
-                            "level" => c.level, "worn" => &worn,
+                            "grow_type" => c.grow_type, "level" => c.level, "worn" => &worn,
                         }
                     })
                     .collect();
@@ -606,6 +684,7 @@ impl DfoGame {
                         vdict! {
                             "index" => c.index, "name" => &GString::from(&c.name), "level" => c.min_level,
                             "difficulty" => c.difficulty.map_or(-1, i32::from),
+                            "cleared" => c.cleared.map_or(-1, i32::from),
                         }
                     })
                     .collect();
@@ -643,7 +722,39 @@ impl DfoGame {
                 self.signals().card_turned().emit(&info);
             }
             ToClient::Said { from, text } => {
+                let clock = self.clock;
+                for f in self.fighters.values_mut() {
+                    if matches!(f.card.look, Look::Player { .. }) && f.card.name == from {
+                        f.mood.says = Some((text.clone(), clock));
+                    }
+                }
                 self.signals().said().emit(&GString::from(&from), &GString::from(&text));
+            }
+            ToClient::PartySaid { from, text } => {
+                self.signals().party_said().emit(&GString::from(&from), &GString::from(&text));
+            }
+            ToClient::OnlinePlayers { players, parties } => {
+                let info = online_info(&players, &parties);
+                self.signals().online_players().emit(&info);
+            }
+            ToClient::PartyState(party) => {
+                self.party = party;
+                let info = self.party();
+                self.signals().party_changed().emit(&info);
+            }
+            ToClient::PartyInvite { party, from, title } => {
+                let info = vdict! {
+                    "party" => party,
+                    "from" => &GString::from(&from),
+                    "title" => &GString::from(&title),
+                };
+                self.signals().party_invite().emit(&info);
+            }
+            ToClient::Friends { friends, blocked } => {
+                self.friends_list = friends;
+                self.blocked_list = blocked;
+                let info = self.friends();
+                self.signals().friends_changed().emit(&info);
             }
             ToClient::Notice { text } => self.signals().notice().emit(&GString::from(&text)),
         }
@@ -933,10 +1044,15 @@ impl DfoGame {
             return;
         };
         self.playing = tag.to_owned();
+        let db = Self::linear_to_db(self.bgm_volume, -8.0);
         if let Some(player) = &mut self.music {
             player.set_stream(&stream);
-            player.set_volume_db(-8.0);
-            player.play();
+            player.set_volume_db(db);
+            if db > -79.0 {
+                player.play();
+            } else {
+                player.stop();
+            }
         }
     }
 }
@@ -961,6 +1077,29 @@ fn ending_info(ending: &Ending) -> VarDictionary {
 
 fn drop_in(drops: &mut BTreeMap<Id, (Drop, f64)>, drop: Drop, clock: f64) {
     drops.insert(drop.id, (drop, clock));
+}
+
+fn online_info(players: &[OnlinePlayer], parties: &[PartySummary]) -> VarDictionary {
+    let player_list: Array<VarDictionary> = players
+        .iter()
+        .map(|p| {
+            vdict! {
+                "id" => p.id, "name" => &GString::from(&p.name), "job" => p.job, "grow_type" => p.grow_type,
+                "level" => p.level, "party" => p.party.map_or(0i64, i64::from), "place" => &GString::from(&p.place),
+                "in_dungeon" => p.in_dungeon,
+            }
+        })
+        .collect();
+    let party_list: Array<VarDictionary> = parties
+        .iter()
+        .map(|p| {
+            vdict! {
+                "id" => p.id, "title" => &GString::from(&p.title), "leader" => &GString::from(&p.leader),
+                "members" => p.members, "max_members" => p.max_members, "in_dungeon" => p.in_dungeon,
+            }
+        })
+        .collect();
+    vdict! { "players" => &player_list, "parties" => &party_list }
 }
 
 // ---- for GDScript ----
@@ -997,6 +1136,16 @@ impl DfoGame {
     fn card_turned(card: VarDictionary);
     #[signal]
     fn said(from: GString, text: GString);
+    #[signal]
+    fn party_said(from: GString, text: GString);
+    #[signal]
+    fn online_players(info: VarDictionary);
+    #[signal]
+    fn party_changed(info: VarDictionary);
+    #[signal]
+    fn party_invite(info: VarDictionary);
+    #[signal]
+    fn friends_changed(info: VarDictionary);
     #[signal]
     fn notice(text: GString);
     #[signal]
@@ -1058,6 +1207,7 @@ impl DfoGame {
             let _ = stream.shutdown(Shutdown::Both);
         }
         self.inbox = None;
+        self.party = None;
         self.leave_place();
     }
 
@@ -1195,6 +1345,68 @@ impl DfoGame {
         self.tell(&ToServer::LearnSkill { skill });
     }
 
+    #[func]
+    fn reset_skills(&mut self) {
+        self.tell(&ToServer::ResetSkills);
+    }
+
+    #[func]
+    fn buy_nx(&mut self, orders: Array<VarDictionary>) {
+        let mut items = Vec::new();
+        for entry in orders.iter_shared() {
+            let item = entry.get("item").and_then(|v| v.try_to::<i32>().ok()).unwrap_or(0);
+            let count = entry.get("count").and_then(|v| v.try_to::<u32>().ok()).unwrap_or(1);
+            if item != 0 && count > 0 {
+                items.push(NxPurchase { item, count });
+            }
+        }
+        if !items.is_empty() {
+            self.tell(&ToServer::BuyNx { items });
+        }
+    }
+
+    #[func]
+    fn list_friends(&mut self) {
+        self.tell(&ToServer::ListFriends);
+    }
+
+    #[func]
+    fn add_friend(&mut self, name: GString) {
+        self.tell(&ToServer::AddFriend { name: name.to_string() });
+    }
+
+    #[func]
+    fn remove_friend(&mut self, name: GString) {
+        self.tell(&ToServer::RemoveFriend { name: name.to_string() });
+    }
+
+    #[func]
+    fn block_player(&mut self, name: GString) {
+        self.tell(&ToServer::BlockPlayer { name: name.to_string() });
+    }
+
+    #[func]
+    fn unblock_player(&mut self, name: GString) {
+        self.tell(&ToServer::UnblockPlayer { name: name.to_string() });
+    }
+
+    #[func]
+    fn friends(&self) -> VarDictionary {
+        let list: Array<VarDictionary> = self
+            .friends_list
+            .iter()
+            .map(|f| {
+                vdict! {
+                    "name" => &GString::from(&f.name), "online" => f.online, "job" => f.job,
+                    "grow_type" => f.grow_type, "level" => f.level,
+                    "place" => &GString::from(&f.place), "in_dungeon" => f.in_dungeon,
+                }
+            })
+            .collect();
+        let blocked: PackedStringArray = self.blocked_list.iter().map(GString::from).collect();
+        vdict! { "friends" => &list, "blocked" => &blocked }
+    }
+
     /// Put on what lies in this place of the bag.
     #[func]
     fn equip(&mut self, place: u16) {
@@ -1290,6 +1502,67 @@ impl DfoGame {
     }
 
     #[func]
+    fn say_party(&mut self, text: GString) {
+        self.tell(&ToServer::SayParty { text: text.to_string() });
+    }
+
+    #[func]
+    fn list_players(&mut self) {
+        self.tell(&ToServer::ListPlayers);
+    }
+
+    #[func]
+    fn create_party(&mut self, title: GString) {
+        self.tell(&ToServer::CreateParty { title: title.to_string() });
+    }
+
+    #[func]
+    fn join_party(&mut self, party: u32) {
+        self.tell(&ToServer::JoinParty { party });
+    }
+
+    #[func]
+    fn invite_party(&mut self, target: GString) {
+        self.tell(&ToServer::InviteParty { target: target.to_string() });
+    }
+
+    #[func]
+    fn respond_invite(&mut self, party: u32, accept: bool) {
+        self.tell(&ToServer::RespondInvite { party, accept });
+    }
+
+    #[func]
+    fn leave_party(&mut self) {
+        self.tell(&ToServer::LeaveParty);
+    }
+
+    #[func]
+    fn kick_party(&mut self, member: u32) {
+        self.tell(&ToServer::KickParty { member });
+    }
+
+    #[func]
+    fn party(&self) -> VarDictionary {
+        let Some(p) = &self.party else { return VarDictionary::new() };
+        let you = self.place.as_ref().map_or(0, |pl| pl.you);
+        let members: Array<VarDictionary> = p
+            .members
+            .iter()
+            .map(|m| {
+                vdict! {
+                    "id" => m.id, "name" => &GString::from(&m.name), "job" => m.job, "grow_type" => m.grow_type,
+                    "level" => m.level, "hp" => m.hp, "hp_max" => m.hp_max, "mp" => m.mp, "mp_max" => m.mp_max,
+                    "dead" => m.dead, "leader" => m.id == p.leader, "mine" => m.id == you,
+                }
+            })
+            .collect();
+        vdict! {
+            "id" => p.id, "title" => &GString::from(&p.title), "leader" => p.leader,
+            "is_leader" => p.leader == you, "you" => you, "members" => &members,
+        }
+    }
+
+    #[func]
     fn leave(&mut self) {
         self.tell(&ToServer::Leave);
     }
@@ -1309,10 +1582,26 @@ impl DfoGame {
             Some(Look::Player { job, .. }) => *job,
             _ => -1,
         };
+        let st = &s.stats;
+        let stats = vdict! {
+            "strength" => st.strength, "intelligence" => st.intelligence,
+            "vitality" => st.vitality, "spirit" => st.spirit,
+            "physical_attack" => Vector2::new(st.physical_attack[0], st.physical_attack[1]),
+            "magical_attack" => Vector2::new(st.magical_attack[0], st.magical_attack[1]),
+            "physical_defense" => st.physical_defense, "magical_defense" => st.magical_defense,
+            "physical_critical" => st.physical_critical, "magical_critical" => st.magical_critical,
+            "attack_speed" => st.attack_speed, "move_speed" => st.move_speed, "cast_speed" => st.cast_speed,
+            "hit_rate" => st.hit_rate, "evasion" => st.evasion,
+            "hit_recovery" => st.hit_recovery, "jump_power" => st.jump_power,
+            "fire_res" => st.resistance[0], "water_res" => st.resistance[1],
+            "dark_res" => st.resistance[2], "light_res" => st.resistance[3],
+        };
         vdict! {
-            "job" => job, "level" => s.level, "exp" => s.exp, "exp_from" => s.exp_from, "exp_to" => s.exp_to,
-            "gold" => s.gold, "bag" => &bag, "worn" => &worn, "outfit" => &outfit, "skills" => &skills,
-            "skill_points" => s.skill_points, "waiting" => s.waiting, "tokens" => s.tokens, "medals" => s.medals,
+            "job" => job, "grow_type" => s.grow_type, "level" => s.level, "exp" => s.exp,
+            "exp_from" => s.exp_from, "exp_to" => s.exp_to, "gold" => s.gold,
+            "hp_max" => s.hp_max, "mp_max" => s.mp_max, "stats" => &stats,
+            "bag" => &bag, "worn" => &worn, "outfit" => &outfit, "skills" => &skills,
+            "skill_points" => s.skill_points, "waiting" => s.waiting, "tokens" => s.tokens, "nx" => s.nx, "medals" => s.medals,
             "weight" => Vector2::new(s.weight[0] as f32, s.weight[1] as f32),
         }
     }
@@ -1393,6 +1682,41 @@ impl DfoGame {
         self.drops.values().map(|(d, _)| Vector2::new(d.pos[0], d.pos[1])).collect()
     }
 
+    /// Screen-space labels for all dropped items & gold on the ground.
+    #[func]
+    fn drop_labels(&self) -> Array<VarDictionary> {
+        let mut out = Array::new();
+        let Some(assets) = &self.assets else { return out };
+        for (drop, since) in self.drops.values() {
+            let t = ((self.clock - since) / 350.0).clamp(0.0, 1.0) as f32;
+            let hop = 40.0 * 4.0 * t * (1.0 - t);
+            let at = on_screen([drop.pos[0], drop.pos[1], hop], self.camera).round() - Vector2::new(0.0, 24.0);
+            match drop.what {
+                Loot::Gold(amount) => {
+                    out.push(&vdict! {
+                        "id" => drop.id,
+                        "text" => &GString::from(&format!("{amount} Gold")),
+                        "at" => at,
+                        "rarity" => 0i32,
+                        "gold" => true,
+                    });
+                }
+                Loot::Item(index) => {
+                    if let Some(goods) = assets.item(index) {
+                        out.push(&vdict! {
+                            "id" => drop.id,
+                            "text" => &GString::from(goods.name()),
+                            "at" => at,
+                            "rarity" => goods.rarity() as i32,
+                            "gold" => false,
+                        });
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Left, right, up, down doors of this room; unused sides included.
     #[func]
     fn gates(&self) -> PackedVector2Array {
@@ -1416,6 +1740,12 @@ impl DfoGame {
     #[func]
     fn doors_are_open(&self) -> bool {
         self.stage.as_ref().is_some_and(|s| s.open_since.is_some())
+    }
+
+    /// Logical world bounds (width, depth) of the current map for the Town Minimap.
+    #[func]
+    fn stage_size(&self) -> Vector2 {
+        self.stage.as_ref().map_or(VIEW, |s| s.size)
     }
 
     /// 1 just after use, falling to 0 when ready.
@@ -1445,13 +1775,64 @@ impl DfoGame {
         people.map(one).collect()
     }
 
-    /// The person standing close by, if any.
+    /// The file and frame of somebody's large portrait, or nothing; 0 is the player.
     #[func]
-    fn person_nearby(&self) -> VarDictionary {
-        let (Some(stage), Some(now)) = (&self.stage, self.me().and_then(|f| f.now)) else { return VarDictionary::new() };
-        let far = |p: &[f32; 2]| (p[0] - now.pos[0]).hypot(p[1] - now.pos[1]);
-        let near = stage.people.iter().filter(|p| far(&p.pos) < 90.0).min_by(|a, b| far(&a.pos).total_cmp(&far(&b.pos)));
-        let Some(p) = near else { return VarDictionary::new() };
+    fn portrait(&self, person: i32) -> VarArray {
+        const YOU: [u32; 5] = [38, 40, 42, 39, 41];
+        let Some(assets) = &self.assets else { return VarArray::new() };
+        let job = match self.me().map(|f| &f.card.look) {
+            Some(Look::Player { job, .. }) => usize::try_from(*job).ok(),
+            _ => None,
+        };
+        let you = || Some((assets.portraits.values().next()?.0.clone(), *YOU.get(job?)?));
+        let found = if person == 0 { you() } else { assets.portraits.get(&person).cloned() };
+        found.map_or_else(VarArray::new, |(file, frame)| varray![&GString::from(&file), frame])
+    }
+
+    /// The map of the region that a town lies in: its pictures, and where everything is on it.
+    #[func]
+    fn region(&self, town: i32) -> VarDictionary {
+        let mut regions = self.assets.iter().flat_map(|a| &a.regions);
+        let Some(region) = regions.find(|r| r.parts.iter().any(|p| p.town == town)) else {
+            return VarDictionary::new();
+        };
+        let rect = |[left, top, right, bottom]: [f32; 4]| {
+            Rect2::new(Vector2::new(left, top), Vector2::new(right - left, bottom - top))
+        };
+        let part = |p: &dfo_data::MapPart| {
+            let one = |(who, at): &(i32, [f32; 2])| varray![*who, Vector2::new(at[0], at[1])].to_variant();
+            let people: VarArray = p.people.iter().map(one).collect();
+            vdict! {
+                "town" => p.town, "area" => p.area, "kind" => p.kind,
+                "real" => rect(p.real), "drawn" => rect(p.drawn), "people" => &people,
+            }
+        };
+        let world = |w: &dfo_data::MapWorld| {
+            let levels = Vector2i::new(w.levels.0, w.levels.1);
+            vdict! { "index" => w.index, "levels" => levels, "at" => Vector2::new(w.at[0], w.at[1]) }
+        };
+        let picture = |(file, frame): &(String, u32)| varray![&GString::from(file), *frame];
+        vdict! {
+            "map" => &picture(&region.map), "back" => &picture(&region.back),
+            "parts" => &region.parts.iter().map(part).collect::<Array<VarDictionary>>(),
+            "worlds" => &region.worlds.iter().map(world).collect::<Array<VarDictionary>>(),
+        }
+    }
+
+    /// The name of anybody in the original's list of people.
+    #[func]
+    fn person_name(&self, index: i32) -> GString {
+        self.assets.as_ref().and_then(|a| a.npc(index)).map_or_else(GString::new, |n| GString::from(&n.name))
+    }
+
+    /// The class whose skills this person teaches, or -1.
+    #[func]
+    fn teaches(&self, person: i32) -> i32 {
+        let mut regions = self.assets.iter().flat_map(|a| &a.regions);
+        regions.find_map(|r| r.teachers.get(&person).copied()).unwrap_or(-1)
+    }
+
+    fn person_dict(&self, p: &crate::stage::Person) -> VarDictionary {
         let level = self.sheet.level as i32;
         let speeches: Array<VarDictionary> = p
             .npc
@@ -1470,16 +1851,147 @@ impl DfoGame {
             let you = self.me().map_or("", |f| f.card.name.as_str());
             let name = npc.as_ref().map_or(you, |n| n.name.as_str());
             let face = self.icon(npc.as_ref().and_then(|n| n.big_face.as_ref()));
-            vdict! { "name" => &GString::from(name), "face" => &face, "text" => &GString::from(text) }
+            let portrait = self.portrait(if npc.is_some() { *who } else { 0 });
+            vdict! {
+                "name" => &GString::from(name), "face" => &face, "text" => &GString::from(text), "portrait" => &portrait,
+            }
         };
-        let dialogs: VarArray = p.npc.dialogs.iter().filter(fits)
+        let dialogs: VarArray = p
+            .npc
+            .dialogs
+            .iter()
+            .filter(fits)
             .map(|d| d.lines.iter().map(line).collect::<Array<VarDictionary>>().to_variant())
             .collect();
+        let screen_at = Vector2::new(p.pos[0], p.pos[1]) - self.camera;
+        let height = self.assets.as_ref().map_or(100.0, |a| p.height(a));
         vdict! {
-            "index" => p.index, "name" => &GString::from(&p.npc.name), "label" => &GString::from(p.label()), "speeches" => &speeches, "shops" => &shops,
-            "roles" => &roles_of(&p.npc), "small_face" => &self.icon(p.npc.small_face.as_ref()),
-            "face" => &face, "greeting" => &GString::from(&p.npc.greeting), "dialogs" => &dialogs, "voice" => &GString::from(p.npc.voice.first().map_or("", |v| v.as_str())),
+            "index" => p.index, "name" => &GString::from(&p.npc.name), "label" => &GString::from(p.label()),
+            "speeches" => &speeches, "shops" => &shops, "roles" => &roles_of(&p.npc),
+            "small_face" => &self.icon(p.npc.small_face.as_ref()), "face" => &face,
+            "tiny_face" => &self.icon(p.npc.tiny_face.as_ref()),
+            "portrait" => &self.portrait(p.index),
+            "greeting" => &GString::from(&p.npc.greeting), "dialogs" => &dialogs,
+            "voice" => &GString::from(p.npc.voice.first().map_or("", |v| v.as_str())),
+            "screen_at" => screen_at, "height" => height,
         }
+    }
+
+    /// The person standing close by, if any.
+    #[func]
+    fn person_nearby(&self) -> VarDictionary {
+        let (Some(stage), Some(now)) = (&self.stage, self.me().and_then(|f| f.now)) else { return VarDictionary::new() };
+        let far = |p: &[f32; 2]| (p[0] - now.pos[0]).hypot(p[1] - now.pos[1]);
+        let near = stage.people.iter().filter(|p| far(&p.pos) < 90.0).min_by(|a, b| far(&a.pos).total_cmp(&far(&b.pos)));
+        near.map_or_else(VarDictionary::new, |p| self.person_dict(p))
+    }
+
+    /// Hit-test an NPC or Storage chest at a 640x480 logical screen coordinate.
+    #[func]
+    fn person_at(&self, screen_pos: Vector2) -> VarDictionary {
+        let (Some(assets), Some(stage)) = (&self.assets, &self.stage) else { return VarDictionary::new() };
+        let mut candidates: Vec<&crate::stage::Person> = stage.people.iter().collect();
+        // Foreground (higher Y) first.
+        candidates.sort_by(|a, b| b.pos[1].total_cmp(&a.pos[1]));
+        for p in candidates {
+            let feet = Vector2::new(p.pos[0], p.pos[1]) - self.camera;
+            let h = p.height(assets).clamp(56.0, 150.0);
+            if screen_pos.x >= feet.x - 32.0
+                && screen_pos.x <= feet.x + 32.0
+                && screen_pos.y >= feet.y - h - 12.0
+                && screen_pos.y <= feet.y + 12.0
+            {
+                return self.person_dict(p);
+            }
+        }
+        VarDictionary::new()
+    }
+
+    /// Look up a standing NPC in the current room by index.
+    #[func]
+    fn person_by_index(&self, npc_id: i32) -> VarDictionary {
+        let Some(stage) = &self.stage else { return VarDictionary::new() };
+        stage.people.iter().find(|p| p.index == npc_id).map_or_else(VarDictionary::new, |p| self.person_dict(p))
+    }
+
+    /// Catalog entries for the NX Item Shop (`"avatar"`, `"item"`, `"creature"`).
+    #[func]
+    fn nx_catalog(&self, job: i32, category: GString, slot_filter: GString) -> Array<VarDictionary> {
+        let mut out = Array::new();
+        let Some(assets) = &self.assets else { return out };
+        let cat = category.to_string();
+        if cat == "item" {
+            let virtuals: [(i32, &str, &str, &str, u32); 4] = [
+                (
+                    NX_TOKEN_10,
+                    "Life Token x10",
+                    "Instantly adds 10 Life Tokens to revive in dungeons.",
+                    "interface/base.img",
+                    138,
+                ),
+                (
+                    NX_TOKEN_30,
+                    "Life Token x30 (Value Pack)",
+                    "Instantly adds 30 Life Tokens to revive in dungeons.",
+                    "interface/base.img",
+                    138,
+                ),
+                (
+                    NX_SKILL_RESET,
+                    "Lethe's Bell (Skill Reset)",
+                    "Resets all learned skills and refunds 100% of spent SP immediately.",
+                    "item/stackable/cash.img",
+                    0,
+                ),
+                (
+                    NX_SAFE_UPGRADE,
+                    "Safe Upgrade Kit",
+                    "Immediately expands your Account Storage Safe to the next tier.",
+                    "interface/base.img",
+                    142,
+                ),
+            ];
+            for (id, name, explain, img, frame) in virtuals {
+                let price = nx_virtual_price(id).unwrap_or(100);
+                // Fallback icon if img/frame unavailable
+                let icon = self.texture(img.into(), frame);
+                out.push(&vdict! {
+                    "index" => id, "name" => &GString::from(name), "price" => price, "slot" => "virtual",
+                    "rarity" => 3i32, "icon" => &icon, "explain" => &GString::from(explain),
+                    "count" => 1u32, "virtual" => true,
+                });
+            }
+            for id in assets.nx_cash_items() {
+                let Some(goods) = assets.item(id) else { continue };
+                let price = nx_item_price(goods.tab(), goods.rarity());
+                out.push(&vdict! {
+                    "index" => id, "name" => &GString::from(goods.name()), "price" => price, "slot" => "use",
+                    "rarity" => goods.rarity() as i32, "icon" => &self.icon(goods.icon()),
+                    "explain" => &GString::from(goods.explain()), "count" => 1u32, "virtual" => false,
+                });
+            }
+            return out;
+        }
+        let ids = if cat == "creature" {
+            assets.nx_creatures()
+        } else {
+            assets.nx_avatars(job, &slot_filter.to_string())
+        };
+        for id in ids {
+            let Some(goods) = assets.item(id) else { continue };
+            let slot = match &*goods {
+                Goods::Equipment(e) => e.slot.as_str(),
+                Goods::Stackable(_) => "use",
+            };
+            let price = nx_item_price(goods.tab(), goods.rarity());
+            out.push(&vdict! {
+                "index" => id, "name" => &GString::from(goods.name()), "price" => price,
+                "slot" => &GString::from(slot), "rarity" => goods.rarity() as i32,
+                "icon" => &self.icon(goods.icon()), "explain" => &GString::from(goods.explain()),
+                "count" => 1u32, "virtual" => false,
+            });
+        }
+        out
     }
 
     /// A picture from the original's files for use in the interface.
@@ -1631,11 +2143,22 @@ impl DfoGame {
         let Some(assets) = &self.assets else { return VarDictionary::new() };
         let Some(s) = assets.skill(job, index) else { return VarDictionary::new() };
         let jobs: PackedInt32Array = s.jobs.iter().map(|&j| j as i32).collect();
+        let max_by_job: PackedInt32Array = s.max_level_by_job.iter().map(|&m| m as i32).collect();
+        let mut req_skills = VarDictionary::new();
+        for &(req_id, req_lvl) in &s.required_skills {
+            req_skills.set(req_id, req_lvl);
+        }
+        let command = format_command(&s.command);
+        let (item_id, item_count) = s.dungeon.item.map_or((0, 0), |(id, first, _)| (id, first));
         vdict! {
             "name" => &GString::from(&s.name), "text" => &GString::from(&s.explain), "active" => s.active,
-            "max_level" => s.max_level, "level" => s.required_level, "level_step" => s.required_level_step,
-            "cost" => s.cost, "jobs" => &jobs, "icon" => &self.icon(s.icons.first()),
+            "max_level" => s.max_level, "max_by_job" => &max_by_job, "level" => s.required_level,
+            "level_step" => s.required_level_step, "cost" => s.cost, "jobs" => &jobs,
+            "required_skills" => &req_skills, "icon" => &self.icon(s.icons.first()),
             "icon_off" => &self.icon(s.icons.get(1)), "works" => !s.active || assets.performs(job, index),
+            "mp" => s.dungeon.mp[0], "cooldown" => s.dungeon.cooldown_ms[0] / 1000.0,
+            "casting" => s.dungeon.casting_ms[0] / 1000.0, "command" => &GString::from(&command),
+            "item_id" => item_id, "item_count" => item_count, "skill_class" => s.class,
         }
     }
 
@@ -1653,6 +2176,13 @@ impl DfoGame {
     #[func]
     fn play_music(&mut self, tag: GString) {
         self.set_music(&tag.to_string());
+    }
+
+    /// Display name for a class and subclass (0 = base class, 1..4 = subclass).
+    #[func]
+    fn job_name(&self, job: i32, grow_type: i32) -> GString {
+        let Some(class) = self.assets.as_ref().and_then(|a| a.class(job)) else { return GString::new() };
+        GString::from(class.grow_name(grow_type.max(0) as usize))
     }
 
     /// Classes one can play: their index and name.
@@ -1706,15 +2236,50 @@ impl DfoGame {
         }
     }
 
+    /// Adjust Sound Effects, Background Music, and Environmental/Footstep audio volumes (0.0 to 1.0).
+    #[func]
+    fn set_volumes(&mut self, sfx: f32, bgm: f32, env: f32) {
+        self.sfx_volume = sfx.clamp(0.0, 1.0);
+        self.bgm_volume = bgm.clamp(0.0, 1.0);
+        self.env_volume = env.clamp(0.0, 1.0);
+        let bgm_db = Self::linear_to_db(self.bgm_volume, -8.0);
+        if let Some(player) = &mut self.music {
+            player.set_volume_db(bgm_db);
+            if bgm_db <= -79.0 {
+                player.stop();
+            } else if !player.is_playing() && !self.playing.is_empty() {
+                player.play();
+            }
+        }
+        let sfx_db = Self::linear_to_db(self.sfx_volume, 0.0);
+        for voice in &mut self.voices {
+            voice.set_volume_db(sfx_db);
+        }
+        let loop_dbs: Vec<(String, f32)> = self.loops.keys().map(|k| (k.clone(), self.loop_db(k))).collect();
+        for (tag, db) in loop_dbs {
+            if let Some(player) = self.loops.get_mut(&tag) {
+                player.set_volume_db(db);
+                if db <= -79.0 {
+                    player.stop();
+                }
+            }
+        }
+    }
+
     /// Play one of the original's sound tags.
     #[func]
     fn play_sound(&mut self, tag: GString) {
+        let db = Self::linear_to_db(self.sfx_volume, 0.0);
+        if db <= -79.0 {
+            return;
+        }
         let Some(assets) = &self.assets else { return };
         let Some((stream, false)) = assets.stream(&tag.to_string(), godot::global::randf() as f32) else { return };
         let count = self.voices.len().max(1);
         self.next_voice = (self.next_voice + 1) % count;
         if let Some(voice) = self.voices.get_mut(self.next_voice) {
             voice.set_stream(&stream);
+            voice.set_volume_db(db);
             voice.play();
         }
     }

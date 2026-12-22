@@ -1,23 +1,25 @@
 extends Control
-## Signs over the heads of people with something to do, and at the right edge of the
-## screen how far one is with one's quests.
+## Signs over people's heads, and the quests one follows at the right edge of the screen.
 
 const Art = preload("res://ui/art.gd")
 const SIGNS = "common/etc/npcquest.img"
+const GUIDE = "interface/quest/questguide.img"
 const DONE = Color8(255, 213, 3)
-## The lights of the signs fade in and out this fast, in milliseconds.
 const PULSE = 400.0
-const TOP = 176.0
-const WIDE = 190.0
+const WIDE = 158.0
+const LINE = 15.0
 
 var game: DfoGame
 var hud: Control
 var lights := Control.new()
+## Text, colour, place, and for the first line of a quest its number and sign.
 var lines: Array[Array] = []
+var close_rects: Array[Dictionary] = []
 var signs: Array[Dictionary] = []
 
 
 func _ready() -> void:
+	mouse_filter = MOUSE_FILTER_IGNORE
 	lights.mouse_filter = MOUSE_FILTER_IGNORE
 	lights.material = CanvasItemMaterial.new()
 	(lights.material as CanvasItemMaterial).blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
@@ -28,26 +30,48 @@ func _ready() -> void:
 	refresh()
 
 
-## The guide at the edge of the screen: words, colour and how far down.
 func refresh() -> void:
 	lines.clear()
-	var down := TOP
+	close_rects.clear()
+	var x := 636 - WIDE
+	var down: float = hud.minimap.bottom + 16
 	for now in game.active_quests():
 		if hud.quests.untracked.has(now.quest):
 			continue
 		var info := game.quest(now.quest)
-		lines.append([info.name, info.color, down])
-		down += 13
+		if info.is_empty() or down > 360:
+			continue
+		lines.append([info.name, info.color, Vector2(x + 16, down), info.tag])
+		close_rects.append({"quest": now.quest, "rect": Rect2(624, down - 11, 13, 13)})
+		down += LINE
+		var parts := []
 		if now.ready:
-			lines.append(["Done! Talk to %s." % info.taker_name, DONE, down])
-			down += 13
+			parts.append(["Talk to %s" % info.taker_name, DONE])
 		else:
 			for i in info.parts.size():
-				var part: Dictionary = info.parts[i]
-				if part.text:
-					lines.append(["%s : %d/%d" % [part.text, now.progress[i], part.count], Color.WHITE, down])
-					down += 13
-		down += 4
+				if info.parts[i].text:
+					var have: int = now.progress[i]
+					parts.append(["%s %d/%d" % [info.parts[i].text, have, info.parts[i].count], DONE if have >= info.parts[i].count else Color.WHITE])
+		if parts.is_empty() and info.task:
+			parts.append([info.task.split("\n")[0], Color.WHITE])
+		for part in parts:
+			lines.append([part[0], part[1], Vector2(x + 16, down), -1])
+			down += LINE - 1
+		down += 3
+	queue_redraw()
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		if hud.busy() or hud.pointer_over_window(event.position):
+			return
+		for entry in close_rects:
+			if entry.rect.has_point(event.position):
+				hud.quests.untracked[entry.quest] = true
+				Art.click()
+				refresh()
+				hud.quests.refresh()
+				return get_viewport().set_input_as_handled()
 
 
 func _process(_delta: float) -> void:
@@ -71,6 +95,14 @@ func _draw() -> void:
 		Art.put(self, SIGNS, one.frame + 1, corner(one))
 	var font := get_theme_default_font()
 	for line in lines:
-		var at := Vector2(636 - WIDE, line[2])
-		draw_string_outline(font, at, line[0], HORIZONTAL_ALIGNMENT_RIGHT, WIDE, 11, 3, Color.BLACK)
-		draw_string(font, at, line[0], HORIZONTAL_ALIGNMENT_RIGHT, WIDE, 11, line[1])
+		var first: bool = line[3] >= 0
+		var wide := WIDE - 32 if first else WIDE - 18
+		var words: String = line[0]
+		while font.get_string_size(words, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x > wide:
+			words = words.trim_suffix("...").left(-1).strip_edges() + "..."
+		if first:
+			draw_texture(Art.tex(GUIDE, clampi(line[3], 0, 8)), line[2] + Vector2(-16, -11))
+		draw_string_outline(font, line[2], words, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, 2, Color(0, 0, 0, 0.85))
+		draw_string(font, line[2], words, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, line[1])
+	for entry in close_rects:
+		draw_texture(Art.tex(Art.COMMON, 42), entry.rect.position + Vector2(1, 2))

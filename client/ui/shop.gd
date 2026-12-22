@@ -5,10 +5,10 @@ const Art = preload("res://ui/art.gd")
 const Ask = preload("res://ui/ask.gd")
 const Bag = preload("res://ui/bag.gd")
 const Cell = preload("res://ui/item_cell.gd")
+const Controls = preload("res://ui/controls.gd")
 const Tip = preload("res://ui/item_tip.gd")
 const COLUMNS = 7
 const ROWS = 7
-const CORNER = Vector2(12, 4)
 ## Words, mode, and the original's explanation.
 const BUTTONS = [
 	["Sell", "sell", "Sell items,\nand receive an amount of Gold equal to the value of those items.\nHow to Sell: Click the button, and then click these items to sell."],
@@ -26,20 +26,30 @@ var shop := -1
 var mode := ""
 var caption: Label
 var shelves := Control.new()
+var shelf_scroll := ScrollContainer.new()
+var shelf_cells: Array[Control] = []
+var selected_shelf := -1
+var sel_frame := ReferenceRect.new()
 var buttons: Array[Button] = []
 
 
 func _ready() -> void:
-	Art.furnish(self, "Shop", Vector2(96, 60), Vector2(252, 270))
-	caption = get_child(0)
-	var scroll := ScrollContainer.new()
-	scroll.position = CORNER + Vector2(0, 19)
-	scroll.size = Vector2(228, 212)
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.add_child(shelves)
-	add_child(scroll)
+	Art.furnish(self, "Shop", Vector2(100, 60), Vector2(246, 272), Art.BAG)
+	caption = Art.caption(self)
+	add_child(Art.well(Vector2(6, 16), Vector2(234, 222)))
+	shelf_scroll.position = Vector2(10, 21)
+	shelf_scroll.size = Vector2(228, 212)
+	shelf_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	shelf_scroll.add_child(shelves)
+	add_child(shelf_scroll)
+	sel_frame.border_color = Color(1.0, 0.85, 0.30, 0.95)
+	sel_frame.border_width = 2.0
+	sel_frame.editor_only = false
+	sel_frame.size = Vector2(30, 30)
+	sel_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sel_frame.hide()
 	for i in BUTTONS.size():
-		var button := Art.button(BUTTONS[i][0], CORNER + Vector2(i * 57, 236), 55)
+		var button := Art.button(BUTTONS[i][0], Vector2(0, 243), 56)
 		button.tooltip_text = BUTTONS[i][2]
 		button.pressed.connect(choose.bind(BUTTONS[i][1]))
 		buttons.append(button)
@@ -52,8 +62,12 @@ func _ready() -> void:
 func open(index: int, name: String) -> void:
 	shop = index
 	caption.text = name
+	if sel_frame.get_parent():
+		sel_frame.get_parent().remove_child(sel_frame)
 	for child in shelves.get_children():
 		child.queue_free()
+	shelf_cells.clear()
+	selected_shelf = -1
 	var info := game.shop(index)
 	var shelf: PackedInt32Array = info.shelf
 	shelf.resize(maxi(shelf.size(), COLUMNS * ROWS))
@@ -66,17 +80,40 @@ func open(index: int, name: String) -> void:
 			shelves.add_child(cell)
 			cell.put({"index": shelf[i], "count": 1, "wear": 0, "upgrade": 0})
 			cell.more = prices
+			var idx := shelf_cells.size()
+			cell.mouse_entered.connect(func(): select_shelf(idx, false))
 			cell.clicked.connect(func(): buy(cell))
 			cell.used.connect(func(): buy(cell))
+			shelf_cells.append(cell)
+	shelves.add_child(sel_frame)
 	shelves.custom_minimum_size = Vector2(216, ceili(shelf.size() / float(COLUMNS)) * 30)
 	buttons[2].visible = info.repairs
 	buttons[3].visible = info.repairs
+	var shown: int = 4 if info.repairs else 2
+	for i in shown:
+		buttons[i].position.x = 123 - shown * 29 + i * 58 + 1
 	choose("")
+	if not shelf_cells.is_empty():
+		select_shelf(0, false)
 	show()
 	hud.bag.show()
 	hud.bag.move_to_front()
 	move_to_front()
 	game.play_sound("WINDOW_SHOW")
+
+
+func select_shelf(idx: int, show_tip := true) -> void:
+	if shelf_cells.is_empty():
+		sel_frame.hide()
+		selected_shelf = -1
+		return
+	selected_shelf = clampi(idx, 0, shelf_cells.size() - 1)
+	var cell := shelf_cells[selected_shelf]
+	sel_frame.position = cell.position - Vector2(1, 1)
+	sel_frame.show()
+	shelf_scroll.ensure_control_visible(cell)
+	if show_tip and cell.item:
+		Tip.show_for(cell, cell.item, prices(cell.item), true)
 
 
 func choose(what: String) -> void:
@@ -86,9 +123,40 @@ func choose(what: String) -> void:
 	mode = what
 	for i in buttons.size():
 		buttons[i].modulate = Color(1.3, 1.3, 1.3) if BUTTONS[i][1] == mode else Color.WHITE
-	var shape := {"sell": CURSOR_POINTING_HAND, "fix": CURSOR_CROSS}
-	for cell in hud.bag.cells + hud.bag.worn.values():
-		cell.mouse_default_cursor_shape = shape.get(mode, CURSOR_ARROW)
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not visible or hud.asking():
+		return
+	if shelf_cells.is_empty():
+		if Controls.matches_nav(event, "cancel"):
+			hide()
+			get_viewport().set_input_as_handled()
+		return
+	if Controls.matches_nav(event, "left"):
+		select_shelf(posmod(selected_shelf - 1, shelf_cells.size()), true)
+		game.play_sound("CLICK_BUTTON1")
+		get_viewport().set_input_as_handled()
+	elif Controls.matches_nav(event, "right"):
+		select_shelf(posmod(selected_shelf + 1, shelf_cells.size()), true)
+		game.play_sound("CLICK_BUTTON1")
+		get_viewport().set_input_as_handled()
+	elif Controls.matches_nav(event, "up"):
+		select_shelf(maxi(0, selected_shelf - COLUMNS), true)
+		game.play_sound("CLICK_BUTTON1")
+		get_viewport().set_input_as_handled()
+	elif Controls.matches_nav(event, "down"):
+		select_shelf(mini(shelf_cells.size() - 1, selected_shelf + COLUMNS), true)
+		game.play_sound("CLICK_BUTTON1")
+		get_viewport().set_input_as_handled()
+	elif Controls.matches_nav(event, "confirm"):
+		if selected_shelf >= 0 and selected_shelf < shelf_cells.size():
+			buy(shelf_cells[selected_shelf])
+		get_viewport().set_input_as_handled()
+	elif Controls.matches_nav(event, "cancel"):
+		Tip.hide_all()
+		hide()
+		get_viewport().set_input_as_handled()
 
 
 func prices(item: Dictionary) -> Array:

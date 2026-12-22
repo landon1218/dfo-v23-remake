@@ -412,6 +412,8 @@ These work but did not come from the original. Replace them when the real rule i
 | Dismantling | Clear cubes: what a shop would pay / 150, times the rarity's number in `[cube creation const]`, at least one. Out of 1000, `grade / [additional result const]` chances of something more |
 | Larger safes | Cost 20,000 to 500,000 Gold, a hundred times what they cost in the original's cash shop |
 | Champions | No stronger than ordinary monsters |
+| Attack speed | `[attack speed]` / 1000 times the animation (Slayer 850 bare-handed), by analogy with walking; not read from the code |
+| Skill tree | V23 has no places for skills: ours are by level |
 
 ## Not yet recovered
 - Critical multiplier value (its writer was not found), hit stop.

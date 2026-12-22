@@ -3,6 +3,7 @@
 
 mod ending;
 mod forge;
+mod party;
 mod quest;
 mod trade;
 
@@ -17,8 +18,8 @@ use dfo_data::{
     WorldMap,
 };
 use dfo_protocol::{
-    ActorCard, ActorFrame, CharacterCard, Drop, DungeonChoice, Item, Look, Loot, Place, PlaceKind, Sheet, ToClient,
-    ToServer, encode,
+    ActorCard, ActorFrame, CharacterCard, CharacterStats, Drop, DungeonChoice, Item, Look, Loot, Place, PlaceKind,
+    STARTING_NX, Sheet, ToClient, ToServer, encode,
 };
 use dfo_sim::{
     Actor, Body, CHARACTERS, Control, Event, Ground, Id, Library, MONSTERS, Press, Room, Sort, TICKS_PER_SECOND, Tally,
@@ -44,7 +45,8 @@ const MAX_LEVEL: u32 = 70;
 const MAX_CHARACTERS: usize = 12;
 /// The town script says new characters start in town 1.
 const FIRST_TOWN: (i32, i32) = (1, 0);
-const SNAPSHOT_TICKS: u64 = 2;
+const SNAPSHOT_TICKS: u64 = 1;
+const PARTY_SYNC_TICKS: u64 = 15;
 const SAVE_TICKS: u64 = 30 * TICKS_PER_SECOND as u64;
 /// How near counts as touching a door, across and in depth.
 const DOOR_REACH: [f32; 2] = [45.0, 35.0];
@@ -69,6 +71,7 @@ struct Play {
     me: Id,
     at: Where,
     at_gate: bool,
+    party: Option<u32>,
     /// What was used lately, and the tick from which it can be used again.
     cooling: Vec<(trade::Cooling, u64)>,
 }
@@ -176,6 +179,7 @@ pub struct Game {
     sessions: BTreeMap<Conn, Session>,
     scenes: BTreeMap<Where, Scene>,
     runs: BTreeMap<u32, Run>,
+    parties: BTreeMap<u32, party::Party>,
     rng: Rng,
     last_id: u32,
     tick: u64,
@@ -230,6 +234,7 @@ impl Game {
             sessions: BTreeMap::new(),
             scenes: BTreeMap::new(),
             runs: BTreeMap::new(),
+            parties: BTreeMap::new(),
             rng: Rng(seed),
             last_id: 0,
             tick: 0,
@@ -314,6 +319,8 @@ impl Game {
             ToServer::GoOn { again } => self.go_on(conn, again),
             ToServer::Revive => self.revive(conn),
             ToServer::LearnSkill { skill } => self.learn(conn, skill),
+            ToServer::ResetSkills => self.reset_skills(conn),
+            ToServer::BuyNx { items } => self.buy_nx(conn, items),
             ToServer::Equip { place } => self.equip(conn, place),
             ToServer::Move { from, to, count } => self.shift(conn, from, to, count),
             ToServer::Sort { first } => self.sort(conn, first),
@@ -339,6 +346,19 @@ impl Game {
                 }
                 Ok(())
             }
+            ToServer::ListPlayers => self.list_players(conn),
+            ToServer::CreateParty { title } => self.create_party(conn, title),
+            ToServer::JoinParty { party } => self.join_party(conn, party),
+            ToServer::InviteParty { target } => self.invite_party(conn, target),
+            ToServer::RespondInvite { party, accept } => self.respond_invite(conn, party, accept),
+            ToServer::LeaveParty => self.leave_party(conn),
+            ToServer::KickParty { member } => self.kick_party(conn, member),
+            ToServer::SayParty { text } => self.say_party(conn, text),
+            ToServer::ListFriends => self.list_friends(conn),
+            ToServer::AddFriend { name } => self.add_friend(conn, name),
+            ToServer::RemoveFriend { name } => self.remove_friend(conn, name),
+            ToServer::BlockPlayer { name } => self.block_player(conn, name),
+            ToServer::UnblockPlayer { name } => self.unblock_player(conn, name),
             ToServer::Leave => {
                 self.stop_playing(conn);
                 self.list_characters(conn, account)
@@ -394,6 +414,7 @@ impl Game {
             name,
             job,
             grow_type: 0,
+            awakened: false,
             exp: 0,
             gold: 0,
             town: FIRST_TOWN.0,
@@ -411,6 +432,10 @@ impl Game {
             quests: BTreeMap::new(),
             quests_done: BTreeSet::new(),
             quest_days: BTreeMap::new(),
+            nx: STARTING_NX,
+            nx_seeded: true,
+            friends: Vec::new(),
+            blocked: Vec::new(),
         };
         self.db.create(account, &save)?;
         self.list_characters(conn, account)
@@ -434,6 +459,10 @@ impl Game {
         let mine = self.db.characters(account)?.into_iter().find(|(c, _)| *c == id);
         let (character, mut save) = mine.context("That character is not yours.")?;
         trade::daily_tokens(&mut save);
+        if !save.nx_seeded {
+            save.nx = save.nx.max(STARTING_NX);
+            save.nx_seeded = true;
+        }
         let me = self.fresh_id();
         let saved = (save.town, save.area);
         let town = if self.town_map(saved).is_ok() { saved } else { FIRST_TOWN };
@@ -442,11 +471,12 @@ impl Game {
         let (level, at) = (self.level(save.exp), Where::Town(town.0, town.1));
         self.ready_town(town)?;
         if let Some(session) = self.sessions.get_mut(&conn) {
-            session.play = Some(Play { character, save, level, me, at, at_gate: false, cooling: Vec::new() });
+            session.play = Some(Play { character, save, level, me, at, at_gate: false, party: None, cooling: Vec::new() });
         }
         self.arrive_in_town(conn, actor, town, None);
         self.send_sheet(conn);
         self.send_quests(conn);
+        self.send_friends(conn);
         Ok(())
     }
 
@@ -465,6 +495,7 @@ impl Game {
 
     fn stop_playing(&mut self, conn: Conn) {
         self.take_free_card(conn);
+        self.leave_party_quiet(conn);
         let Some(play) = self.sessions.get_mut(&conn).and_then(|s| s.play.take()) else { return };
         self.store(&play);
         self.take_out(play.at, play.me);
@@ -493,19 +524,42 @@ impl Game {
             level.checked_sub(1).and_then(|i| self.library.tables.exp.get(i as usize)).copied().unwrap_or(0)
         };
         let save = &play.save;
+        let st = &actor.stats;
         let sheet = Sheet {
+            grow_type: save.grow_type,
             level: play.level,
             exp: save.exp,
             exp_from: total(play.level - 1),
             exp_to: total(play.level),
             gold: save.gold,
             mp: actor.mp,
-            hp_max: actor.stats.hp_max,
-            mp_max: actor.stats.mp_max,
+            hp_max: st.hp_max,
+            mp_max: st.mp_max,
+            stats: CharacterStats {
+                strength: st.strength,
+                intelligence: st.intelligence,
+                vitality: st.vitality,
+                spirit: st.spirit,
+                physical_attack: [st.physical_attack.0, st.physical_attack.1],
+                magical_attack: [st.magical_attack.0, st.magical_attack.1],
+                physical_defense: st.physical_defense,
+                magical_defense: st.magical_defense,
+                physical_critical: st.physical_critical,
+                magical_critical: st.magical_critical,
+                attack_speed: st.attack_speed,
+                move_speed: st.move_speed,
+                cast_speed: st.cast_speed,
+                hit_rate: st.hit_rate,
+                evasion: st.evasion,
+                hit_recovery: st.hit_recovery,
+                jump_power: st.jump_power,
+                resistance: st.resistance,
+            },
             bag: save.bag.items.iter().map(|(place, item)| (*place, *item)).collect(),
             waiting: save.bag.waiting.len() as u32,
             weight,
             tokens: save.tokens,
+            nx: save.nx,
             medals: save.medals,
             safe: save.safe,
             worn: save.worn.iter().map(|(slot, item)| (slot.clone(), *item)).collect(),
@@ -655,9 +709,10 @@ impl Game {
                 return None;
             }
             let d = self.dungeons.get(index)?;
-            let open = play.save.cleared.get(index).map_or(0, |beaten| (beaten + 1).min(3));
+            let cleared = play.save.cleared.get(index).copied();
+            let open = cleared.map_or(0, |beaten| (beaten + 1).min(3));
             let difficulty = (play.level >= d.min_level).then_some(open);
-            Some(DungeonChoice { index: *index, name: d.name.clone(), min_level: d.min_level, difficulty })
+            Some(DungeonChoice { index: *index, name: d.name.clone(), min_level: d.min_level, difficulty, cleared })
         };
         Ok(listed.filter_map(choice).collect())
     }
@@ -668,12 +723,34 @@ impl Game {
         {
             bail!("Finish this dungeon first.");
         }
+        let party_id = self.playing(conn)?.party;
+        let members: Vec<Conn> = match party_id {
+            Some(pid) => {
+                let party = self.parties.get(&pid).context("Party not found.")?;
+                if party.leader != conn {
+                    bail!("Only the party leader can choose a dungeon.");
+                }
+                party.members.clone()
+            }
+            None => vec![conn],
+        };
         let choice = self.choices(conn)?.into_iter().find(|c| c.index == index);
         let choice = choice.context("That dungeon is not reached from here.")?;
         match choice.difficulty {
             None => bail!("{} needs level {}.", choice.name, choice.min_level),
             Some(open) if difficulty > open => bail!("Clear the difficulty before that one first."),
             Some(_) => {}
+        }
+        for &member in &members {
+            let Ok(play) = self.playing(member) else { continue };
+            if play.level < choice.min_level {
+                bail!("{} needs level {} to enter {}.", play.save.name, choice.min_level, choice.name);
+            }
+            if let Where::Run(run, _) = play.at
+                && self.runs.get(&run).is_some_and(|r| !r.cleared)
+            {
+                bail!("{} is still inside another dungeon.", play.save.name);
+            }
         }
         let dungeon = self.dungeons[&index].clone();
         let maze = self.rng.below(dungeon.mazes.len().max(1) as u32) as usize;
@@ -702,16 +779,25 @@ impl Game {
             self.tidy(Where::Run(run, start));
             return Err(e);
         }
-        self.take_free_card(conn);
-        let play = self.playing(conn)?;
-        let (from, me) = (play.at, play.me);
-        if let Some(mut actor) = self.take_out(from, me) {
-            if !actor.alive() {
-                actor.revive(1.0);
+        let mut departed = Vec::new();
+        for &member in &members {
+            self.take_free_card(member);
+            let Ok(play) = self.playing(member) else { continue };
+            let (from, me) = (play.at, play.me);
+            departed.push(from);
+            if let Some(mut actor) = self.take_out(from, me) {
+                if !actor.alive() {
+                    actor.revive(1.0);
+                }
+                self.arrive_in_cell(member, run, start, None, actor);
             }
-            self.arrive_in_cell(conn, run, start, None, actor);
         }
-        self.tidy(from);
+        for from in departed {
+            self.tidy(from);
+        }
+        if let Some(pid) = party_id {
+            self.broadcast_party(pid);
+        }
         Ok(())
     }
 
@@ -772,7 +858,11 @@ impl Game {
             Some((RIGHT, [x, y])) => [x - 80.0, y],
             Some((UP, [x, y])) => [x, y + 60.0],
             Some((_, [x, y])) => [x, y - 60.0],
-            None => [100.0, 250.0],
+            None => scene
+                .map
+                .start_area
+                .map(|[x, y, w, h]| [x + w * 0.5, y + h * 0.5])
+                .unwrap_or([100.0, 250.0]),
         };
         let spot = free_spot(&scene.room.ground, &scene.map, actor.body.reach, aim);
         actor.pos = [spot[0], spot[1], 0.0];
@@ -847,6 +937,23 @@ impl Game {
         let Some((i, drop)) = scene.drops.iter().enumerate().find(|(_, d)| near(d) && mine(d)).map(|(i, d)| (i, d.clone())) else {
             return false;
         };
+        let mates: Vec<Conn> = scene.players.values().copied().collect();
+        if let Loot::Gold(amount) = drop.what
+            && mates.len() > 1
+        {
+            let share = (amount / mates.len() as i64).max(1);
+            if let Some(scene) = self.scenes.get_mut(&at) {
+                scene.drops.remove(i);
+            }
+            self.broadcast(at, &ToClient::DropTaken { id: drop.id, by: me });
+            for mate in mates {
+                if let Ok(text) = self.take_up(mate, Loot::Gold(share)) {
+                    self.notice(mate, text);
+                    self.send_sheet(mate);
+                }
+            }
+            return true;
+        }
         let text = match self.take_up(conn, drop.what) {
             Ok(text) => text,
             Err(e) => {
@@ -887,8 +994,13 @@ impl Game {
         if level < needs {
             bail!("{} needs level {needs}.", info.name);
         }
-        if info.required_skills.iter().any(|&(before, level)| known(before as u16) < level as u32) {
-            bail!("{} needs another skill first.", info.name);
+        if let Some(&(before, req_lvl)) = info.required_skills.iter().find(|&&(before, lvl)| known(before as u16) < lvl as u32) {
+            let req_name = list
+                .get(&before)
+                .and_then(|f| Skill::load(&self.library.content, f).ok())
+                .map(|s| s.name)
+                .unwrap_or_else(|| format!("skill #{before}"));
+            bail!("{} requires {} Lv.{}.", info.name, req_name, req_lvl);
         }
         if save.skill_points < info.cost {
             bail!("{} costs {} skill points.", info.name, info.cost);
@@ -897,6 +1009,73 @@ impl Game {
         play.save.skill_points -= info.cost;
         play.save.skills.insert(skill, have as u8 + 1);
         self.refresh(conn, false)
+    }
+
+    pub(super) fn reset_skills(&mut self, conn: Conn) -> Result<()> {
+        let play = self.playing(conn)?;
+        let (job, grow_type, awakened, current) =
+            (play.save.job, play.save.grow_type, play.save.awakened, play.save.skills.clone());
+        let class = self.class(job)?;
+        let list = self.library.skill_list(&class.job)?;
+        let mut baseline: BTreeMap<u16, u8> = BTreeMap::new();
+        let mut grant = |s: i32, l: i32| {
+            let id = s as u16;
+            let lvl = l.max(1) as u8;
+            baseline.entry(id).and_modify(|cur| *cur = (*cur).max(lvl)).or_insert(lvl);
+        };
+        for &(s, l) in &class.initial_skills {
+            grant(s, l);
+        }
+        if let Some(base) = class.growth.first() {
+            for &(s, l) in &base.skills {
+                grant(s, l);
+            }
+        }
+        if grow_type > 0
+            && let Some(sub) = class.growth.get(usize::from(grow_type))
+        {
+            for &(s, l) in &sub.skills {
+                grant(s, l);
+            }
+        }
+        if awakened && grow_type > 0
+            && let Some(awk) = class.awakening_skills.get(usize::from(grow_type - 1))
+        {
+            for &(s, l) in awk {
+                grant(s, l);
+            }
+        }
+        let mut refund: u32 = 0;
+        let mut removed_any = false;
+        for (&skill_id, &cur_lvl) in &current {
+            let base_lvl = baseline.get(&skill_id).copied().unwrap_or(0);
+            if cur_lvl > base_lvl {
+                removed_any = true;
+                let cost = list
+                    .get(&i32::from(skill_id))
+                    .and_then(|f| Skill::load(&self.library.content, f).ok())
+                    .map_or(0, |s| s.cost);
+                refund += cost * u32::from(cur_lvl - base_lvl);
+            }
+        }
+        if !removed_any {
+            bail!("You have no learned skills to reset.");
+        }
+        let play = self.playing_mut(conn)?;
+        play.save.skills = baseline;
+        play.save.skill_points += refund;
+        self.notice(conn, format!("Skills reset! Refunded {refund} SP."));
+        self.refresh(conn, false)
+    }
+
+    pub(super) fn award_nx(&mut self, conn: Conn, amount: u32, reason: &str) {
+        if amount == 0 {
+            return;
+        }
+        if let Ok(play) = self.playing_mut(conn) {
+            play.save.nx = play.save.nx.saturating_add(amount);
+        }
+        self.notice(conn, format!("+{amount} NX earned ({reason})!"));
     }
 
     /// Rebuild the fighter after its level, gear or skills changed.
@@ -963,6 +1142,9 @@ impl Game {
             if self.tick.is_multiple_of(SNAPSHOT_TICKS) {
                 self.snapshot(at);
             }
+        }
+        if self.tick.is_multiple_of(PARTY_SYNC_TICKS) {
+            self.sync_parties();
         }
         if self.tick.is_multiple_of(SAVE_TICKS) {
             self.save_all();
@@ -1082,7 +1264,9 @@ impl Game {
             play.level = level;
             play.save.skill_points += SKILL_POINTS_PER_LEVEL * (level - before);
         }
+        let gained_levels = level - before;
         self.notice(conn, format!("You reached level {level}!"));
+        self.award_nx(conn, 150 * gained_levels, "Level Up");
         if let Err(e) = self.refresh(conn, true) {
             eprintln!("level up: {e:#}");
         }
@@ -1184,5 +1368,7 @@ fn free_spot(ground: &Ground, map: &Map, reach: [f32; 2], aim: [f32; 2]) -> [f32
             .filter(|p| ground.fits(*p, reach, false) && !at_exit(p))
             .min_by(|a, b| far(a).total_cmp(&far(b)))
     };
-    closest(8.0, 30).or_else(|| closest(40.0, 60)).unwrap_or(aim)
+    closest(8.0, 30)
+        .or_else(|| closest(40.0, 60))
+        .unwrap_or_else(|| ground.nearest_free(aim, reach))
 }

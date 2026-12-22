@@ -143,6 +143,11 @@ impl Bot {
             ToClient::Used { item, ms } => self.used.push((item, ms)),
             ToClient::Forged(what) => self.forged.push(what),
             ToClient::Quests(book) => self.quests = book,
+            ToClient::PartySaid { from, text } => self.said.push(format!("[Party] {from}: {text}")),
+            ToClient::OnlinePlayers { .. }
+            | ToClient::PartyState(_)
+            | ToClient::PartyInvite { .. }
+            | ToClient::Friends { .. } => {}
             ToClient::Hello { .. } | ToClient::Welcome => {}
         }
         message

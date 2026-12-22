@@ -67,7 +67,12 @@ func _ready() -> void:
 	game.notice.connect(func(text): print("notice: ", text))
 	game.disconnected.connect(func(): end(false, "disconnected"))
 	await wait(0.6)
-	shoot("login")
+	await shoot("login")
+	if main.options.has("ui-check"):
+		main.open_display(main.screen)
+		await wait(0.25)
+		await shoot("display")
+		main.open_display(main.screen)
 	await wait(0.2)
 	var problem := game.join(main.options.get("server", "127.0.0.1"))
 	if problem:
@@ -153,6 +158,12 @@ func placed(info: Dictionary) -> void:
 		been[info.area] = true
 		await wait(0.6)
 		await shoot("town")
+		if been.size() == 1 and main.options.has("ui-check"):
+			visiting = true
+			await run_ui_check()
+			visiting = false
+			end(true, "ui check complete")
+			return
 		if been.size() == 1 and main.options.has("windows"):
 			await look_at_windows()
 		if been.size() == 1 and rooms == 0 and main.options.has("quest"):
@@ -236,6 +247,111 @@ func look_at_windows() -> void:
 	await shoot("windows")
 	hud.toggle(hud.bag)
 	hud.toggle(hud.skills)
+
+
+func run_ui_check() -> void:
+	var hud: Control = main.screen
+	const Tip = preload("res://ui/item_tip.gd")
+
+	# 1. Redesigned 3-tab My Info (`char_info.png` / `char_info_2.png`) + Side-by-side Equipped Comparison (`compare_ui.png`)
+	hud.toggle(hud.status)
+	hud.toggle(hud.bag)
+	await wait(0.3)
+	await shoot("status_char_bag")
+	hud.status.set_tab(1)
+	await wait(0.2)
+	await shoot("status_avatar_pet")
+	hud.status.set_tab(2)
+	await wait(0.2)
+	await shoot("status_skills")
+	hud.toggle(hud.status)
+	# Show real side-by-side Equipped Comparison tooltip (`compare_ui.png`)
+	if hud.bag.worn.has("weapon") and hud.bag.worn["weapon"].item:
+		var fake_bag_sword := {"index": 27000, "count": 1, "wear": 0, "upgrade": 3}
+		Tip.show_for(hud.bag.cells[0], fake_bag_sword, [["Right-click to Equip", Color(0.85, 0.82, 0.65)]], true)
+		await wait(0.2)
+		await shoot("compare_tooltip")
+		Tip.hide_all()
+	hud.toggle(hud.bag)
+
+	# 2. Skill Tree (`skill_UI_1.png`)
+	hud.toggle(hud.skills)
+	if not hud.skills.tiles.is_empty():
+		hud.skills.choose(hud.skills.tiles.keys()[0])
+	await wait(0.3)
+	await shoot("skills_tree")
+	hud.toggle(hud.skills)
+
+	# 3. Quest Book (`quest_page_1.png` / `2.png`)
+	hud.quests.set_tab(0)
+	hud.toggle(hud.quests)
+	await wait(0.3)
+	await shoot("quests_all")
+	hud.quests.set_tab(1)
+	await wait(0.2)
+	await shoot("quests_active")
+	hud.toggle(hud.quests)
+
+	# 4. Party Match & Friends (`party_ui.png` / `guild_ui_I think.png`)
+	hud.party.open_mode("party")
+	await wait(0.3)
+	await shoot("party_match")
+	hud.party.open_mode("friends")
+	await wait(0.3)
+	await shoot("friends_comm")
+	hud.party.hide()
+
+	# 5. NPC Context Menu & NPC Chat (`npc_context_menu.png` / `npc_chat_ui.png`)
+	var npcs := game.people()
+	for p in npcs:
+		if not p.roles.has("itemstorage"):
+			var full := game.person_by_index(int(p.index))
+			if not full.is_empty():
+				game.hovered_npc = int(p.index)
+				hud.npc_menu.open(full, Vector2(300, 180))
+				await wait(0.3)
+				await shoot("npc_menu")
+				hud.npc_menu.hide()
+				game.hovered_npc = -1
+				hud.talk.open(full, false)
+				await wait(0.3)
+				await shoot("npc_talk")
+				hud.talk.hide()
+			break
+
+	# 6. NX Item Shop + Try On + Checkout Modal (`nx_shop_ui.png` / `buying_ui.png`)
+	hud.nx_shop.open_shop()
+	await wait(0.4)
+	if not hud.nx_shop.catalog.is_empty():
+		hud.nx_shop.try_on(hud.nx_shop.catalog[0])
+		hud.nx_shop.add_to_cart(hud.nx_shop.catalog[0])
+	await wait(0.3)
+	await shoot("nx_shop")
+	hud.nx_shop.open_checkout()
+	await wait(0.25)
+	await shoot("nx_checkout")
+	hud.nx_shop.close_shop()
+
+	# 7. ESC Menu & Game Settings (Image / Sound / Controls)
+	hud.open_menu()
+	await wait(0.25)
+	await shoot("esc_menu")
+	hud.esc_menu.hide()
+
+	hud.settings.open_tab(0)
+	await wait(0.2)
+	await shoot("settings_image")
+	hud.settings.set_tab(1)
+	await wait(0.2)
+	await shoot("settings_sound")
+	hud.settings.set_tab(3)
+	await wait(0.2)
+	await shoot("settings_controls")
+	hud.settings.cancel_and_close()
+	hud.town_map.open()
+	await wait(0.2)
+	await shoot("town_map")
+	hud.town_map.hide()
 
 
 func gate(list: Array[Dictionary]) -> void:
@@ -589,12 +705,9 @@ func answer() -> void:
 
 ## The card of an item, as if the mouse rested on it.
 func show_card(cell: Control) -> void:
-	var box := PanelContainer.new()
-	box.add_theme_stylebox_override("panel", Art.theme().get_stylebox("panel", "TooltipPanel"))
-	box.add_child(cell._make_custom_tooltip(""))
-	box.position = Vector2(60, 60)
-	main.screen.add_child(box)
-	get_tree().create_timer(0.35).timeout.connect(box.queue_free)
+	const Tip = preload("res://ui/item_tip.gd")
+	Tip.show_for(cell, cell.item, cell.more.call(cell.item) if cell.more.is_valid() else [], cell.kind != "worn")
+	get_tree().create_timer(0.35).timeout.connect(Tip.hide_all)
 
 
 func _process(delta: float) -> void:
@@ -664,6 +777,9 @@ func fight(me: Vector2) -> void:
 		return
 	var loot := game.drops()
 	if loot.size():
+		if not been.has("drop_shot"):
+			been["drop_shot"] = true
+			shoot("ground_drops")
 		go(me, loot[0], 8.0)
 		if me.distance_to(loot[0]) < 30 and clock > next_press:
 			next_press = clock + 0.3

@@ -245,7 +245,7 @@ func open_card(on: Control, card: Dictionary, at: Vector2) -> void:
 func centred(on: Control, font: Font, at: Vector2, text: String, colour: Color) -> void:
 	var lines := text.split("\n")[0]
 	var wide := minf(font.get_string_size(lines, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x, 140)
-	on.draw_string_outline(font, at - Vector2(wide / 2, 0).round(), lines, HORIZONTAL_ALIGNMENT_LEFT, 140, 11, 3, Color(0, 0, 0, colour.a))
+	on.draw_string_outline(font, at - Vector2(wide / 2, 0).round(), lines, HORIZONTAL_ALIGNMENT_LEFT, 140, 11, 2, Color(0, 0, 0, colour.a))
 	on.draw_string(font, at - Vector2(wide / 2, 0).round(), lines, HORIZONTAL_ALIGNMENT_LEFT, 140, 11, colour)
 
 

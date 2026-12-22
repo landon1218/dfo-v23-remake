@@ -4,7 +4,10 @@ use super::{BOSS, Conn, Game, Where};
 use crate::db::Save;
 use anyhow::{Context, Result, bail, ensure};
 use dfo_data::{Effect, Equipment, Goods, Monster, Tab};
-use dfo_protocol::{Item, Loot, Repair, STORAGE, ToClient, places};
+use dfo_protocol::{
+    Item, Loot, NX_SAFE_UPGRADE, NX_SKILL_RESET, NX_TOKEN_10, NX_TOKEN_30, NxPurchase, Repair, SAFES, STORAGE,
+    ToClient, nx_item_price, nx_virtual_price, places,
+};
 use dfo_sim::{Event, State, TICKS_PER_SECOND};
 use std::sync::Arc;
 
@@ -286,6 +289,86 @@ impl Game {
         }
         self.give(conn, Item::new(index, count))?;
         self.notice(conn, format!("Bought {} for {price} gold.", counted(goods.name(), count)));
+        self.send_sheet(conn);
+        Ok(())
+    }
+
+    pub(super) fn buy_nx(&mut self, conn: Conn, orders: Vec<NxPurchase>) -> Result<()> {
+        ensure!(!orders.is_empty() && orders.len() <= 20, "Select between 1 and 20 items to purchase.");
+        let mut total_cost: u32 = 0;
+        let mut safe_upgrades: usize = 0;
+        let mut skill_resets: u32 = 0;
+        let mut needed_slots: [u32; 6] = [0; 6];
+        let tab_idx = |t: Tab| match t {
+            Tab::Equipment => 0,
+            Tab::Use => 1,
+            Tab::Material => 2,
+            Tab::Quest => 3,
+            Tab::Avatar => 4,
+            Tab::Creature => 5,
+        };
+        let mut validated: Vec<(NxPurchase, Option<Goods>)> = Vec::with_capacity(orders.len());
+        let save_snap = self.playing(conn)?.save.clone();
+        for order in orders {
+            ensure!((1..=99).contains(&order.count), "Invalid quantity.");
+            if let Some(unit) = nx_virtual_price(order.item) {
+                if order.item == NX_SKILL_RESET {
+                    ensure!(order.count == 1 && skill_resets == 0, "Only one Skill Reset can be used per checkout.");
+                    skill_resets += 1;
+                } else if order.item == NX_SAFE_UPGRADE {
+                    safe_upgrades += order.count as usize;
+                    ensure!(
+                        usize::from(save_snap.safe) + safe_upgrades < SAFES.len(),
+                        "Your safe is already at maximum size."
+                    );
+                }
+                total_cost = total_cost.checked_add(unit * order.count).context("Total NX overflow.")?;
+                validated.push((order, None));
+            } else {
+                let goods = self.store.get(order.item)?;
+                let tab = goods.tab();
+                let eligible = matches!(tab, Tab::Avatar | Tab::Creature)
+                    || matches!(&goods, Goods::Stackable(s) if !s.effects.is_empty());
+                ensure!(eligible, "{} is not available in the NX Item Shop.", goods.name());
+                let count = if matches!(goods, Goods::Equipment(_)) { 1 } else { order.count };
+                ensure!(count <= goods.stack_limit().min(99), "You cannot buy that many at once.");
+                let idx = tab_idx(tab);
+                needed_slots[idx] += if matches!(goods, Goods::Equipment(_)) { 1 } else { 1 };
+                let room = save_snap.bag.room(&self.store, order.item)?;
+                ensure!(room >= needed_slots[idx], "Not enough free slots in your inventory.");
+                let unit = nx_item_price(tab, goods.rarity());
+                total_cost = total_cost.checked_add(unit * count).context("Total NX overflow.")?;
+                validated.push((NxPurchase { item: order.item, count }, Some(goods)));
+            }
+        }
+        ensure!(save_snap.nx >= total_cost, "You need {} more NX.", total_cost - save_snap.nx);
+        if skill_resets > 0 {
+            // Reset skills first so if there is nothing to reset, no NX is deducted.
+            self.reset_skills(conn)?;
+        }
+        self.playing_mut(conn)?.save.nx -= total_cost;
+        let mut bought_count: u32 = 0;
+        for (order, goods) in validated {
+            bought_count += order.count;
+            match order.item {
+                NX_TOKEN_10 => self.playing_mut(conn)?.save.tokens += 10 * order.count,
+                NX_TOKEN_30 => self.playing_mut(conn)?.save.tokens += 30 * order.count,
+                NX_SKILL_RESET => {}
+                NX_SAFE_UPGRADE => {
+                    let save = &mut self.playing_mut(conn)?.save;
+                    save.safe = (usize::from(save.safe) + order.count as usize).min(SAFES.len() - 1) as u8;
+                }
+                _ => {
+                    if goods.is_some() {
+                        self.give(conn, Item::new(order.item, order.count))?;
+                    }
+                }
+            }
+        }
+        if let Ok(play) = self.playing(conn) {
+            self.store(play);
+        }
+        self.notice(conn, format!("NX Shop: Purchased {bought_count} item(s) for {total_cost} NX!"));
         self.send_sheet(conn);
         Ok(())
     }

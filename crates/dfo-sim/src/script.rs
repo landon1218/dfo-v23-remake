@@ -984,7 +984,13 @@ impl Room {
             }
             let free = self.ground.fits([goal[0], goal[1]], a.reach, true);
             let stuck = !self.ground.fits([a.pos[0], a.pos[1]], a.reach, true);
-            if free || stuck {
+            let closer = if stuck {
+                let safe = self.ground.nearest_free([a.pos[0], a.pos[1]], a.reach);
+                (goal[0] - safe[0]).hypot(goal[1] - safe[1]) < (a.pos[0] - safe[0]).hypot(a.pos[1] - safe[1])
+            } else {
+                false
+            };
+            if free || closer {
                 (a.pos[0], a.pos[1]) = (goal[0], goal[1]);
             }
             a.pos[2] = goal[2].max(0.0);

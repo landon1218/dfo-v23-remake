@@ -66,20 +66,31 @@ impl Ground {
         self.columns as f32 * CELL[0]
     }
 
+    pub fn depth(&self) -> f32 {
+        self.rows as f32 * CELL[1]
+    }
+
     pub fn fits(&self, at: [f32; 2], reach: [f32; 2], flying: bool) -> bool {
         if !self.areas.is_empty() {
             let inside = |r: &[f32; 4]| at[0] >= r[0] && at[1] >= r[1] && at[0] <= r[0] + r[2] && at[1] <= r[1] + r[3];
             return self.areas.iter().any(inside);
+        }
+        if self.columns == 0 || self.rows == 0 {
+            return false;
+        }
+        if at[0] - reach[0] < 0.0
+            || at[0] + reach[0] > self.width()
+            || at[1] - reach[1] < 0.0
+            || at[1] + reach[1] > self.depth()
+        {
+            return false;
         }
         let span = |axis: usize, count: usize| {
             let cell = |v: f32| (v / CELL[axis]).floor().clamp(0.0, count.saturating_sub(1) as f32) as usize;
             cell(at[axis] - reach[axis])..=cell(at[axis] + reach[axis])
         };
         let limit = u8::from(flying);
-        at[0] - reach[0] >= 0.0
-            && at[0] + reach[0] <= self.width()
-            && span(1, self.rows)
-                .all(|row| span(0, self.columns).all(|col| self.cells[row * self.columns + col] <= limit))
+        span(1, self.rows).all(|row| span(0, self.columns).all(|col| self.cells[row * self.columns + col] <= limit))
     }
 }
 
@@ -94,9 +105,13 @@ impl Ground {
             let into = |r: &[f32; 4]| [at[0].clamp(r[0], r[0] + r[2]), at[1].clamp(r[1], r[1] + r[3])];
             return self.areas.iter().map(into).min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(at);
         }
-        let start = [at[0].clamp(reach[0], (self.width() - reach[0]).max(reach[0])), at[1]];
+        let start = [
+            at[0].clamp(reach[0], (self.width() - reach[0]).max(reach[0])),
+            at[1].clamp(reach[1], (self.depth() - reach[1]).max(reach[1])),
+        ];
         // Outwards in rings, one cell at a time.
-        for ring in 0..60_i32 {
+        let max_ring = (self.columns.max(self.rows) as i32).max(60);
+        for ring in 0..=max_ring {
             let around = (-ring..=ring).flat_map(|i| [[i, -ring], [i, ring], [-ring, i], [ring, i]]);
             let spots = around.map(|[x, y]| [start[0] + x as f32 * CELL[0], start[1] + y as f32 * CELL[1]]);
             let free = spots.filter(|p| self.fits(*p, reach, false));
@@ -104,7 +119,7 @@ impl Ground {
                 return spot;
             }
         }
-        at
+        start
     }
 
     fn clear(&self, from: [f32; 2], to: [f32; 2], reach: [f32; 2], flying: bool) -> bool {
@@ -527,12 +542,22 @@ impl Room {
                 self.ground.fits(at, reach, flying) && !walled
             };
             let stuck = !self.ground.fits(from, reach, flying);
+            let escape = stuck.then(|| self.ground.nearest_free(from, reach));
             let mut to = from;
             for axis in 0..2 {
                 let mut next = to;
                 next[axis] += go[axis];
-                // Someone already inside a wall may always walk, so nobody gets stuck.
-                if stuck || free(next) {
+                // Someone already inside a blocked cell may only move back toward walkable ground,
+                // never deeper into walls or outside the map's boundaries.
+                let allowed = if free(next) {
+                    true
+                } else if let Some(goal) = escape {
+                    let dist = |p: [f32; 2]| (p[0] - goal[0]).hypot(p[1] - goal[1]);
+                    dist(next) < dist(to)
+                } else {
+                    false
+                };
+                if allowed {
                     to = next;
                 } else if go[axis] != 0.0 {
                     actor.blocked = true;

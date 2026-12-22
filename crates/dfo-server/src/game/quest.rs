@@ -214,6 +214,7 @@ impl Game {
         }
         self.take_quest_items(conn, &q)?;
 
+        let mut class_changed = false;
         match &q.reward {
             Reward::Items(items) => {
                 let items = instead.unwrap_or_else(|| items.clone());
@@ -223,14 +224,56 @@ impl Game {
                     self.pay(conn, item, count)?;
                 }
             }
-            Reward::Class(class) => self.playing_mut(conn)?.save.grow_type = *class as u8,
-            // Awakening comes with the skills of sub-classes; nothing else there grants something yet.
+            Reward::Class(class) => {
+                let grow = (*class).max(0) as u8;
+                let job = self.playing(conn)?.save.job;
+                let cls = self.class(job)?;
+                let title = cls.grow_name(usize::from(grow)).to_owned();
+                let granted: Vec<(u16, u8)> = cls
+                    .growth
+                    .get(usize::from(grow))
+                    .map(|g| g.skills.iter().map(|&(s, l)| (s as u16, l.max(1) as u8)).collect())
+                    .unwrap_or_default();
+                let play = self.playing_mut(conn)?;
+                play.save.grow_type = grow;
+                for (skill, lvl) in granted {
+                    play.save.skills.entry(skill).and_modify(|cur| *cur = (*cur).max(lvl)).or_insert(lvl);
+                }
+                self.notice(conn, format!("You have advanced to {title}!"));
+                class_changed = true;
+            }
+            Reward::Awakening(class) => {
+                let job = self.playing(conn)?.save.job;
+                let cls = self.class(job)?;
+                let idx = usize::try_from(*class).unwrap_or(0).saturating_sub(1);
+                let granted: Vec<(u16, u8)> = cls
+                    .awakening_skills
+                    .get(idx)
+                    .map(|list| list.iter().map(|&(s, l)| (s as u16, l.max(1) as u8)).collect())
+                    .unwrap_or_default();
+                let play = self.playing_mut(conn)?;
+                play.save.awakened = true;
+                for (skill, lvl) in granted {
+                    play.save.skills.entry(skill).and_modify(|cur| *cur = (*cur).max(lvl)).or_insert(lvl);
+                }
+                self.notice(conn, "Awakening complete! You have unlocked your awakened power.".into());
+                class_changed = true;
+            }
             _ => {}
         }
-        if matches!(q.reward, Reward::Class(_)) {
+        if class_changed {
             self.refresh(conn, true)?;
+            if let Some(pid) = self.playing(conn).ok().and_then(|p| p.party) {
+                self.broadcast_party(pid);
+            }
         }
         self.notice(conn, format!("You have completed the '{}' quest.", q.name));
+        let nx_reward = if q.grade == Grade::Epic || matches!(q.reward, Reward::Class(_) | Reward::Awakening(_)) {
+            100
+        } else {
+            50
+        };
+        self.award_nx(conn, nx_reward, &format!("Quest: {}", q.name));
         self.gain_exp(conn, self.quest_rules.exp(&q, level));
         self.quests_changed(conn);
         Ok(())

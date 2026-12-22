@@ -52,17 +52,62 @@ impl Server {
     }
 }
 
+#[cfg(windows)]
+mod timer {
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn timeBeginPeriod(uPeriod: u32) -> u32;
+        fn timeEndPeriod(uPeriod: u32) -> u32;
+    }
+
+    pub struct HighResTimer;
+    impl HighResTimer {
+        pub fn new() -> Self {
+            unsafe {
+                timeBeginPeriod(1);
+            }
+            Self
+        }
+    }
+    impl Drop for HighResTimer {
+        fn drop(&mut self) {
+            unsafe {
+                timeEndPeriod(1);
+            }
+        }
+    }
+}
+
 fn run(mut game: Game, incoming: &Receiver<Incoming>, stop: &AtomicBool) {
+    #[cfg(windows)]
+    let _timer = timer::HighResTimer::new();
     let step = Duration::from_secs_f32(TICK);
+    let spin_guard = Duration::from_micros(1500);
     let mut next = Instant::now() + step;
     while !stop.load(Ordering::Relaxed) {
         loop {
-            match incoming.recv_timeout(next.saturating_duration_since(Instant::now())) {
-                Ok(message) => game.handle(message),
-                Err(RecvTimeoutError::Timeout) => break,
-                Err(RecvTimeoutError::Disconnected) => {
-                    thread::sleep(next.saturating_duration_since(Instant::now()));
+            let left = next.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                while let Ok(message) = incoming.try_recv() {
+                    game.handle(message);
+                }
+                break;
+            }
+            if left <= spin_guard {
+                while let Ok(message) = incoming.try_recv() {
+                    game.handle(message);
+                }
+                if Instant::now() >= next {
                     break;
+                }
+                thread::yield_now();
+                continue;
+            }
+            match incoming.recv_timeout(left - spin_guard) {
+                Ok(message) => game.handle(message),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    thread::sleep(left - spin_guard);
                 }
             }
         }
@@ -80,11 +125,14 @@ fn run(mut game: Game, incoming: &Receiver<Incoming>, stop: &AtomicBool) {
 fn accept(listener: &TcpListener, to_game: &Sender<Incoming>, db: &Path) {
     for (conn, stream) in (1..).zip(listener.incoming()) {
         let Ok(stream) = stream else { continue };
+        let peer = stream.peer_addr().map(|a| a.to_string()).unwrap_or_else(|_| "unknown".into());
+        println!("[server] client {conn} connected from {peer}");
         let (to_game, db) = (to_game.clone(), db.to_owned());
         let client = move || {
             if let Err(e) = serve(conn, &stream, &to_game, &db) {
                 eprintln!("client {conn}: {e:#}");
             }
+            println!("[server] client {conn} disconnected ({peer})");
             let _ = to_game.send(Incoming::Left(conn));
             let _ = stream.shutdown(Shutdown::Both);
         };

@@ -71,3 +71,17 @@ See [TESTING.md](TESTING.md) for full usage instructions.
 | GDScript syntax check (all client scripts incl. `test_bench.gd`) | `re/check.gd` via Godot 4.7.2 | **PASS** |
 | Full `dfo-tester` audit + 510-skill sim + 8 parity checks + 6 live TCP smoke tests | `.\test.ps1 -Mode all -Report docs\SKILL_REPORT.md -Json re\out\skill_report.json` | **PASS** (`0 FAIL`, exit code `0`) |
 | Live Godot 4.7.2 end-to-end client verification (Priest, Mage, Gunner, Female Gunner) | `.\test.ps1 -Mode godot -Class <class> -Practise "..."` | **PASS** (73 PNG frames captured per class, `0` script errors) |
+
+## 5. Windows and Menus (2026-12-21)
+
+Laid out after the screenshots in `Things Missing & things to fix/Original Game Screenshots/`, which come from a
+later 800x600 client: their arrangement, with V23's own art, at 640x480.
+
+- Rebuilt: quest book and tracker, NPC menu and dialog (quests are offered and finished in it), skills, NX shop and
+  checkout, party and friends, settings, Esc menu, minimap and town map, NPC shop, map select, item cards, ground labels.
+- Quick keys only take things that can be used. The count stands at the top and the key at the bottom.
+- `dfo-sim/tests/combat.rs` walks against the edges of every room of every dungeon.
+- Tests with `--bot` keep their settings in `user://test.cfg`, not the player's `client.cfg`.
+
+Our own, not the original's: the places of skills in the tree (V23 has no such data) and the NX rules
+(2,000 to begin with; 100 to 250 for clearing a dungeon of one's level, 50 or 100 a quest, 150 a level).

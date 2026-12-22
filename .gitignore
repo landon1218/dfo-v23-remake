@@ -24,3 +24,7 @@
 # Original game data unpacked outside client/game, and Python caches
 /content/passiveobject/
 __pycache__/
+# The original client and pictures of it, kept here only to compare with
+/DFO/
+/Things Missing & things to fix/
+/TRANSFER_README.txt

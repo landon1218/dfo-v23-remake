@@ -100,7 +100,7 @@ pub struct Stage {
     /// sky until then. Source: client 0050e140.
     visitors: Vec<Person>,
     camp: Option<Camp>,
-    size: Vector2,
+    pub size: Vector2,
     /// Rows of tiles below the first, which only show by moving down.
     more_rows: usize,
     tiles: Vec<(Rc<Picture>, Vector2)>,
@@ -227,7 +227,16 @@ impl Stage {
     }
 
     /// `safe` is which safe one has.
-    pub fn paint(&self, assets: &Assets, painter: &mut Painter, camera: Vector2, clock: f64, safe: u8) {
+    pub fn paint(
+        &self,
+        assets: &Assets,
+        painter: &mut Painter,
+        camera: Vector2,
+        clock: f64,
+        safe: u8,
+        show_shadows: bool,
+        hovered_npc: i32,
+    ) {
         let ms = clock as f32;
         for b in &self.backdrops {
             let width = b.ani.frames.first().and_then(|f| f.image.as_ref()).and_then(|(name, frame)| {
@@ -265,14 +274,44 @@ impl Stage {
             if let Some(diamond) = &p.diamond {
                 let which = usize::from(safe).min(CHESTS.len() - 1);
                 let ani = if which == CHESTS.len() - 1 { diamond } else { ani };
-                painter.shadow(assets, ani, CHESTS[which], &[], Spot { band: Band::Shadow, ..spot });
+                if show_shadows {
+                    painter.shadow(assets, ani, CHESTS[which], &[], Spot { band: Band::Shadow, ..spot });
+                }
+                if p.index == hovered_npc {
+                    let edge = Color::from_rgba(0.35, 1.0, 0.25, 0.92);
+                    for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+                        painter.ani(
+                            assets,
+                            ani,
+                            CHESTS[which],
+                            &[],
+                            Spot { at: at + Vector2::new(dx, dy), tint: edge, ink: Some(Ink::Shape), depth: spot.depth - 0.05, ..spot },
+                        );
+                    }
+                }
                 painter.ani(assets, ani, CHESTS[which], &[], spot);
                 continue;
             }
-            if let Some((frame, _)) = crate::paint::frame_at(ani, ms, true) {
+            if show_shadows
+                && let Some((frame, _)) = crate::paint::frame_at(ani, ms, true)
+            {
                 painter.shadow(assets, ani, frame, &[], Spot { band: Band::Shadow, ..spot });
             }
-            painter.play(assets, ani, ms, true, &[], Spot { at: at - Vector2::new(0.0, z), ..spot });
+            let drawn = Spot { at: at - Vector2::new(0.0, z), ..spot };
+            if p.index == hovered_npc {
+                let edge = Color::from_rgba(0.35, 1.0, 0.25, 0.92);
+                for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+                    painter.play(
+                        assets,
+                        ani,
+                        ms,
+                        true,
+                        &[],
+                        Spot { at: drawn.at + Vector2::new(dx, dy), tint: edge, ink: Some(Ink::Shape), depth: drawn.depth - 0.05, ..drawn },
+                    );
+                }
+            }
+            painter.play(assets, ani, ms, true, &[], drawn);
         }
         self.paint_camp(assets, painter, camera, clock);
         for d in &self.doors {

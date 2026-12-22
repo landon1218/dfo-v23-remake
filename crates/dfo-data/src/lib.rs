@@ -21,6 +21,7 @@ mod monster;
 mod particle;
 mod powers;
 mod quest;
+mod region;
 mod skill;
 mod stackable;
 mod tables;
@@ -48,6 +49,7 @@ pub use monster::{Leap, Looks, MindFiles, Minds, Monster, Range, TARGETING, Thro
 pub use particle::{Change, Landing, Particle, Path as TravelPath, Thrown, Travel};
 pub use powers::{Answer, Moment, Only, Outcome, Powers, SkillChange, SkillPart, Whom};
 pub use quest::{Apparition, Episode, Feat, Find, Goal, Grade, Prey, Quest, QuestRules, Reward, Target, quest_list};
+pub use region::{MapPart, MapWorld, RegionMap, portraits};
 pub use skill::{Skill, SkillMode};
 pub use stackable::{Effect, Prices, Shop, Stackable};
 pub use tables::{Difficulty, MonsterBase, StatusTimes, Tables};

@@ -532,6 +532,14 @@ impl Actor {
         self.queue.remove(at).map(|(p, _)| p)
     }
 
+    /// True if attack was just pressed or is being held down by a player (authentic DFO hold-X combo).
+    pub(crate) fn wants_attack(&mut self) -> bool {
+        if self.take_press(|p| p == Press::Attack).is_some() {
+            return true;
+        }
+        self.sort() == Sort::Player && self.control.held.contains(&Press::Attack)
+    }
+
     /// Advance one tick, apart from hitting others and blocking terrain.
     pub fn step(&mut self, dt: f32) {
         let dt_ms = dt * 1000.0;
@@ -662,7 +670,7 @@ impl Actor {
             State::Attack(n) => {
                 let chain = self.body.combo_frames.get(n as usize).is_some_and(|&f| self.frame >= f);
                 let next = Motion::Attack(n + 1);
-                if chain && self.body.clips.contains_key(&next) && self.take_press(|p| p == Press::Attack).is_some() {
+                if chain && self.body.clips.contains_key(&next) && self.wants_attack() {
                     self.turn();
                     self.begin_attack(n + 1);
                 } else if self.finished && self.run.then.is_none() {
@@ -713,7 +721,7 @@ impl Actor {
         if self.try_skill() {
             return;
         }
-        if self.take_press(|p| p == Press::Attack).is_some() {
+        if self.wants_attack() {
             if self.state == State::Run && self.begin_instead("instead of dash attack", 12) {
                 return;
             }

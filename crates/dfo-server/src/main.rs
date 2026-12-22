@@ -1,12 +1,18 @@
 use anyhow::{Context, Result, bail};
 use dfo_server::Config;
-use std::path::PathBuf;
+use std::{net::UdpSocket, path::PathBuf};
 
 const HELP: &str = "dfo-server [options]
   --client DIR     original client folder (or set DFO_CLIENT)
   --content DIR    our own files, then any mods; repeat for more  [content]
   --database FILE  accounts and characters                        [dfo.sqlite]
   --listen ADDRESS address and port                               [0.0.0.0:7050]";
+
+fn lan_ip() -> Option<String> {
+    let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("8.8.8.8:80").ok()?;
+    Some(sock.local_addr().ok()?.ip().to_string())
+}
 
 fn main() -> Result<()> {
     let mut config = Config {
@@ -33,8 +39,21 @@ fn main() -> Result<()> {
     if config.content.is_empty() {
         config.content.push("content".into());
     }
+    let db_path = config.database.display().to_string();
     let server = dfo_server::start(config)?;
+    println!("==========================================");
+    println!("  DFO V23 Remake Standalone Server");
+    println!("==========================================");
     println!("listening on {}", server.address);
+    println!("  Local connect : 127.0.0.1:{}", server.address.port());
+    if server.address.ip().is_unspecified()
+        && let Some(ip) = lan_ip()
+    {
+        println!("  LAN connect   : {ip}:{}", server.address.port());
+    }
+    println!("  Database      : {db_path}");
+    println!("  Press Ctrl+C to stop (saves all players).");
+    println!("------------------------------------------");
     server.wait();
     Ok(())
 }

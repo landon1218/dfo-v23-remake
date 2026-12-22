@@ -79,7 +79,7 @@ func _draw() -> void:
 	var font := get_theme_default_font()
 	var at := Vector2(x + 2, look.text.y + 12)
 	var text := "Lv%d %s" % [foe.level, foe.name]
-	draw_string_outline(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, 3, Color.BLACK)
+	draw_string_outline(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, 2, Color.BLACK)
 	draw_string(font, at, text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
 
 

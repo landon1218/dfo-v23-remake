@@ -12,6 +12,6 @@ git ls-files | target/release/examples/leaks
 sed -i "0,/^version = \".*\"/s//version = \"$version\"/" Cargo.toml
 cargo check -q --release --workspace
 git add -A
-git commit -q -m "$message" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+git commit -q -m "$message" -m "Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>"
 git push -q origin main
 git log --oneline -1

@@ -120,6 +120,8 @@ pub struct Map {
     pub move_areas: Vec<MoveArea>,
     /// Town ground the player may stand on.
     pub walk_rects: Vec<[f32; 4]>,
+    /// Dungeon starting zone (x, y, width, height) if specified.
+    pub start_area: Option<[f32; 4]>,
 }
 
 fn is_file(token: &Token) -> bool {
@@ -218,6 +220,10 @@ impl Map {
                 .chunks_exact(4)
                 .map(|v| [v[0], v[1], v[2], v[3]])
                 .collect(),
+            start_area: s
+                .numbers("dungeon start area")
+                .filter(|v| v.len() >= 4)
+                .map(|v| [v[0] as f32, v[1] as f32, v[2] as f32, v[3] as f32]),
         })
     }
 }

@@ -21,6 +21,10 @@ window/size/window_height_override=960
 window/stretch/mode="canvas_items"
 window/stretch/aspect="keep"
 
+[gui]
+
+timers/tooltip_delay_sec=0.12
+
 [rendering]
 
 renderer/rendering_method="gl_compatibility"

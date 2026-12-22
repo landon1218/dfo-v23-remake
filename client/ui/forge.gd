@@ -46,8 +46,8 @@ var parts := {}
 
 
 func _ready() -> void:
-	Art.furnish(self, "", Vector2(60, 60), Vector2(295, 274))
-	caption = get_child(0)
+	Art.furnish(self, "", Vector2(60, 60), Vector2(295, 274), Art.TOOLS)
+	caption = Art.caption(self)
 	add_child(Art.pic(PICTURE, 0, CORNER))
 	face.mouse_filter = MOUSE_FILTER_IGNORE
 	add_child(face)
@@ -66,7 +66,6 @@ func _ready() -> void:
 	for part in [["right", 20, 231, 125], ["left", 17, 33, 125], ["belt", 34, 86, 148], ["press", 30, 60, 125],
 			["lamps", 31, 82, 125, true], ["heat", 15, 71, 125, true]]:
 		add_part("dismantle", part)
-	move_child(get_child(1), -1)
 	visibility_changed.connect(func():
 		if not visible:
 			place = -1)

@@ -22,7 +22,7 @@ func _ready() -> void:
 	var lines: Array = what.parts
 	if what.how != "dismantled" and what.how != "broke":
 		lines = [{"index": what.index, "upgrade": what.upgrade}]
-	size = Vector2(214 if TITLES.has(what.how) else 250, 66 + 34 * lines.size())
+	size = Vector2(214 if TITLES.has(what.how) else 290, 66 + 34 * lines.size())
 	position = ((Vector2(640, 480) - size) / 2).floor()
 	if TITLES.has(what.how):
 		var title: Array = TITLES[what.how]

@@ -4,6 +4,7 @@ extends Panel
 const Art = preload("res://ui/art.gd")
 const Ask = preload("res://ui/ask.gd")
 const Cell = preload("res://ui/item_cell.gd")
+const Tabs = preload("res://ui/tabs.gd")
 const Tip = preload("res://ui/item_tip.gd")
 const PICTURE = "interface/newiteminventory.img"
 ## Where the original's numbers start.
@@ -27,11 +28,13 @@ const SIDES = [
 		"artifact green": Vector2(204, 141),
 	}],
 ]
-const TABS = ["Equip", "Use", "Material", "Quest"]
+const TABS = ["Equipment", "Consumable", "Material", "Quest"]
 const TAB_HINTS = [
 	"An Inventory tab\nthat only displays equipment items.", "An Inventory tab\nthat only displays consumable items.",
 	"An Inventory tab\nthat only displays crafting items.", "An Inventory tab\nthat only displays quest items.",
 ]
+## The dark stone behind the character, which hides what sticks out of it.
+const STAGE = Rect2(0, 40, 240, 95)
 
 var hud: Control
 var game: DfoGame
@@ -41,19 +44,21 @@ var tab := 0
 var page := 0
 var picture := TextureRect.new()
 var figure: DfoPuppet
-var side_buttons: Array[TextureButton] = []
-var tab_buttons: Array[TextureButton] = []
+var stage := Control.new()
+var side_tabs: Control
+var tabs: Control
 var cells: Array[Control] = []
 var worn := {}
 var sort: Button
 ## The lower part with weight and money, which only the first page has room for.
 var purse := Control.new()
-var weight := Art.label("", CORNER + Vector2(29, 293))
+var weight := Art.label("", CORNER + Vector2(37, 292))
 var weight_bar := Control.new()
-var waiting := Art.label("", CORNER + Vector2(4, 305), Art.GOLD, 10)
-var pages := Art.label("", CORNER + Vector2(100, 347), Art.DIM)
+var waiting := Art.label("", CORNER + Vector2(-2, 303), Art.GOLD)
+var pages := Art.label("", CORNER + Vector2(103, 347), Color(0.85, 0.82, 0.72))
 var turns: Array[TextureButton] = []
 var tokens := money(Vector2(28, 320), 66, "Current Tokens:\nTokens enable you to resume the game\nupon death while in a dungeon.")
+var nx_lbl := money(Vector2(28, 344), 66, "Current NX:\nSpend NX in the Item Shop (U).\nEarn NX by clearing dungeons at your level,\ncompleting quests, and leveling up.")
 var medals := money(Vector2(138, 320), 98, "Current Victory Points:\nYou can gain these points\nby winning matches in PvP Arena.")
 var gold := money(Vector2(138, 344), 98, "Current Gold:\nYou can obtain Gold by picking it up in dungeons\nor by selling items.")
 
@@ -68,20 +73,22 @@ static func money(at: Vector2, wide: float, hint: String) -> Label:
 
 
 func _ready() -> void:
-	Art.furnish(self, "Item Inventory", Vector2(372, 12), Vector2(262, 372))
+	Art.furnish(self, "Inventory (I)", Vector2(372, 22), Vector2(262, 370), Art.BAG)
 	picture.mouse_filter = MOUSE_FILTER_IGNORE
 	add_child(picture)
+	stage.position = CORNER + STAGE.position
+	stage.size = STAGE.size
+	stage.clip_contents = true
+	stage.mouse_filter = MOUSE_FILTER_IGNORE
+	add_child(stage)
 	figure = DfoPuppet.new()
-	add_child(figure)
+	stage.add_child(figure)
 	purse.mouse_filter = MOUSE_FILTER_IGNORE
 	purse.add_child(Art.pic(PICTURE, 13, CORNER + Vector2(-3, 315)))
 	add_child(purse)
-	for i in SIDES.size():
-		side_buttons.append(tab_button(SIDES[i][0], [86, 87, 88], CORNER + Vector2(i * 70, 20), func(): turn(i, 0, 0)))
-	for i in TABS.size():
-		var button := tab_button(TABS[i], [29, 30, 31], CORNER + Vector2(i * 60, 140), func(): turn(0, i, 0))
-		button.tooltip_text = TAB_HINTS[i]
-		tab_buttons.append(button)
+	side_tabs = Tabs.make(self, PackedStringArray(SIDES.map(func(one): return one[0])), CORNER + Vector2(-4, 18), 248, func(i): turn(i, 0, 0), 70)
+	tabs = Tabs.make(self, PackedStringArray(TABS), CORNER + Vector2(-4, 138), 248, func(i): turn(0, i, 0))
+	tabs.hints = PackedStringArray(TAB_HINTS)
 	for i in PER_PAGE:
 		var cell := Cell.make(game, "bag", 0, Vector2.ZERO)
 		cell.clicked.connect(func(): clicked(cell))
@@ -99,18 +106,24 @@ func _ready() -> void:
 			cell.more = hints
 			worn[slot] = cell
 			add_child(cell)
-	purse.add_child(Art.label("Kgs.", CORNER + Vector2(4, 293)))
-	purse.add_child(Art.pic(PICTURE, 2, CORNER + Vector2(29, 295)))
-	weight_bar.position = CORNER + Vector2(29, 295)
+	purse.add_child(Art.label("Weight", CORNER + Vector2(-2, 292)))
+	purse.add_child(Art.pic(PICTURE, 2, CORNER + Vector2(37, 294)))
+	weight_bar.position = CORNER + Vector2(38, 295)
 	weight_bar.size = Vector2(0, 8)
 	weight_bar.clip_contents = true
 	weight_bar.mouse_filter = MOUSE_FILTER_IGNORE
 	weight_bar.add_child(Art.pic(PICTURE, 1))
 	purse.add_child(weight_bar)
-	sort = Art.button("Sort", CORNER + Vector2(184, 288), 55)
+	sort = Art.button("Sort", CORNER + Vector2(191, 287), 50)
 	sort.tooltip_text = "Sort items under each Inventory tab\nin ascending order,\nleaving no space in between."
 	sort.pressed.connect(func(): game.sort_bag(first()))
-	for node in [weight, waiting, tokens, medals, gold]:
+	# The lower fields have buttons before them: to the shop where NX is spent, and gold.
+	var to_shop := Art.picture_button(PICTURE, [3, 4, 5, 6], CORNER + Vector2(-1, 339))
+	to_shop.tooltip_text = "Item Shop"
+	to_shop.pressed.connect(func(): hud.nx_shop.open_shop())
+	purse.add_child(to_shop)
+	purse.add_child(Art.pic(PICTURE, 7, CORNER + Vector2(104, 339)))
+	for node in [weight, waiting, tokens, nx_lbl, medals, gold]:
 		purse.add_child(node)
 	add_child(pages)
 	add_child(sort)
@@ -118,24 +131,11 @@ func _ready() -> void:
 	weight.size = Vector2(150, 14)
 	for way in [[-1, 34, 84], [1, 38, 136]]:
 		var frame: int = way[1]
-		var button := Art.picture_button(Art.COMMON, [frame, frame + 1, frame + 2, frame + 3], CORNER + Vector2(way[2], 350))
+		var button := Art.picture_button(Art.COMMON, [frame, frame + 1, frame + 2, frame + 3], CORNER + Vector2(way[2], 349))
 		button.pressed.connect(func(): turn(side, tab, page + way[0]))
 		turns.append(button)
 		add_child(button)
 	turn(0, 0, 0)
-
-
-func tab_button(text: String, frames: Array, at: Vector2, act: Callable) -> TextureButton:
-	var button := Art.picture_button(Art.COMMON, frames, at)
-	button.toggle_mode = true
-	var label := Art.label(text)
-	label.set_anchors_preset(PRESET_FULL_RECT)
-	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	button.add_child(label)
-	button.pressed.connect(act)
-	add_child(button)
-	return button
 
 
 ## The first place of the bag that this tab shows.
@@ -151,20 +151,19 @@ func turn(to_side: int, to_tab: int, to_page: int) -> void:
 	side = to_side
 	tab = to_tab
 	page = clampi(to_page, 0, page_count() - 1)
-	for i in side_buttons.size():
-		side_buttons[i].set_pressed_no_signal(i == side)
-	for i in tab_buttons.size():
-		tab_buttons[i].visible = side == 0
-		tab_buttons[i].set_pressed_no_signal(i == tab)
+	side_tabs.pick(side)
+	tabs.visible = side == 0
+	tabs.pick(tab)
 	var frame: int = SIDES[side][1]
 	picture.texture = Art.tex(PICTURE, frame)
 	picture.position = CORNER + Vector2(-3, 39)
-	figure.position = CORNER + (Vector2(119, 132) if side == 0 else Vector2(70, 160))
+	stage.size.y = STAGE.size.y if side == 0 else 152.0
+	figure.position = Vector2(118, 114) if side == 0 else Vector2(70, 128)
 	figure.visible = side < 2
 	for slot: String in worn:
 		worn[slot].visible = SIDES[side][4].has(slot)
 	purse.visible = side == 0
-	sort.position.y = 288 if side == 0 else 346
+	sort.position.y = 287 if side == 0 else 345
 	for button in turns:
 		button.visible = page_count() > 1
 	pages.visible = page_count() > 1
@@ -192,10 +191,11 @@ func fill() -> void:
 	for slot: String in worn:
 		worn[slot].put(sheet.worn.get(slot, {}))
 	var most := maxf(sheet.weight.y, 1.0)
-	weight_bar.size.x = 149 * clampf(sheet.weight.x / most, 0, 1)
+	weight_bar.size.x = 149.0 * clampf(sheet.weight.x / most, 0, 1)
 	weight.tooltip_text = "The maximum weight of items that can be carried.\n%.3f / %.3f kg" % [sheet.weight.x / 1000.0, most / 1000.0]
 	waiting.text = "%d more wait for room" % sheet.waiting if sheet.waiting else ""
 	tokens.text = commas(sheet.tokens)
+	nx_lbl.text = commas(sheet.get("nx", 0))
 	medals.text = commas(sheet.medals)
 	gold.text = commas(sheet.gold)
 	if sheet.job >= 0:
@@ -204,6 +204,8 @@ func fill() -> void:
 
 ## What the cards of things in the bag end with.
 func hints(item: Dictionary) -> Array:
+	if item.is_empty() or not item.has("index"):
+		return []
 	var info := game.item(item.index)
 	var out := []
 	if hud.shop.visible and info.value > 0:

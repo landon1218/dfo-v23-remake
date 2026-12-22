@@ -26,8 +26,17 @@ func _ready() -> void:
 	field.max_length = 120
 	field.hide()
 	field.text_submitted.connect(func(text: String):
-		if text.strip_edges():
-			game.say(text.strip_edges())
+		var clean := text.strip_edges()
+		if clean.begins_with("/p "):
+			game.say_party(clean.substr(3))
+		elif clean.begins_with("/party "):
+			game.say_party(clean.substr(7))
+		elif clean.begins_with("/invite "):
+			game.invite_party(clean.substr(8))
+		elif clean == "/leave":
+			game.leave_party()
+		elif clean:
+			game.say(clean)
 		finish())
 	field.gui_input.connect(func(event):
 		if event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
@@ -53,7 +62,7 @@ func finish() -> void:
 
 func add(text: String, color := Color.WHITE) -> void:
 	var line := Art.label(text, Vector2.ZERO, color)
-	line.add_theme_constant_override("outline_size", 3)
+	line.add_theme_constant_override("outline_size", 2)
 	line.add_theme_color_override("font_outline_color", Color.BLACK)
 	line.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	lines.add_child(line)

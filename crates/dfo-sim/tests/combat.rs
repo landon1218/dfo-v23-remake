@@ -364,3 +364,70 @@ fn a_mage_trips_when_her_running_attack_misses() {
     assert!(landed.contains(&State::DashAttack) && !landed.contains(&State::Custom(0)), "{landed:?}");
     assert_eq!(landed.last(), Some(&State::Stand));
 }
+
+#[test]
+fn dungeon_boundaries_block_walking_out_of_bounds_and_walls() {
+    let map = Map::load(&LIBRARY.content, "map/lorien/4.map").unwrap();
+    let ground = Ground::load(&LIBRARY.content, &map).unwrap();
+    let reach = [20.0, 5.0];
+    // Top treeline (y < 144) and bottom border (y >= 348) and negative y must be blocked.
+    assert!(!ground.fits([300.0, 100.0], reach, false));
+    assert!(!ground.fits([300.0, -20.0], reach, false));
+    assert!(!ground.fits([300.0, 355.0], reach, false));
+    assert!(!ground.fits([300.0, 420.0], reach, false));
+    assert!(ground.fits([300.0, 250.0], reach, false));
+
+    let mut r = Room::new(ground.clone(), 1);
+    r.add(Actor::new(1, 0, slayer(1), [300.0, 250.0, 0.0]));
+    // Try walking straight UP for 3 seconds — must stop at treeline (~149), never walk into sky.
+    r.actors.get_mut(&1).unwrap().control = Control { y: -1, ..Control::default() };
+    run(&mut r, 3000.0, |_| {});
+    assert!(r.actors[&1].pos[1] >= 144.0, "walked past top treeline: y={}", r.actors[&1].pos[1]);
+
+    // Try walking straight DOWN for 3 seconds — must stop before row 29 (~343).
+    r.actors.get_mut(&1).unwrap().control = Control { y: 1, ..Control::default() };
+    run(&mut r, 3000.0, |_| {});
+    assert!(r.actors[&1].pos[1] <= 348.0, "walked past bottom border: y={}", r.actors[&1].pos[1]);
+
+    // Even if an actor somehow begins slightly inside a wall, walking UP must NOT push them deeper into the wall.
+    r.actors.get_mut(&1).unwrap().pos = [300.0, 120.0, 0.0];
+    r.actors.get_mut(&1).unwrap().control = Control { y: -1, ..Control::default() };
+    run(&mut r, 1000.0, |_| {});
+    assert!(r.actors[&1].pos[1] >= 120.0, "stuck actor walked deeper into wall: y={}", r.actors[&1].pos[1]);
+    // Walking DOWN (toward walkable ground) escapes cleanly.
+    r.actors.get_mut(&1).unwrap().control = Control { y: 1, ..Control::default() };
+    run(&mut r, 1000.0, |_| {});
+    assert!(ground.fits([r.actors[&1].pos[0], r.actors[&1].pos[1]], reach, false));
+}
+
+/// In every room of every dungeon, someone who keeps walking one way stops at the edge of the ground.
+#[test]
+fn nobody_walks_off_the_ground_of_any_dungeon_room() {
+    let content = &LIBRARY.content;
+    let body = slayer(1);
+    let (mut rooms, mut bad) = (0, Vec::new());
+    for path in content.list("map/map.usa.lst").unwrap().into_values().filter(|p| content.exists(p)) {
+        let map = Map::load(content, &path).unwrap();
+        if map.dungeons.is_empty() || map.doors.is_none() {
+            continue;
+        }
+        let ground = Ground::load(content, &map).unwrap();
+        let mut r = Room::new(ground.clone(), 1);
+        let middle = [ground.width() / 2.0, ground.depth() / 2.0];
+        r.add(Actor::new(1, 0, body.clone(), [middle[0], middle[1], 0.0]));
+        let reach = body.reach;
+        let start = ground.nearest_free(middle, reach);
+        rooms += 1;
+        for (x, y) in [(0, -1), (0, 1), (-1, 0), (1, 0), (-1, -1), (1, 1)] {
+            let me = r.actors.get_mut(&1).unwrap();
+            (me.pos, me.control) = ([start[0], start[1], 0.0], Control { x, y, run: true, ..Control::default() });
+            run(&mut r, 2500.0, |_| {});
+            let at = r.actors[&1].pos;
+            if !ground.fits([at[0], at[1]], reach, false) || at[1] < 60.0 {
+                bad.push(format!("{path}: {x},{y} from {start:?} to {at:?}"));
+            }
+        }
+    }
+    assert!(rooms > 100, "only {rooms} rooms");
+    assert!(bad.is_empty(), "{} of {rooms} rooms let one out:\n{}", bad.len(), bad.join("\n"));
+}

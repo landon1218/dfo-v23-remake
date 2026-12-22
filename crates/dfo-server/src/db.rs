@@ -23,6 +23,8 @@ pub struct Save {
     #[serde(default)]
     pub grow_type: u8,
     #[serde(default)]
+    pub awakened: bool,
+    #[serde(default)]
     pub exp: i64,
     #[serde(default)]
     pub gold: i64,
@@ -62,6 +64,18 @@ pub struct Save {
     /// Daily quests and the day they were last done.
     #[serde(default)]
     pub quest_days: BTreeMap<i32, u64>,
+    /// Cash shop currency (starts at 2,000 NX and is earned through gameplay).
+    #[serde(default)]
+    pub nx: u32,
+    /// Whether the character has received their initial 2,000 NX seed.
+    #[serde(default)]
+    pub nx_seeded: bool,
+    /// Friend character names.
+    #[serde(default)]
+    pub friends: Vec<String>,
+    /// Blocked character names.
+    #[serde(default)]
+    pub blocked: Vec<String>,
 }
 
 pub struct Db(Connection);
@@ -82,7 +96,8 @@ impl Db {
 
     fn prepare(db: Connection) -> Result<Self> {
         db.execute_batch(
-            "PRAGMA journal_mode = WAL;
+            "PRAGMA busy_timeout = 5000;
+             PRAGMA journal_mode = WAL;
              PRAGMA foreign_keys = ON;
              CREATE TABLE IF NOT EXISTS accounts (
                  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, password TEXT NOT NULL);

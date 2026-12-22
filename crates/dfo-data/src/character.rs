@@ -45,6 +45,8 @@ pub struct Character {
     pub initial_skills: Vec<(i32, i32)>,
     /// `[growtype 1]` (the base class) first.
     pub growth: Vec<Growth>,
+    /// `[awakening 1]`.. skills granted on awakening, if defined in the `.chr` file.
+    pub awakening_skills: Vec<Vec<(i32, i32)>>,
     /// `waiting`, `move`, `jump`, `damage 1`… to animation path.
     pub motions: BTreeMap<String, String>,
     pub attack_motions: Vec<Option<String>>,
@@ -114,6 +116,10 @@ impl Character {
             .map_while(|i| section(&format!("growtype {i}")))
             .map(|g| Growth { per_level: stats(&g.tokens), skills: skills(&g) })
             .collect();
+        let awakening_skills = (1..)
+            .map_while(|i| section(&format!("awakening {i}")))
+            .map(|a| skills(&a))
+            .collect();
         let mut motions = BTreeMap::new();
         for token in &s.tokens {
             if let Token::Tag(tag) = token {
@@ -139,6 +145,7 @@ impl Character {
             initial: stats(&initial.tokens),
             initial_skills: skills(&initial),
             growth,
+            awakening_skills,
             motions,
             attack_motions: paths(&s, file, "attack motion"),
             etc_motions: paths(&s, file, "etc motion"),
@@ -153,6 +160,16 @@ impl Character {
                 .map(|b| b.iter().filter_map(|t| Some(t.as_str()?.to_owned())).collect())
                 .collect(),
         })
+    }
+
+    /// Display name for a grow type (0 = base class, 1..4 = subclass).
+    pub fn grow_name(&self, grow_type: usize) -> &str {
+        self.growth_names
+            .get(grow_type)
+            .filter(|n| !n.is_empty())
+            .or_else(|| self.growth_names.first().filter(|n| !n.is_empty()))
+            .map(String::as_str)
+            .unwrap_or(&self.job)
     }
 
     /// Stats at `level` for a grow type (0 = base class).

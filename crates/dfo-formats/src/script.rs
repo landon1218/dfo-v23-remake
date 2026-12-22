@@ -133,6 +133,11 @@ impl Script {
         Self { tokens }
     }
 
+    /// A part of a script, to look into it like into a whole one.
+    pub fn of(part: &[Token]) -> Self {
+        Self { tokens: part.to_vec() }
+    }
+
     /// Values following the first `[tag]`, up to the next tag of any kind.
     pub fn get(&self, tag: &str) -> Option<&[Token]> {
         self.all(tag).next()

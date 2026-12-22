@@ -134,6 +134,21 @@ impl DfoGame {
         self.sheet.quests.iter().map(one).collect()
     }
 
+    /// All currently available quests across the world (Epic first, then level desc).
+    #[func]
+    fn offered_quests(&self) -> PackedInt32Array {
+        let Some(assets) = &self.assets else { return PackedInt32Array::new() };
+        let mut offered: Vec<_> = self.quests.offered.iter().filter_map(|n| Some((*n, assets.quest(*n)?))).collect();
+        offered.sort_by_key(|(n, q)| (q.grade != Grade::Epic, std::cmp::Reverse(q.levels.0), *n));
+        offered.into_iter().map(|(n, _)| n).collect()
+    }
+
+    /// All completed quest IDs.
+    #[func]
+    fn completed_quests(&self) -> PackedInt32Array {
+        self.quests.done.iter().copied().collect()
+    }
+
     /// What one can talk about with somebody: quests done for them, offered by them, and
     /// still to be done for them. The long story comes first.
     #[func]
@@ -191,15 +206,35 @@ impl DfoGame {
             Some(format!("[EP {part}] {} ({}/{})", q.name, i + 1, e.quests.len()))
         });
         let taker = assets.npc(q.taker);
+        let giver = assets.npc(q.giver);
         let face = taker.as_ref().and_then(|n| n.tiny_face.clone());
+        let giver_face = giver.as_ref().and_then(|n| n.tiny_face.clone());
+        let grade_name = match (&q.reward, q.grade) {
+            _ if q.event => "event",
+            (Reward::Class(_), _) => "adv",
+            (Reward::Awakening(_), _) => "awaken",
+            (_, Grade::Epic) => "epic",
+            (_, Grade::Repeat) => "repeat",
+            (_, Grade::Daily) => "daily",
+            (_, Grade::Achievement) => "achievement",
+            _ => "general",
+        };
+        let nx_reward: u32 = if q.grade == Grade::Epic || matches!(q.reward, Reward::Class(_) | Reward::Awakening(_)) {
+            100
+        } else {
+            50
+        };
         vdict! {
             "name" => &GString::from(&q.name), "title" => &GString::from(episode.as_ref().unwrap_or(&q.name)),
             "level" => q.levels.0, "color" => Color::from_rgba8(r, g, b, 255), "tag" => tag(&q),
+            "grade" => grade_name,
             "giver" => q.giver, "taker" => q.taker,
+            "giver_name" => &GString::from(giver.as_ref().map_or("", |n| n.name.as_str())),
+            "giver_face" => &self.icon(giver_face.as_ref()),
             "taker_name" => &GString::from(taker.as_ref().map_or("", |n| n.name.as_str())), "face" => &self.icon(face.as_ref()),
             "offer" => &GString::from(&q.offer), "task" => &GString::from(&q.task), "thanks" => &GString::from(&q.thanks),
             "can_give_up" => q.can_give_up, "parts" => &parts,
-            "exp" => assets.quest_rules.exp(&q, level), "gold" => gold,
+            "exp" => assets.quest_rules.exp(&q, level), "gold" => gold, "nx" => nx_reward,
             "given" => &things(&given), "choices" => &things(&q.choices),
         }
     }

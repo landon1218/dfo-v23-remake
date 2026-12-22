@@ -3,12 +3,16 @@ extends Node
 ## game screens as the server says.
 
 const Art = preload("res://ui/art.gd")
+const Controls = preload("res://ui/controls.gd")
+const Cursor = preload("res://ui/cursor.gd")
 const Login = preload("res://ui/login.gd")
 const Characters = preload("res://ui/characters.gd")
 const Hud = preload("res://ui/hud.gd")
+const Display = preload("res://ui/display.gd")
 const Bot = preload("res://bot.gd")
 
-const CONFIG = "user://client.cfg"
+const MIN_RES = Vector2i(800, 600)
+const MAX_RES = Vector2i(1920, 1080)
 
 var game: DfoGame
 var layer := CanvasLayer.new()
@@ -22,15 +26,23 @@ var characters: Array[Dictionary] = []
 var playing := ""
 ## Plays instead of the keyboard, when testing.
 var bot: Node
+var display_window: Control
+var current_res := Vector2i(1280, 960)
+var current_mode := "windowed"
+var current_aspect := "keep"
 
 
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
 	for i in range(0, args.size() - 1, 2):
 		options[args[i].trim_prefix("--")] = args[i + 1]
-	config.load(CONFIG)
+	if options.has("bot"):
+		Controls.config_path = "user://test.cfg"
+	config.load(Controls.config_path)
+	Controls.ensure_loaded()
+	init_display()
 	game = DfoGame.new()
-	game.show_damage = setting("show_damage", true)
+	Controls.apply_settings(game)
 	add_child(game)
 	add_child(layer)
 	var problem := "The game files were not found: run setup.bat, or choose the DFO V23 folder."
@@ -71,7 +83,118 @@ func setting(key: String, default: Variant) -> Variant:
 
 func set_setting(key: String, value: Variant) -> void:
 	config.set_value("client", key, value)
-	config.save(CONFIG)
+	config.save(Controls.config_path)
+
+
+func init_display() -> void:
+	var w := int(setting("resolution_w", 1280))
+	var h := int(setting("resolution_h", 960))
+	var mode := String(setting("window_mode", "windowed"))
+	var aspect := String(setting("aspect_mode", "keep"))
+	var from_cli := false
+	if options.has("resolution"):
+		var parts := String(options.get("resolution", "")).to_lower().split("x")
+		if parts.size() == 2 and parts[0].is_valid_int() and parts[1].is_valid_int():
+			w = int(parts[0])
+			h = int(parts[1])
+			mode = "windowed"
+			from_cli = true
+	if options.has("aspect"):
+		aspect = String(options.get("aspect", aspect))
+	apply_display(w, h, mode, aspect, false, from_cli)
+
+
+func display_resolution() -> Vector2i:
+	return current_res
+
+
+func display_mode() -> String:
+	return current_mode
+
+
+func display_aspect() -> String:
+	return current_aspect
+
+
+func apply_display(w: int, h: int, mode: String, aspect: String, save := true, keep_pos := false) -> void:
+	var clamped := Vector2i(clampi(w, MIN_RES.x, MAX_RES.x), clampi(h, MIN_RES.y, MAX_RES.y))
+	if mode not in ["windowed", "borderless", "fullscreen"]:
+		mode = "windowed"
+	if aspect not in ["keep", "ignore"]:
+		aspect = "keep"
+	current_res = clamped
+	current_mode = mode
+	current_aspect = aspect
+
+	var root := get_tree().root
+	root.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+	root.content_scale_size = Vector2i(640, 480)
+	root.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP if aspect == "keep" else Window.CONTENT_SCALE_ASPECT_IGNORE
+
+	if DisplayServer.get_name() != "headless":
+		var screen := DisplayServer.window_get_current_screen()
+		var usable := DisplayServer.screen_get_usable_rect(screen)
+		var full := DisplayServer.screen_get_size(screen)
+		var origin := DisplayServer.screen_get_position(screen)
+		match mode:
+			"fullscreen":
+				DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, false)
+				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+			"borderless":
+				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+				DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, true)
+				DisplayServer.window_set_size(clamped)
+				if not keep_pos and not options.has("bot"):
+					var pos := origin + (full - clamped) / 2
+					pos.x = maxi(pos.x, origin.x)
+					pos.y = maxi(pos.y, origin.y)
+					DisplayServer.window_set_position(pos)
+			_:
+				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+				DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_BORDERLESS, false)
+				DisplayServer.window_set_size(clamped)
+				if not keep_pos and not options.has("bot"):
+					var pos := usable.position + (usable.size - clamped) / 2
+					pos.x = maxi(pos.x, usable.position.x)
+					pos.y = maxi(pos.y, usable.position.y)
+					DisplayServer.window_set_position(pos)
+
+	if save:
+		config.set_value("client", "resolution_w", clamped.x)
+		config.set_value("client", "resolution_h", clamped.y)
+		config.set_value("client", "window_mode", mode)
+		config.set_value("client", "aspect_mode", aspect)
+		config.save(Controls.config_path)
+
+
+func open_display(parent: Control = null) -> void:
+	if is_instance_valid(display_window):
+		display_window.queue_free()
+		display_window = null
+		return
+	var host := parent if parent else screen
+	if not host:
+		return
+	var dlg := Display.new()
+	dlg.main = self
+	host.add_child(dlg)
+	dlg.move_to_front()
+	display_window = dlg
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		Cursor.set_pressed(event.pressed)
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.alt_pressed and event.physical_keycode in [KEY_ENTER, KEY_KP_ENTER]:
+			var next_mode := "windowed" if current_mode == "fullscreen" else "fullscreen"
+			apply_display(current_res.x, current_res.y, next_mode, current_aspect, true)
+			if is_instance_valid(display_window):
+				display_window.refresh()
+			get_viewport().set_input_as_handled()
 
 
 func ask_for_client(problem: String) -> void:
@@ -90,6 +213,8 @@ func ask_for_client(problem: String) -> void:
 
 func start() -> void:
 	Art.game = game
+	Cursor.init()
+	Controls.apply_settings(game)
 	game.characters.connect(func(list: Array[Dictionary]):
 		characters = list
 		show_screen(Characters.new()))
