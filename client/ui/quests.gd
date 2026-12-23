@@ -42,7 +42,7 @@ var abandon := Art.button("Abandon", Vector2(406, 304), 78)
 
 
 func _ready() -> void:
-	Art.furnish(self, "Quests (Q)", Vector2(73, 60), Vector2(494, 332), Art.QUESTS)
+	Art.furnish(self, "Quests (%s)" % Controls.short_key("quests"), Vector2(73, 60), Vector2(494, 332), Art.QUESTS)
 	tabs = Tabs.make(self, ["All", "In Progress", "Completed"], Vector2(6, 16), 482, set_tab)
 	add_child(Art.well(Vector2(6, 40), Vector2(240, 258)))
 	scroll = Art.scroller(Vector2(10, 45), Vector2(232, 248), list)

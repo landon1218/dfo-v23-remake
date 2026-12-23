@@ -72,6 +72,34 @@ pub enum Ask {
     TargetStatus(String),
     FaceTarget,
     FollowMonster(i32),
+    /// The same for a fellow fighter that the computer plays, and for a thing.
+    FollowFighter(i32),
+    FollowObject(i32),
+    /// A skill has rested and there is mana for it.
+    CanUse(u16),
+    /// A skill that lingers does so now.
+    SkillOn(u16),
+    /// Used this skill just now.
+    UsedSkill(u16),
+    /// A key script, or what is on this key from 1 to 6, still has to rest.
+    KeysCooling(String),
+    ItemCooling(u8),
+    /// Whom the next questions and party skills are about.
+    Member(i32),
+    MemberAlive,
+    MemberHp(Compare, Amount),
+    /// The member has this skill of a class on.
+    MemberBuff(String, u16),
+    /// It moves within front, back, up and down of whom it follows.
+    Bound([f32; 4]),
+    /// What is left of a skill's rest is cut to this share.
+    Hasten(u16, f32),
+    /// How many clear cubes it has.
+    Cubes(Compare, f32),
+    /// Which path of its class it has taken a second time.
+    SecondGrowth(Compare, f32),
+    /// Hits in a row so far.
+    Combo(Compare, f32),
     Never,
 }
 
@@ -122,8 +150,10 @@ impl Reader<'_> {
             c.next();
             let Token::Tag(tag) = token else { continue };
             match tag.as_str() {
-                "return" | "retrun" => out.push(Node::Answer(c.take_number().unwrap_or(-1.0))),
-                "return str" => out.push(Node::Keys(c.take_str().unwrap_or_default().to_owned())),
+                "return" | "retrun" if c.rest.first().is_none_or(|t| t.as_str().is_none()) => {
+                    out.push(Node::Answer(c.take_number().unwrap_or(-1.0)));
+                }
+                "return" | "retrun" | "return str" => out.push(Node::Keys(c.take_str().unwrap_or_default().to_owned())),
                 "import ai" => {
                     let file = resolve(self.file, c.take_str().unwrap_or_default());
                     if self.content.exists(&file) {
@@ -141,7 +171,9 @@ impl Reader<'_> {
 
     fn think(&mut self, c: &mut Cursor) -> Result<Node> {
         let end = c.rest.iter().position(|t| match t {
-            Token::Tag(t) => matches!(t.as_str(), "true" | "false" | "think" | "return" | "return str" | "import ai"),
+            Token::Tag(t) => {
+                matches!(t.as_str(), "true" | "false" | "think" | "return" | "retrun" | "return str" | "import ai")
+            }
             Token::Close(t) => matches!(t.as_str(), "think" | "thik"),
             _ => false,
         });
@@ -214,6 +246,13 @@ fn ask(c: &mut Cursor) -> Option<Ask> {
             let (how, n) = amount(c)?;
             Ask::Mp(how, n)
         }
+        // Asked like health and mana themselves, though only when they have just changed.
+        "stat change" => {
+            let mana = c.take_tag("mp");
+            c.take_tag("hp");
+            let (how, n) = amount(c)?;
+            if mana { Ask::Mp(how, n) } else { Ask::Hp(how, n) }
+        }
         "my hp down" => {
             c.take_str();
             Ask::HpFell(c.take_number()?)
@@ -227,6 +266,31 @@ fn ask(c: &mut Cursor) -> Option<Ask> {
         "target active status" => Ask::TargetStatus(c.next().and_then(name).unwrap_or_default()),
         "check target direction" => Ask::FaceTarget,
         "set friend monster" | "set target monster" => Ask::FollowMonster(c.int()),
+        "set friend character" => Ask::FollowFighter(c.int()),
+        "set friend object" => Ask::FollowObject(c.int()),
+        "check use skill" => Ask::CanUse(c.int().max(0) as u16),
+        "check skill on" => Ask::SkillOn(c.int().max(0) as u16),
+        "use skill" => Ask::UsedSkill(c.int().max(0) as u16),
+        "check key cooltime" => match c.take_str() {
+            Some(name) => Ask::KeysCooling(name.trim().to_lowercase()),
+            None => Ask::KeysCooling(c.int().to_string()),
+        },
+        "check item slot cooltime" => Ask::ItemCooling(c.int().clamp(1, 6) as u8),
+        "set party member" => Ask::Member(c.int()),
+        "party member alive" => Ask::MemberAlive,
+        "party member hp" => {
+            let (how, n) = amount(c)?;
+            Ask::MemberHp(how, n)
+        }
+        "check party buff on" => {
+            let job = c.take_str().unwrap_or_default().trim().to_lowercase();
+            Ask::MemberBuff(job, c.int().max(0) as u16)
+        }
+        "set bound" => Ask::Bound(c.array()),
+        "skill cooltime correction" => Ask::Hasten(c.int().max(0) as u16, c.take_number()?),
+        "cube item number" => Ask::Cubes(c.compare()?, c.take_number()?),
+        "second type" => Ask::SecondGrowth(c.compare()?, c.take_number()?),
+        "combo" => Ask::Combo(c.compare()?, c.take_number()?),
         _ => return None,
     })
 }

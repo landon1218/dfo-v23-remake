@@ -2,7 +2,8 @@ extends Control
 ## Names over heads, speech bubbles, and rarity-colored ground item name labels.
 
 const Art = preload("res://ui/art.gd")
-const COLOURS = {"player": Color(1, 1, 1), "person": Color(0.55, 0.95, 0.55), "speech": Color(1, 1, 1)}
+const COLOURS = {"player": Color(1, 1, 1), "enemy": Color(1, 0.45, 0.4), "person": Color(0.55, 0.95, 0.55), "speech": Color(1, 1, 1), "guild": Color(0.62, 0.86, 1)}
+const MARKS = "interface/guild/usa_guildmark.img"
 const GOLD_DROP = Color(1.0, 0.85, 0.28)
 ## The longest line of a speech, in pixels.
 const WIDE = 150
@@ -27,13 +28,18 @@ func _draw() -> void:
 	if show_item_names:
 		draw_drops(font)
 	for caption in game.captions():
-		if caption.kind == "player" and not show_player_names:
+		if caption.kind in ["player", "enemy", "guild"] and not show_player_names:
 			continue
 		var at: Vector2 = caption.at.round()
 		if caption.kind == "speech":
 			bubble(font, at, caption.text)
 			continue
 		at.x -= round(font.get_string_size(caption.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x / 2)
+		if caption.get("mark", 0) > 0:
+			# The mark stands before the name, and both in the middle.
+			var mark := Art.tex(MARKS, caption.mark)
+			at.x += roundf(mark.get_width() / 2.0) + 1
+			draw_texture(mark, at - Vector2(mark.get_width() + 3, 11))
 		draw_string_outline(font, at, caption.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, 2, Color.BLACK)
 		draw_string(font, at, caption.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, COLOURS[caption.kind])
 

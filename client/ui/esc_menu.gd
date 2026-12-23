@@ -32,7 +32,7 @@ func _ready() -> void:
 
 ## Where a tile stands: name, file, frame, whether it can be used, and what it does.
 func rows() -> Array:
-	var inside: bool = hud.place.has("dungeon")
+	var inside: bool = hud.place.has("dungeon") or hud.place.has("duel")
 	return [
 		[
 			["My Info", "myinfo", 8, true, func(): hud.toggle(hud.status)],
@@ -44,10 +44,12 @@ func rows() -> Array:
 		[
 			["Party", "community", 4, true, func(): hud.party.open_mode("party")],
 			["Friends", "community", 8, true, func(): hud.party.open_mode("friends")],
+			["Guild", "community", 12, true, func(): hud.guild.open()],
 			["Block", "community", 20, true, func(): hud.party.open_mode("block")],
 		],
 		[
 			["Item Shop", "service", 0, not inside, func(): hud.nx_shop.open_shop()],
+			["Tutorial", "myinfo", 12, true, func(): hud.guide_book.open()],
 		],
 		[
 			["Settings", "system", 0, true, func(): hud.settings.open_tab(0)],

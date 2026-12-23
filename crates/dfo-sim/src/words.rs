@@ -2,7 +2,7 @@
 //! and do. `docs/SKILLS.md` explains them; keep the two alike.
 
 use crate::{
-    actor::{Actor, Id, Press, State, Swing},
+    actor::{Actor, Control, Id, Press, State, Swing},
     body::{Motion, Sort},
     code::{Cast, Learned, Me, Pace, Slot},
     room::{Event, Room, Show, TICK},
@@ -89,7 +89,7 @@ impl Me {
     /// Where a picture is: beside the class's others unless the path is a whole one.
     fn picture(&self, file: &str) -> String {
         let file = file.trim_end_matches(".ani").to_lowercase();
-        let whole = ["character/", "common/", "passiveobject/", "monster/", "map/", "remake/"];
+        let whole = ["character/", "common/", "passiveobject/", "monster/", "map/", "remake/", "creature/"];
         let home = if whole.iter().any(|w| file.starts_with(w)) { "" } else { &*self.home };
         format!("{home}{file}.ani")
     }
@@ -121,7 +121,9 @@ impl Me {
         let (after, life) = (number("after").unwrap_or(0.0), number("life"));
         let left = given.get("left").and_then(|l| l.as_bool().ok()).unwrap_or(left);
         self.room(|r| {
-            let Some(a) = r.actors.get(&self.id) else { return };
+            // It may be somebody else's, such as the one's who made this.
+            let maker = given.get("by").and_then(|d| Some(d.read_lock::<Self>()?.id)).unwrap_or(self.id);
+            let Some(a) = r.actors.get(&maker) else { return };
             r.arrivals.push(Arrival {
                 ms: after,
                 pos: [pos[0], pos[1], pos[2].max(0.0)],
@@ -130,6 +132,16 @@ impl Me {
                 given: Some((self.learned.clone(), D::from(given))),
                 ..Arrival::of(a, Sort::Object, index as i32)
             });
+        });
+    }
+
+    fn fling(&self, file: &str, index: i32, [x, y, z]: [&D; 3], given: Option<Map>) {
+        let (pos, left) = self.spot(x, y, z);
+        let given = given.map(|given| (self.learned.clone(), D::from(given)));
+        self.room(|r| {
+            let Some(a) = r.actors.get(&self.id) else { return };
+            let first = Arrival { pos, left, given, ..Arrival::of(a, Sort::Object, index) };
+            r.throw_out(&file.to_lowercase(), first);
         });
     }
 
@@ -290,12 +302,26 @@ pub(crate) fn teach(engine: &mut Engine) {
         "struck_hard" => |a| a.last_critical,
         "job" => |a| a.body.name.clone(),
         "index" => |a| i64::from(a.body.index),
+        "throw_attack" => |a| f64::from(a.stats.throw_attack),
         "way_x" => |a| i64::from(a.control.x),
         "way_y" => |a| i64::from(a.control.y),
     );
     engine.register_get("stage", |me: &mut Me| me.cast(|c| i64::from(c.stage)));
     engine.register_get("age", |me: &mut Me| me.cast(|c| f64::from(c.age_ms)));
     engine.register_get("time_left", |me: &mut Me| me.cast(|c| c.left_ms.map_or(0.0, |ms| f64::from(ms - c.age_ms))));
+    // A monster's or object's own `[int data]`; and between two of its entries, which are for the lowest and the
+    // highest level of its kind.
+    engine.register_fn("number", |me: &mut Me, i: i64| {
+        me.of(|a| a.body.numbers.get(i as usize).map_or(0, |n| i64::from(*n)))
+    });
+    engine.register_fn("by_level", |me: &mut Me, low: i64, high: i64| {
+        me.of(|a| {
+            let [first, last] = [low, high].map(|i| a.body.numbers.get(i as usize).map_or(0.0, |n| f64::from(*n)));
+            let [from, to] = a.body.levels.map(f64::from);
+            let share = if to > from { ((f64::from(a.stats.level) - from) / (to - from)).clamp(0.0, 1.0) } else { 0.0 };
+            first + (last - first) * share
+        })
+    });
     engine.register_fn("==", |a: Me, b: Me| a.id == b.id);
     engine.register_fn("!=", |a: Me, b: Me| a.id != b.id);
     numbers_of_the_skill(engine);
@@ -467,7 +493,7 @@ fn playing(engine: &mut Engine) {
                 "back" => c.x != 0 && (c.x < 0) != a.left,
                 "attack" => c.held.contains(&Press::Attack),
                 "jump" => c.held.contains(&Press::Jump),
-                _ => own.is_some_and(|s| c.held.contains(&Press::Skill(s))),
+                _ => own.is_some_and(|s| c.held.iter().any(|p| p.means(s))),
             }
         })
     });
@@ -525,6 +551,8 @@ fn moving(engine: &mut Engine) {
         me.of(|a| {
             a.vel = [num(&x) * a.forward(), num(&y), num(&z)];
             a.brake = 0.0;
+            // No longer on the way that a particle file gave it.
+            a.flight = None;
             if a.vel[2] > 0.0 {
                 a.pos[2] = a.pos[2].max(0.1);
             }
@@ -732,6 +760,13 @@ fn others(engine: &mut Engine) {
     // The same in a circle as it looks from above and aside.
     engine.register_fn("foes_round", |me: &mut Me, radius: D| me.round(true, num(&radius)));
     engine.register_fn("friends_round", |me: &mut Me, radius: D| me.round(false, num(&radius)));
+    // One that hovers comes down to the ground, or goes up again.
+    engine.register_fn("hover", |me: &mut Me, on: bool| me.of(|a| a.grounded = !on));
+    // It ends its own life.
+    engine.register_fn("perish", |me: &mut Me| {
+        let id = me.id;
+        me.room(|r| r.kill(id, None));
+    });
     // Take life without a blow.
     engine.register_fn("wound", |me: &mut Me, foe: Me, amount: D| {
         let (by, to, amount) = (me.id, foe.id, num(&amount).floor());
@@ -745,6 +780,59 @@ fn others(engine: &mut Engine) {
                 r.kill(to, Some(by));
             }
         });
+    });
+    // What an ordinary monster of this level has here.
+    engine.register_fn("monster_hp", |me: &mut Me, level: D| {
+        me.room(|r| r.library.as_ref().map_or(1.0, |l| {
+            l.tables.monster(num(&level).max(1.0) as u32).hp * l.tables.difficulty[r.difficulty.min(3)].rate_hp
+        }))
+    });
+    // It opens, and whatever the map has put into it comes out.
+    engine.register_fn("open", |me: &mut Me| {
+        let id = me.id;
+        me.room(|r| r.events.push(Event::Opened { id, by: None }));
+    });
+    // Whom a monster is after, or `()`.
+    engine.register_get("target", |me: &mut Me| {
+        let target = me.of(|a| a.target);
+        target.map_or(D::UNIT, |id| D::from(me.other(id)))
+    });
+    // A monster begins one of its attacks if it is free to. True if it did.
+    engine.register_fn("attack", |me: &mut Me, n: i64| {
+        me.of(|a| {
+            let ready = a.can_act() && a.body.clips.contains_key(&Motion::Attack(n as u8));
+            if ready {
+                a.control = Control::default();
+                a.begin_attack(n as u8);
+            }
+            ready
+        })
+    });
+    // The same for one of its `[etc motion]`s, and which of those it is at, from 0; -1 if none.
+    engine.register_fn("act", |me: &mut Me, n: i64| {
+        me.of(|a| {
+            let ready = a.can_act() && a.body.clips.contains_key(&Motion::Etc(n as u8));
+            if ready {
+                a.control = Control::default();
+                a.begin_custom(n as u8);
+            }
+            ready
+        })
+    });
+    engine.register_get("act_number", |me: &mut Me| {
+        me.of(|a| if let State::Custom(n) = a.state { i64::from(n) } else { -1 })
+    });
+    // It does without this attack for so long.
+    engine.register_fn("rest", |me: &mut Me, n: i64, ms: D| {
+        me.of(|a| {
+            a.cooldowns.retain(|(s, _)| *s != n as u16);
+            a.cooldowns.push((n as u16, num(&ms)));
+        });
+    });
+    // One of the lines in its file.
+    engine.register_fn("speak", |me: &mut Me, n: i64| {
+        let line = me.of(|a| a.body.lines.get(n as usize).cloned());
+        line.into_iter().for_each(|line| me.show(Show::Say(line)));
     });
     engine.register_get("master", |me: &mut Me| {
         let master = me.of(|a| a.master);
@@ -808,6 +896,13 @@ fn others(engine: &mut Engine) {
     engine.register_fn("make", |me: &mut Me, index: D, x: D, y: D, z: D, given: Map| {
         me.make(num(&index) as i64, [&x, &y, &z], given);
     });
+    // Something sent off the way a particle file says, as monsters throw things.
+    engine.register_fn("fling", |me: &mut Me, file: &str, index: D, x: D, y: D, z: D| {
+        me.fling(file, num(&index) as i32, [&x, &y, &z], None);
+    });
+    engine.register_fn("fling", |me: &mut Me, file: &str, index: D, x: D, y: D, z: D, given: Map| {
+        me.fling(file, num(&index) as i32, [&x, &y, &z], Some(given));
+    });
     // A monster on one's own side, for so long, or for good if the time is 0.
     engine.register_fn("summon", |me: &mut Me, index: D, level: D, x: D, y: D, life: D| {
         let index = num(&index) as i32;
@@ -848,7 +943,7 @@ fn living(engine: &mut Engine) {
     engine.register_fn("fade", |me: &mut Me, ms: D| me.of(|a| a.life_ms = Some(num(&ms).max(0.0))));
     // How much an object withstands; its `hurt` hears of each blow.
     engine.register_fn("toughen", |me: &mut Me, hp: D| {
-        me.of(|a| (a.hp, a.stats.hp_max) = (num(&hp), num(&hp)));
+        me.of(|a| (a.hp, a.stats.hp_max, a.tough) = (num(&hp), num(&hp), true));
     });
     // Unseen by enemies for so long, as camouflage makes one.
     engine.register_fn("hide", |me: &mut Me, ms: D| me.of(|a| a.hidden_ms = a.hidden_ms.max(num(&ms))));

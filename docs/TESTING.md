@@ -34,3 +34,29 @@ Press **F10** in-game (or launch with `--test-bench 1` / `.\test.ps1 -Mode bench
 - **One-Click Skill Caster**: Lists every active skill of the current class sorted by level — click any skill to cast it immediately or click `A` to bind it to hotbar slot A.
 - **Sweep All**: Automatically fires every working active skill of the current class sequentially inside the live Godot client.
 - **Learn All / Reset DPS**: Unlocks learnable skills and resets the live DPS meter.
+
+## Tests of the workspace
+
+`cargo test --release --workspace` runs everything. `crates/dfo-server/tests/play_through.rs` plays through a real
+server: the first dungeons and quests, items for quests, the tutorial, the tower, duels, creatures, computer players and
+Hell Mode. It takes several minutes. `crates/dfo-sim/tests/monsters.rs` and `items.rs` watch monsters' leaps, bites and
+callers, and everything that is thrown.
+
+## Monsters
+
+| Tool | What it does |
+| --- | --- |
+| `target/release/examples/idlers.exe 273 422` | Puts each monster before a target that stands still for a while and says which deal no blows, and every `MISTAKE` in their programs. `SHOW=1` prints where it goes |
+| `python re/things.py 30015` | The files of an object and who uses it |
+| `python re/attacks.py 273` | A monster's attacks, their frames, boxes and pictures |
+| `python re/monster_look.py OUT.png "folder/file.mob@attack 1:3"` | Draws it with its gear |
+| `python re/gear_match.py`, `re/gear_table.py` | Which gear fits which monster |
+| `python re/image_rate.py` | How scaled pictures are placed |
+
+## The client by itself
+
+The client's `--bot` plays alone and takes pictures into `--shots FOLDER`. What else it can try: `--windows 1`,
+`--ui-check 1`, `--shop 1`, `--quest 1`, `--services 1`, `--maker 1`, `--mail 1`, `--trade host` or `guest`, `--duel host`
+or `guest`, `--guild 1`, `--pet 1`, `--fighters DUNGEON`, `--typing ...`, `--practise 86,60`, `--hell X,Y,GATE_X,GATE_Y`,
+`--tutorial 1`, `--avatars N`, `--forge reinforce`, `dismantle` or `safe`, `--sprint 1`, `--stand SECONDS` (does nothing, one
+picture every half second) and with it `--throw N` (uses the first N places of the bag in turn).

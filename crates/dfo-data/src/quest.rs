@@ -98,7 +98,8 @@ pub enum Reward {
     Class(i32),
     Awakening(i32),
     HellChallenge,
-    CreatureEvolution,
+    /// The creature along becomes one of this kind.
+    CreatureEvolution(i32),
     ExpertJob(i32),
 }
 
@@ -134,7 +135,8 @@ pub struct Quest {
     pub gold_percent: i64,
     /// Leads to a sub-class or an awakening.
     pub job_change: bool,
-    pub for_creature: bool,
+    /// The kind of creature it is for, and the level it must have reached.
+    pub creature: Option<(i32, u8)>,
     pub can_give_up: bool,
     /// What its giver says.
     pub offer: String,
@@ -201,7 +203,7 @@ impl Quest {
             Some("grow type") => Reward::Class(first),
             Some("awakening type") => Reward::Awakening(first),
             Some("hell challenge") => Reward::HellChallenge,
-            Some("creature evolution") => Reward::CreatureEvolution,
+            Some("creature evolution") => Reward::CreatureEvolution(first),
             Some("expert job") => Reward::ExpertJob(first),
             _ => Reward::Items(counted(block("reward int data"))),
         };
@@ -236,7 +238,7 @@ impl Quest {
             instead,
             gold_percent: s.i64("gold multiple").unwrap_or(100),
             job_change: matches!(job_change, 1 | 2),
-            for_creature: job_change >= 10,
+            creature: int("creature kind").filter(|k| job_change >= 10 && *k > 0).map(|k| (k, int("creature level").unwrap_or(1).max(1) as u8)),
             can_give_up: int("cant giveup") != Some(1),
             offer: content.tag_text(&s, "depend message"),
             task: content.tag_text(&s, "condition message"),

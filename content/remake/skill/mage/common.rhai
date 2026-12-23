@@ -100,7 +100,7 @@ fn speak(me) {
 }
 
 // Skills with [auto cooltime apply] 0 begin to cool down when they take effect. Magic Festival shortens that.
-fn cool(me, name) {
+fn cool_spell(me, name) {
     me.cool();
     this.festive(me, name);
 }

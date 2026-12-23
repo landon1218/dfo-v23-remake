@@ -7,7 +7,7 @@ fn start(me) {
         return;
     }
     this.eb_mark(me, 0);
-    this.cool(me, "halloweenbuster");
+    this.cool_spell(me, "halloweenbuster");
     me.make(23013, me.fixed(1) - 500, 0, 400, #{
         percent: this.mastered(me, "halloweenbuster", 0, this.by_charge(me, 0, 1)),
         blow: this.mastered(me, "halloweenbuster", 0, this.by_charge(me, 2, 3)),

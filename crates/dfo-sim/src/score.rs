@@ -154,6 +154,11 @@ impl Tally {
         self.points(&[Kind::Overkill, Kind::Counter, Kind::Behind])
     }
 
+    /// How many blows of a row this one has landed so far.
+    pub fn hits(&self, by: Id) -> u32 {
+        self.rows.get(&by).map_or(0, |rows| rows[0].hits)
+    }
+
     /// What the blows taken cost.
     pub fn loss(&self) -> f32 {
         let each = if self.monsters < 11 { 10.0 } else { 30.0 };

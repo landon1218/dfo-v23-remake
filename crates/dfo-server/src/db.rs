@@ -6,7 +6,10 @@ use argon2::{
     password_hash::{SaltString, rand_core::OsRng},
 };
 use rusqlite::{Connection, OptionalExtension, params};
-use crate::bag::{Bag, read_worn};
+use crate::{
+    bag::{Bag, read_worn},
+    game::guild::Fellowship,
+};
 use dfo_protocol::Item;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -43,6 +46,11 @@ pub struct Save {
     /// Victory points.
     #[serde(default)]
     pub medals: u32,
+    /// What one has won in duels, and how many one has won and lost.
+    #[serde(default)]
+    pub duel_points: i64,
+    #[serde(default)]
+    pub duels: [u32; 2],
     /// Which of the safes one has.
     #[serde(default)]
     pub safe: u8,
@@ -53,6 +61,9 @@ pub struct Save {
     /// Dungeon to the highest difficulty beaten.
     #[serde(default)]
     pub cleared: BTreeMap<i32, u8>,
+    /// The hardest difficulty of each dungeon one may try. Without an entry it is the one after the last beaten.
+    #[serde(default)]
+    pub opened: BTreeMap<i32, u8>,
     /// Dungeon and difficulty to the best style, technique and loss.
     #[serde(default)]
     pub records: BTreeMap<String, [f32; 3]>,
@@ -76,6 +87,45 @@ pub struct Save {
     /// Blocked character names.
     #[serde(default)]
     pub blocked: Vec<String>,
+    /// At least so many places in the safe, whichever step that is.
+    #[serde(default)]
+    pub safe_places: u16,
+    /// Stats raised for good, by books and stones.
+    #[serde(default)]
+    pub grown: BTreeMap<String, f64>,
+    /// Unix times: until then dungeons teach more, or one is weak from a defeat.
+    #[serde(default)]
+    pub learning_until: u64,
+    #[serde(default)]
+    pub weak_until: u64,
+    /// Rooms entered on this day.
+    #[serde(default)]
+    pub tired: u32,
+    #[serde(default)]
+    pub tired_day: u64,
+    /// Has learned skills that only a contract allows.
+    #[serde(default)]
+    pub ahead: bool,
+    /// What one calls one's creatures, by what they are.
+    #[serde(default)]
+    pub creature_names: BTreeMap<i32, String>,
+}
+
+impl Save {
+    /// The hardest difficulty of a dungeon one may try, from 0 to 3.
+    pub fn open_to(&self, dungeon: i32) -> u8 {
+        let beaten = || self.cleared.get(&dungeon).map_or(0, |beaten| (beaten + 1).min(3));
+        self.opened.get(&dungeon).copied().unwrap_or_else(beaten)
+    }
+}
+
+/// Something on its way to a character.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Post {
+    pub from: String,
+    pub text: String,
+    pub gold: i64,
+    pub item: Option<Item>,
 }
 
 pub struct Db(Connection);
@@ -103,7 +153,16 @@ impl Db {
                  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, password TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS characters (
                  id INTEGER PRIMARY KEY, account INTEGER NOT NULL REFERENCES accounts(id),
-                 name TEXT NOT NULL UNIQUE COLLATE NOCASE, save TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);",
+                 name TEXT NOT NULL UNIQUE COLLATE NOCASE, save TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE IF NOT EXISTS contracts (
+                 account INTEGER NOT NULL REFERENCES accounts(id), kind TEXT NOT NULL, until INTEGER NOT NULL,
+                 PRIMARY KEY (account, kind));
+             CREATE TABLE IF NOT EXISTS mail (
+                 id INTEGER PRIMARY KEY, character INTEGER NOT NULL REFERENCES characters(id), sender TEXT NOT NULL,
+                 text TEXT NOT NULL, gold INTEGER NOT NULL, item TEXT, sent INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS mail_of ON mail (character);
+             CREATE TABLE IF NOT EXISTS guilds (
+                 id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, save TEXT NOT NULL);",
         )?;
         Ok(Self(db))
     }
@@ -168,6 +227,98 @@ impl Db {
         Ok(())
     }
 
+    // ---- contracts, which count for all characters of an account ----
+
+    pub fn sign(&self, account: i64, kind: &str, until: u64) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO contracts (account, kind, until) VALUES (?1, ?2, ?3)
+             ON CONFLICT (account, kind) DO UPDATE SET until = excluded.until",
+            params![account, kind, until as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn contracts(&self, account: i64) -> Result<Vec<(String, u64)>> {
+        let mut query = self.0.prepare("SELECT kind, until FROM contracts WHERE account = ?1")?;
+        let rows = query.query_map([account], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?.max(0) as u64)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    // ---- guilds ----
+
+    pub fn guilds(&self) -> Result<Vec<(i64, Fellowship)>> {
+        let mut query = self.0.prepare("SELECT id, save FROM guilds")?;
+        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?;
+        rows.map(|row| row.map_err(Into::into).and_then(|(id, save)| Ok((id, serde_json::from_str(&save)?)))).collect()
+    }
+
+    pub fn found_guild(&self, guild: &Fellowship) -> Result<i64> {
+        if !name_is_fine(&guild.name, 2, 16) {
+            bail!("Guild names need 2 to 16 letters, digits, - or _.");
+        }
+        let sql = "INSERT INTO guilds (name, save) VALUES (?1, ?2) ON CONFLICT DO NOTHING";
+        if self.0.execute(sql, params![guild.name, serde_json::to_string(guild)?])? == 0 {
+            bail!("There already is a guild called {}.", guild.name);
+        }
+        Ok(self.0.last_insert_rowid())
+    }
+
+    pub fn store_guild(&self, id: i64, guild: &Fellowship) -> Result<()> {
+        self.0.execute("UPDATE guilds SET save = ?2 WHERE id = ?1", params![id, serde_json::to_string(guild)?])?;
+        Ok(())
+    }
+
+    pub fn end_guild(&self, id: i64) -> Result<()> {
+        self.0.execute("DELETE FROM guilds WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    // ---- mail ----
+
+    /// Number and proper name of a character.
+    pub fn find(&self, name: &str) -> Result<Option<(i64, String)>> {
+        let mut query = self.0.prepare("SELECT id, name FROM characters WHERE name = ?1 AND deleted = 0")?;
+        Ok(query.query_row([name], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+    }
+
+    pub fn post(&self, to: i64, post: &Post, sent: u64) -> Result<()> {
+        let item = post.item.as_ref().map(serde_json::to_string).transpose()?;
+        self.0.execute(
+            "INSERT INTO mail (character, sender, text, gold, item, sent) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![to, post.from, post.text, post.gold, item, sent as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Sender and character's letters with their numbers and when they were sent, the newest first.
+    pub fn mail(&self, character: i64) -> Result<Vec<(i64, Post, u64)>> {
+        let mut query = self.0.prepare(
+            "SELECT id, sender, text, gold, item, sent FROM mail WHERE character = ?1 ORDER BY id DESC LIMIT 100",
+        )?;
+        let rows = query.query_map([character], |r| {
+            let item: Option<String> = r.get(4)?;
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, item, r.get::<_, i64>(5)?.max(0) as u64))
+        })?;
+        rows.map(|row| {
+            let (id, from, text, gold, item, sent) = row?;
+            let item = item.map(|i| serde_json::from_str(&i)).transpose()?;
+            Ok((id, Post { from, text, gold, item }, sent))
+        })
+        .collect()
+    }
+
+    /// Take out what came with a letter. The letter itself stays.
+    pub fn empty(&self, character: i64, letter: i64) -> Result<()> {
+        let sql = "UPDATE mail SET gold = 0, item = NULL WHERE id = ?1 AND character = ?2";
+        self.0.execute(sql, params![letter, character])?;
+        Ok(())
+    }
+
+    pub fn burn(&self, character: i64, letter: i64) -> Result<()> {
+        self.0.execute("DELETE FROM mail WHERE id = ?1 AND character = ?2", params![letter, character])?;
+        Ok(())
+    }
+
     /// Hidden rather than erased, so a mistake can be undone in the file.
     pub fn delete(&self, account: i64, id: i64) -> Result<()> {
         let hidden = self.0.execute(
@@ -204,6 +355,20 @@ mod tests {
         let old = r#"{"name":"Old","job":0,"town":1,"area":0,"worn":{"weapon":27900},"bag":[[27000,1]]}"#;
         let old: Save = serde_json::from_str(old).unwrap();
         assert_eq!((old.worn["weapon"], &old.bag.waiting[..]), (Item::new(27900, 1), &[Item::new(27000, 1)][..]));
+        db.sign(me, "weapon", 50).unwrap();
+        db.sign(me, "weapon", 90).unwrap();
+        assert_eq!(db.contracts(me).unwrap(), [("weapon".to_owned(), 90)]);
+        let post = Post { from: "You".into(), text: "Here.".into(), gold: 5, item: Some(Item::new(27000, 1)) };
+        assert_eq!(db.find("SLAY").unwrap(), Some((id, "Slay".into())));
+        db.post(id, &post, 7).unwrap();
+        let mail = db.mail(id).unwrap();
+        assert_eq!(mail, [(mail[0].0, post, 7)]);
+        db.empty(id + 1, mail[0].0).unwrap();
+        assert_eq!(db.mail(id).unwrap()[0].1.gold, 5, "it is not theirs");
+        db.empty(id, mail[0].0).unwrap();
+        assert_eq!((db.mail(id).unwrap()[0].1.gold, db.mail(id).unwrap()[0].1.item), (0, None));
+        db.burn(id, mail[0].0).unwrap();
+        assert!(db.mail(id).unwrap().is_empty());
         assert!(db.delete(me + 1, id).is_err());
         db.delete(me, id).unwrap();
         assert!(db.characters(me).unwrap().is_empty());

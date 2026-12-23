@@ -5,6 +5,8 @@ pub mod actor;
 pub mod ai;
 pub mod body;
 pub mod code;
+pub mod commands;
+pub mod fighters;
 mod gear;
 pub mod guns;
 pub mod items;
@@ -15,15 +17,17 @@ mod script;
 pub mod status;
 mod words;
 
-pub use actor::{Act, ActStep, Actor, Control, Id, Press, State, Swing};
+pub use actor::{Act, ActStep, Actor, Control, Id, Press, State, Swing, TYPED};
 pub use body::{
     Body, Choice, Clip, Habits, Library, Motion, Scripts, Sort, extra_scripts, monster_scripts, motion_files,
     object_scripts,
 };
 pub use code::{Cast, Learned, Pace, Program, Programs, Skills};
+pub use commands::{Strokes, Trigger};
+pub use fighters::Role;
 pub use guns::{GunKit, GunStep};
 pub use items::THROWING;
-pub use room::{Event, Glow, Ground, Room, Show, Slant, Spark, TICK, TICKS_PER_SECOND};
+pub use room::{Event, Glow, Ground, Performance, Room, Show, Slant, Spark, TICK, TICKS_PER_SECOND};
 pub use rules::{Boost, GRAVITY, Rng, Stats};
 pub use score::{Feats, Rank, Tally, Who};
 pub use script::{CHARACTERS, Flight, MONSTERS, NEUTRAL, scatter, vary};

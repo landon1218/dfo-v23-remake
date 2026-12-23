@@ -1,7 +1,7 @@
 // Lava Potion flask projectile (23046): arcs forward and spawns either lava pool (23044) or fail explosion (23045).
 fn start(me) {
     me.move_at(280, 0, 180);
-    me.gravity(-1200);
+    me.gravity(1200);
     this.broken = false;
 }
 

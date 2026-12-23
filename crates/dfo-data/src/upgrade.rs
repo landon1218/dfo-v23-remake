@@ -7,6 +7,50 @@ use anyhow::{Context, Result, ensure};
 use dfo_formats::{Script, Token};
 use std::collections::HashMap;
 
+/// One of the lights around a reinforced weapon.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Aura {
+    /// Red, green, blue and alpha up to 255.
+    pub color: [f32; 4],
+    /// How far it reaches, in pixels.
+    pub size: f32,
+    /// Lies over the weapon instead of behind it.
+    pub over: bool,
+    /// How bright it gets and stays, in percent.
+    pub glow: [f32; 2],
+}
+
+/// How a weapon shines at one level of reinforcing.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Shine {
+    /// From one time it is brightest to the next.
+    pub ms: f32,
+    pub auras: Vec<Aura>,
+}
+
+impl Shine {
+    /// For each level from +1 on; later ones shine like the last (`[upgrade effect]` in `etc/etcparameter.etc`).
+    pub fn all(content: &Content) -> Result<Vec<Self>> {
+        let s = content.script("etc/etcparameter.etc")?;
+        let tokens = s.block("upgrade effect").unwrap_or_default();
+        let heads = (0..tokens.len()).filter(|&i| !matches!(tokens[i], Token::Int(_) | Token::Float(_)));
+        let heads: Vec<usize> = heads.collect();
+        let levels = heads.iter().enumerate().map(|(n, &head)| {
+            let end = heads.get(n + 1).copied().unwrap_or(tokens.len());
+            let row: Vec<f32> = tokens[head + 1..end].iter().filter_map(Token::as_f64).map(|v| v as f32).collect();
+            let aura = |a: &[f32]| Aura {
+                color: [a[0], a[1], a[2], a[3]],
+                size: a[4],
+                over: a[5] != 0.0,
+                glow: [a[6], a[7]],
+            };
+            let auras = row.get(2..).unwrap_or_default().chunks_exact(8).map(aura).collect();
+            Self { ms: row.get(1).copied().unwrap_or(0.0), auras }
+        });
+        Ok(levels.collect())
+    }
+}
+
 const RARITIES: [&str; 6] = ["common", "uncommon", "rare", "unique", "epic", "chronicle"];
 /// In the order of the original's item kinds, which `[type]` follows.
 const KINDS: [&str; 10] =
@@ -80,7 +124,12 @@ pub struct Upgrades {
 
 impl Upgrades {
     pub fn load(content: &Content) -> Result<Self> {
-        let s = content.script("etc/upgrade.etc")?;
+        Self::read(content, "etc/upgrade.etc")
+    }
+
+    /// The table for amplified gear looks the same.
+    pub(crate) fn read(content: &Content, file: &str) -> Result<Self> {
+        let s = content.script(file)?;
         let list = |tag: &str| -> Result<Vec<f32>> {
             Ok(s.numbers(tag).with_context(|| format!("[{tag}]"))?.iter().map(|n| *n as f32).collect())
         };
@@ -118,9 +167,19 @@ impl Upgrades {
         })
     }
 
+    /// Its place among the original's kinds of gear.
+    pub(crate) fn kind(e: &Equipment) -> Option<usize> {
+        KINDS.iter().position(|k| *k == e.slot)
+    }
+
+    /// The table's number for armor at this level.
+    pub(crate) fn step(&self, level: u8) -> f32 {
+        usize::from(level).checked_sub(1).and_then(|i| self.rows.get(i)).map_or(0.0, |r| r.armour.0)
+    }
+
     /// What it takes to bring a piece at `now` one level up. None if it cannot go higher or never could.
     pub fn next(&self, e: &Equipment, now: u8) -> Option<Attempt> {
-        let kind = *self.kind.get(KINDS.iter().position(|k| *k == e.slot)?)?;
+        let kind = *self.kind.get(Self::kind(e)?)?;
         let row = self.rows.get(usize::from(now))?;
         if kind <= 0.0 || self.highest.get(&e.rarity).is_some_and(|most| now >= *most) {
             return None;
@@ -146,7 +205,7 @@ impl Upgrades {
     pub fn raise(&self, e: &Equipment, level: u8) -> Raise {
         let mut out = Raise::default();
         let Some(row) = usize::from(level).checked_sub(1).and_then(|i| self.rows.get(i)) else { return out };
-        let Some(kind) = KINDS.iter().position(|k| *k == e.slot) else { return out };
+        let Some(kind) = Self::kind(e) else { return out };
         let rarity = self.strength.get(e.rarity as usize).copied().unwrap_or(1.0);
         let worth = |base: f32, weight: f32| (e.grade as f32 / weight + 1.0) * base * rarity;
         match kind {

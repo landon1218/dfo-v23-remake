@@ -17,7 +17,8 @@ const ACTION_ORDER = [
 	["move_right", "Move Right", "Movement"],
 	["attack", "Basic Attack / Pick Up", "Combat"],
 	["jump", "Jump", "Combat"],
-	["interact", "Skill Z / Interact / Talk", "Combat"],
+	["skill_key", "Skill Key (ends commands)", "Combat"],
+	["interact", "Buff Key (ends commands) / Talk", "Combat"],
 	["skill_1", "Skill Slot 1", "Skills"],
 	["skill_2", "Skill Slot 2", "Skills"],
 	["skill_3", "Skill Slot 3", "Skills"],
@@ -30,6 +31,8 @@ const ACTION_ORDER = [
 	["skill_10", "Expanded Skill 4", "Skills"],
 	["skill_11", "Expanded Skill 5", "Skills"],
 	["skill_12", "Expanded Skill 6", "Skills"],
+	["creature", "Creature Skill", "Skills"],
+	["creature_over", "Creature Over Skill", "Skills"],
 	["item_1", "Quick Item 1", "Quick Items"],
 	["item_2", "Quick Item 2", "Quick Items"],
 	["item_3", "Quick Item 3", "Quick Items"],
@@ -43,6 +46,8 @@ const ACTION_ORDER = [
 	["minimap", "Town Minimap", "Menus"],
 	["party", "Party Window", "Menus"],
 	["friends", "Friends / Community", "Menus"],
+	["guild", "Guild Window", "Menus"],
+	["names", "Show / Hide Item Names", "Menus"],
 	["nx_shop", "NX Item Shop", "Menus"],
 	["settings", "Game Settings", "Menus"],
 	["menu", "System Menu (ESC)", "Menus"],
@@ -55,6 +60,7 @@ const DEFAULT_KEYS = {
 	"move_right": KEY_RIGHT,
 	"attack": KEY_X,
 	"jump": KEY_C,
+	"skill_key": KEY_Z,
 	"interact": KEY_SPACE,
 	"skill_1": KEY_A,
 	"skill_2": KEY_S,
@@ -62,12 +68,14 @@ const DEFAULT_KEYS = {
 	"skill_4": KEY_F,
 	"skill_5": KEY_G,
 	"skill_6": KEY_H,
-	"skill_7": KEY_Z,
+	"skill_7": KEY_Q,
 	"skill_8": KEY_W,
 	"skill_9": KEY_E,
 	"skill_10": KEY_R,
 	"skill_11": KEY_T,
 	"skill_12": KEY_Y,
+	"creature": KEY_V,
+	"creature_over": KEY_B,
 	"item_1": KEY_1,
 	"item_2": KEY_2,
 	"item_3": KEY_3,
@@ -77,10 +85,12 @@ const DEFAULT_KEYS = {
 	"inventory": KEY_I,
 	"skills": KEY_K,
 	"status": KEY_M,
-	"quests": KEY_Q,
+	"quests": KEY_F2,
 	"minimap": KEY_N,
 	"party": KEY_P,
 	"friends": KEY_L,
+	"guild": KEY_J,
+	"names": KEY_CTRL,
 	"nx_shop": KEY_U,
 	"settings": KEY_O,
 	"menu": KEY_ESCAPE,
@@ -93,6 +103,7 @@ const DEFAULT_PADS = {
 	"move_right": JOY_BUTTON_DPAD_RIGHT,
 	"attack": JOY_BUTTON_X,
 	"jump": JOY_BUTTON_A,
+	"skill_key": -1,
 	"interact": JOY_BUTTON_B,
 	"skill_1": JOY_BUTTON_Y,
 	"skill_2": JOY_BUTTON_LEFT_SHOULDER,
@@ -106,6 +117,8 @@ const DEFAULT_PADS = {
 	"skill_10": -1,
 	"skill_11": -1,
 	"skill_12": -1,
+	"creature": JOY_BUTTON_RIGHT_STICK,
+	"creature_over": -1,
 	"item_1": -1,
 	"item_2": -1,
 	"item_3": -1,
@@ -119,6 +132,8 @@ const DEFAULT_PADS = {
 	"minimap": -1,
 	"party": -1,
 	"friends": -1,
+	"guild": -1,
+	"names": -1,
 	"nx_shop": -1,
 	"settings": -1,
 	"menu": JOY_BUTTON_START,
@@ -152,6 +167,12 @@ static func ensure_loaded() -> void:
 	for action in DEFAULT_KEYS:
 		keys[action] = int(cfg.get_value("keys", action, DEFAULT_KEYS[action]))
 		pads[action] = int(cfg.get_value("gamepad", action, DEFAULT_PADS[action]))
+	# Settings from before there was a key for skills had the first of the upper row on it.
+	if not cfg.has_section_key("keys", "skill_key"):
+		if keys["skill_7"] == KEY_Z:
+			keys["skill_7"] = KEY_Q
+		if keys["skill_7"] == KEY_Q and keys["quests"] == KEY_Q:
+			keys["quests"] = KEY_F2
 	sfx_volume = clampf(float(cfg.get_value("audio", "sfx", 1.0)), 0.0, 1.0)
 	bgm_volume = clampf(float(cfg.get_value("audio", "bgm", 0.7)), 0.0, 1.0)
 	env_volume = clampf(float(cfg.get_value("audio", "env", 0.65)), 0.0, 1.0)

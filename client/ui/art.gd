@@ -265,6 +265,15 @@ static func scroller(at: Vector2, size: Vector2, inside: Control) -> ScrollConta
 	return node
 
 
+## So much time in words.
+static func span(seconds: int) -> String:
+	if seconds >= 86400:
+		return "%d days %d hours" % [seconds / 86400, seconds / 3600 % 24]
+	if seconds >= 3600:
+		return "%d hours %d minutes" % [seconds / 3600, seconds / 60 % 60]
+	return "%d:%02d minutes" % [seconds / 60, seconds % 60]
+
+
 static func column(gap := 2) -> VBoxContainer:
 	var node := VBoxContainer.new()
 	node.add_theme_constant_override("separation", gap)
@@ -452,6 +461,8 @@ static func furnish(node: Panel, title: String, at: Vector2, size: Vector2, icon
 	close.name = "Close"
 	plate.add_child(close)
 	var fit := func():
+		if not is_instance_valid(plate):
+			return
 		words.position = Vector2(30, 10) if icon >= 0 else Vector2(12, 5)
 		words.size = Vector2(plate.size.x - words.position.x * 2, 15)
 		close.position = Vector2(plate.size.x - 22, 14) if icon >= 0 else Vector2(plate.size.x - 19, 9)

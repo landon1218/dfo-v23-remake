@@ -413,7 +413,7 @@ fn outcomes(then: &Script, ms: f32) -> Vec<Outcome> {
         }
     }
     if !changes.is_empty() {
-        out.push(Outcome::Does(Effect::Change { changes, ms }));
+        out.push(Outcome::Does(Effect::Change { changes, ms, most: 1 }));
     }
     out
 }

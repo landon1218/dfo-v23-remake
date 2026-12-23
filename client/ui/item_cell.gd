@@ -86,7 +86,7 @@ func _on_enter() -> void:
 				if info.has("slot"):
 					extra = [["<Right Click to Equip>", Tip.LIME]]
 				elif info.get("usable", false):
-					extra = [["<Right Click to Use>", Tip.LIME]]
+					extra = [["<Right Click to %s>" % ("Equip" if game.item(item.index).has("slot") else "Use"), Tip.LIME]]
 			elif kind == "worn":
 				extra = [["<Right Click to Remove>", Tip.LIME]]
 		Tip.show_for(self, item, extra, kind != "worn")

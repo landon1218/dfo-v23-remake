@@ -33,6 +33,8 @@ var practising := false
 ## Done with the dungeons.
 var over := false
 ## On the way to someone, so not to the dungeon.
+## With these there is something to do right where one begins.
+const STAYING = ["services", "maker", "mail", "trade", "duel", "guild"]
 var visiting := false
 ## Health a moment ago, to notice blows.
 var health := 0.0
@@ -50,6 +52,14 @@ var away_until := 0.0
 ## Where one last was, to notice being stuck.
 var last_spot := Vector2.ZERO
 var last_moved := 0.0
+## Going round something: which way, until when, and how often in a row.
+var slide := 1
+var slide_until := 0.0
+var slides := 0
+## When the fiend of Hell Mode came out.
+var fiend_since := 0.0
+var stand_since := 0.0
+var thrown := 0
 
 
 func _ready() -> void:
@@ -146,15 +156,33 @@ func placed(info: Dictionary) -> void:
 	print("placed: ", info)
 	rooms += int(info.has("dungeon"))
 	last_moved = clock
+	if main.options.has("tutorial"):
+		if not visiting:
+			learn()
+		return
 	if rooms == 1 and info.has("dungeon"):
 		await wait(0.5)
 		await shoot("loading")
 		await wait(1.5)
+		if main.options.has("typing"):
+			await type_commands(String(main.options["typing"]).split(","))
+			return
 		if main.options.has("practise"):
 			await practise(String(main.options["practise"]).split(","))
 			return
 		await shoot("title")
+		if main.options.has("pet"):
+			await let_it_fight()
+			end(true, "saw the creature")
+		if main.options.has("fighters"):
+			for one in game.fighters():
+				print("fighter: ", one)
+			for i in 12:
+				await wait(0.7)
+				await shoot("fight_%02d" % i)
+			end(true, "saw the fighters")
 	elif info.has("town"):
+		visiting = visiting or (been.is_empty() and main.options.has("pet"))
 		been[info.area] = true
 		await wait(0.6)
 		await shoot("town")
@@ -170,6 +198,9 @@ func placed(info: Dictionary) -> void:
 			visiting = true
 			await begin_story()
 			visiting = false
+		if main.options.has("pet") and been.size() == 1:
+			await take_along()
+			visiting = false
 		if main.options.has("forge") and not over:
 			over = true
 			await forging(main.options["forge"])
@@ -182,6 +213,36 @@ func placed(info: Dictionary) -> void:
 			over = true
 			await dress_up(int(main.options.avatars))
 			end(true, "dressed up")
+		if main.options.has("services") and not over:
+			over = true
+			visiting = true
+			await use_everything()
+			end(true, "used everything")
+		if main.options.has("mail") and not over:
+			over = true
+			visiting = true
+			await write_letter()
+			end(true, "wrote a letter")
+		if main.options.has("maker") and not over:
+			over = true
+			visiting = true
+			await see_maker()
+			end(true, "saw the maker")
+		if main.options.has("trade") and not over:
+			over = true
+			visiting = true
+			await trading(main.options.trade)
+			end(true, "traded")
+		if main.options.has("duel") and not over:
+			over = true
+			visiting = true
+			await dueling(main.options.duel)
+			end(true, "fought a duel")
+		if main.options.has("guild") and not over:
+			over = true
+			visiting = true
+			await guilding()
+			end(true, "founded a guild")
 		if main.options.has("shop") and not over:
 			over = true
 			await shopping()
@@ -274,6 +335,58 @@ func dress_up(which: int) -> void:
 	hud.status.hide()
 
 
+## Hatch or take the first creature in the bag, give it a name and call it.
+func take_along() -> void:
+	var hud: Control = main.screen
+	hud.toggle(hud.bag)
+	hud.bag.turn(2, 0, 0)
+	await wait(0.4)
+	if hud.bag.cells[0].item:
+		show_card(hud.bag.cells[0])
+		await wait(0.2)
+		await shoot("card")
+		hud.bag.use(hud.bag.cells[0])
+		await wait(0.3)
+		answer()
+	await wait(0.6)
+	await shoot("along")
+	show_card(hud.bag.worn.creature)
+	await wait(0.2)
+	await shoot("worn card")
+	await wait(0.4)
+	game.name_creature("Pip")
+	await wait(0.4)
+	print("creature: ", game.creature())
+	(hud.bag.raising.get_child(hud.bag.raising.get_child_count() - 1) as BaseButton).pressed.emit()
+	await wait(0.2)
+	await shoot("rename")
+	get_tree().call_group("questions", "queue_free")
+	hud.bag.hide()
+	game.say("Hello, Pip!")
+	await wait(0.35)
+	await shoot("answers")
+	var middle: Vector2 = hud.pet_gauge.get_global_rect().get_center()
+	hud.get_viewport().warp_mouse(middle)
+	await wait(0.3)
+	await shoot("gauge")
+
+
+## Both of its skills, a few times over, among the first monsters.
+func let_it_fight() -> void:
+	for time in 4:
+		var over_skill := time % 2 == 1
+		for i in 60:
+			var now := game.creature()
+			if (now.over if over_skill else now.skill) >= 1:
+				break
+			await wait(0.2)
+		game.command_creature(over_skill)
+		print("performs: ", over_skill, " ", game.creature())
+		await burst("%s_%d" % ["over" if over_skill else "skill", time], 14)
+		await wait(0.6)
+	await shoot("after")
+
+
 ## Use skills one after the other, and take pictures of each for a while.
 func practise(list: PackedStringArray) -> void:
 	for entry in list:
@@ -297,6 +410,47 @@ func practise(list: PackedStringArray) -> void:
 	end(true, "practised")
 
 
+## Skills by their commands: `LDRZ:9` types left, down, right and the skill key, which should begin skill 9.
+## Z is the key for skills, S the one for buffs, X attack and C jump; a small z holds the direction before it.
+func type_commands(list: PackedStringArray) -> void:
+	const WAYS = {"L": Vector2i(-1, 0), "R": Vector2i(1, 0), "U": Vector2i(0, -1), "D": Vector2i(0, 1)}
+	var missed := 0
+	for entry in list:
+		var typed := entry.get_slice(":", 0)
+		var skill := int(entry.get_slice(":", 1))
+		var worked := false
+		for attempt in 4:
+			practising = false
+			while game.cooldown(skill) > 0.0:
+				await wait(0.2)
+			await wait(0.6)
+			practising = true
+			game.steer(0, 0, false)
+			await wait(0.6)
+			for i in typed.length():
+				var way: Vector2i = WAYS.get(typed[i], Vector2i.ZERO)
+				if way:
+					game.steer(way.x, way.y, false)
+					await wait(0.06)
+					if typed.substr(i + 1, 1) not in ["z", "x", "c"]:
+						game.steer(0, 0, false)
+						await wait(0.03)
+				match typed[i]:
+					"Z", "z": game.command(false)
+					"S": game.command(true)
+					"X", "x": game.attack()
+					"C", "c": game.jump()
+			await wait(0.25)
+			worked = game.cooldown(skill) > 0.0
+			await shoot("typed_%s" % typed)
+			game.steer(0, 0, false)
+			if worked:
+				break
+		print("typed ", typed, ": ", "works" if worked else "does not begin skill %d" % skill)
+		missed += int(not worked)
+	end(missed == 0, "typed %d commands, %d without success" % [list.size(), missed])
+
+
 func perform(how: String, skill: int) -> Array[Image]:
 	var before: float = game.vitals().hp
 	var hits: int = game.vitals().hits
@@ -308,7 +462,7 @@ func perform(how: String, skill: int) -> Array[Image]:
 		game.use_skill(169)
 		await wait(0.15)
 	game.use_skill(skill)
-	game.hold(false, false, PackedInt32Array([skill] if how == "h" else []))
+	game.hold(PackedByteArray(), PackedInt32Array([skill] if how == "h" else []))
 	game.steer(0, 0, false)
 	var count := int(main.options.get("pictures", "16"))
 	for i in count:
@@ -319,7 +473,7 @@ func perform(how: String, skill: int) -> Array[Image]:
 		if how == "r" and i % 2:
 			game.use_skill(skill)
 		if i == 7:
-			game.hold(false, false, PackedInt32Array())
+			game.hold(PackedByteArray(), PackedInt32Array())
 			game.steer(0, 0, false)
 	return images
 
@@ -458,7 +612,11 @@ func gate(list: Array[Dictionary]) -> void:
 		print("gate: ", d)
 	await wait(0.5)
 	await shoot("gate")
-	main.screen.dungeon_select.choose(0)
+	# It may have gone in meanwhile, on its way to a quest.
+	if main.screen.get("dungeon_select") == null:
+		return
+	var wanted := int(main.options.get("fighters", -1))
+	main.screen.dungeon_select.choose(maxi(0, list.find_custom(func(d: Dictionary) -> bool: return d.index == wanted)))
 	await wait(0.2)
 	await shoot("gate_first")
 	if main.options.has("ways"):
@@ -468,6 +626,10 @@ func gate(list: Array[Dictionary]) -> void:
 			await shoot("way")
 		end(true, "saw the ways")
 		return
+	if main.options.has("hell"):
+		main.screen.dungeon_select.turn_hell()
+		await wait(0.2)
+		await shoot("gate_hell")
 	main.screen.dungeon_select.enter()
 
 
@@ -565,6 +727,8 @@ func begin_story() -> void:
 	hud.quest.go_on()
 	await wait(0.5)
 	await shoot("quest_guide")
+	# Whoever has more to ask goes on doing so.
+	hud.talk.hide()
 	print("quests: ", game.active_quests())
 
 
@@ -644,6 +808,8 @@ func walk_to_role(role: String) -> Dictionary:
 			# In front of them, as they may stand where one cannot walk.
 			go(Vector2(now.x, now.y), those[0].at + Vector2(0, 40), 8.0)
 		if clock > began + 40:
+			await shoot("lost")
+			print("I am at ", now)
 			await end(false, "found nobody for " + role)
 			return {}
 	game.steer(0, 0, false)
@@ -723,6 +889,374 @@ func fill_safe() -> void:
 	hud.safe.first_row = hud.safe.rows - 7
 	hud.safe.fill()
 	await shoot("scrolled")
+
+
+## Where in the bag something lies, or -1.
+func find(index: int) -> int:
+	var bag: Dictionary = game.sheet().bag
+	for spot: int in bag:
+		if int(bag[spot].index) == index:
+			return spot
+	return -1
+
+
+func dismiss() -> void:
+	var box: Node = main.screen.get_node_or_null("Opened")
+	if box:
+		print("opened: ", box.game.item(box.from).name, " -> ", box.got.map(func(i): return "%d %s" % [i.count, game.item(i.index).name]))
+		box.queue_free()
+	await wait(0.2)
+
+
+## Each kind of thing one can use, with the windows they bring.
+func use_everything() -> void:
+	var hud: Control = main.screen
+	hud.toggle(hud.bag)
+	await wait(0.3)
+	var shirt := find(10051)
+	print("shirt: ", game.piece(game.sheet().bag[shirt]))
+	show_card(hud.bag.cells[shirt - 9])
+	await wait(0.2)
+	await shoot("sealed")
+	hud.using.use(shirt)
+	await wait(0.2)
+	await shoot("break_seal")
+	await answer()
+	print("worn: ", game.sheet().worn.keys())
+	game.unequip("coat")
+	await wait(0.4)
+	shirt = find(10051)
+	hud.using.use(find(14))
+	hud.using.on(hud.bag.cells[shirt - 9])
+	await wait(0.2)
+	await shoot("reseal")
+	await answer()
+	await dismiss()
+	print("shirt again: ", game.piece(game.sheet().bag[find(10051)]), " candles ", hud.shop.held(14))
+	hud.using.use(find(15))
+	hud.using.on(hud.bag.cells[find(27000) - 9])
+	await answer()
+	await shoot("reroll")
+	await dismiss()
+	hud.using.use(find(5002))
+	await wait(0.3)
+	await shoot("recipe")
+	hud.craft.produce()
+	await wait(0.4)
+	await shoot("made")
+	await dismiss()
+	hud.craft.hide()
+	hud.using.use(find(7110))
+	await wait(0.5)
+	await shoot("pot")
+	await wait(1.5)
+	await shoot("pot_open")
+	await dismiss()
+	hud.using.use(find(31))
+	await wait(0.2)
+	await shoot("contract")
+	await answer()
+	await wait(0.6)
+	await shoot("signed")
+	print("blessings: ", game.blessings())
+	hud.using.use(find(37))
+	await wait(0.2)
+	await shoot("megaphone")
+	var say := get_tree().get_first_node_in_group("questions")
+	say.line.text = "Selling a fine sword, come to the gate!"
+	say.done()
+	await wait(2.5)
+	await shoot("shouted")
+	hud.bag.hide()
+	await buy_clothes()
+	hud.bag.hide()
+	await wait(0.2)
+	await shoot("blessed")
+	await write_letter()
+
+
+func write_letter() -> void:
+	var hud: Control = main.screen
+	print("people: ", game.people().map(func(p): return [p.index, p.name, p.at, p.roles]))
+	if not await walk_to_role("postbox"):
+		return
+	hud.mail.open()
+	await wait(0.3)
+	hud.mail.turn(1)
+	hud.mail.to.text = account
+	hud.mail.text.text = "This is for later."
+	hud.mail.gold.text = "1000"
+	hud.mail.take(hud.bag.cells[0])
+	await wait(0.2)
+	await shoot("letter")
+	hud.mail.post()
+	await wait(0.4)
+
+
+## Two hats that become a third.
+func buy_clothes() -> void:
+	var hud: Control = main.screen
+	hud.nx_shop.open_shop()
+	await wait(0.4)
+	for i in 2:
+		hud.nx_shop.add_to_cart(hud.nx_shop.catalog[i])
+		await wait(0.2)
+		var ask: Node = hud.nx_shop.get_children().filter(func(n): return n.is_in_group("questions")).front() if hud.nx_shop.get_children().any(func(n): return n.is_in_group("questions")) else null
+		if ask:
+			if i == 0:
+				await shoot("choose")
+			ask.done()
+		await wait(0.1)
+	hud.nx_shop.open_checkout()
+	await wait(0.2)
+	await shoot("checkout")
+	hud.nx_shop.confirm_purchase()
+	await wait(0.5)
+	hud.nx_shop.close_shop()
+	hud.using.use(find(216))
+	await wait(0.3)
+	hud.cube.take(hud.bag.cells[0])
+	hud.cube.take(hud.bag.cells[1])
+	await wait(0.2)
+	await shoot("cube")
+	hud.cube.compose()
+	await wait(0.5)
+	await shoot("composed")
+	await dismiss()
+	hud.cube.hide()
+
+
+## Whoever makes things from recipes, and where others take one.
+func see_maker() -> void:
+	var hud: Control = main.screen
+	var person := await walk_to_role("productitem")
+	if not person:
+		return
+	hud.npc_menu.open(person)
+	await wait(0.3)
+	await shoot("menu")
+	hud.npc_menu.hide()
+	hud.craft.open_maker(person, person.makes)
+	await wait(0.3)
+	await shoot("maker")
+	print("recipes: ", hud.craft.recipes.size())
+
+
+## Two of these fight each other: the one who asks strikes, the other only stands there.
+func dueling(part: String) -> void:
+	var hud: Control = main.screen
+	var began := clock
+	var other := ""
+	while part == "host" and clock < began + 40 and not other:
+		await wait(0.3)
+		for one: Dictionary in game.captions():
+			if one.kind == "player" and one.text != game.own_name():
+				other = String(one.text)
+	if other:
+		hud.npc_menu.open_player(other, Vector2(300, 150))
+		await wait(0.3)
+		await shoot("player_menu")
+		hud.npc_menu.hide()
+		game.challenge(other)
+	var asked := false
+	while clock < began + 60 and not hud.duel.visible:
+		await wait(0.2)
+		if part == "guest":
+			if get_tree().get_first_node_in_group("questions") and not asked:
+				asked = true
+				await shoot("challenged")
+			await answer()
+	print("the sides: ", hud.place.get("duel"), " for ", hud.place.get("time"))
+	for n in 12:
+		await shoot("countdown_%02d" % n)
+		await wait(0.42)
+	var pictures := 0
+	var next := clock
+	while clock < began + 150 and hud.duel.visible and not hud.duel.decided:
+		await wait(0.1)
+		if part == "guest":
+			continue
+		var me := {}
+		var foe := {}
+		for one: Dictionary in game.fighters():
+			if one.enemy:
+				foe = one
+			elif one.name == game.own_name():
+				me = one
+		if me.is_empty() or foe.is_empty():
+			continue
+		var gap := Vector2(foe.x - me.x, foe.y - me.y)
+		var close := absf(gap.x) < 55 and absf(gap.y) < 8
+		var way := Vector2.ZERO if close else Vector2(signf(gap.x) if absf(gap.x) > 40 else 0.0, signf(gap.y) if absf(gap.y) > 5 else 0.0)
+		game.steer(int(way.x), int(way.y), absf(gap.x) > 100)
+		if close:
+			game.attack()
+		if clock > next and pictures < 5:
+			pictures += 1
+			next = clock + 2.5
+			await shoot("duel_%02d" % pictures)
+	game.steer(0, 0, false)
+	await wait(0.6)
+	await shoot("decided")
+	while clock < began + 170 and hud.duel.visible:
+		await wait(0.3)
+	await wait(1.0)
+	hud.status.show()
+	await wait(0.4)
+	await shoot("afterwards")
+	print("won ", game.sheet().duels_won, " lost ", game.sheet().duels_lost, " points ", game.sheet().duel_points)
+
+
+## Found a guild at Bucken's, and look at all that belongs to it.
+func guilding() -> void:
+	var hud: Control = main.screen
+	var guild: Control = hud.guild
+	guild.open()
+	await wait(0.6)
+	await shoot("no_guild")
+	guild.hide()
+	for person: Dictionary in game.people():
+		if person.roles.has("guild"):
+			hud.npc_menu.open(game.person_by_index(int(person.index)), Vector2(300, 120))
+	await wait(0.5)
+	await shoot("master_menu")
+	hud.npc_menu.hide()
+	guild.open_maker(true)
+	guild.name_box.text = "NightOwls"
+	guild.mark = 23
+	guild.show_marks()
+	await wait(0.5)
+	await shoot("maker")
+	guild.found()
+	await wait(0.3)
+	await shoot("maker_asks")
+	await answer()
+	await wait(1.5)
+	game.set_guild_notice("Tower tonight at eight. Bring potions.")
+	game.set_guild_memo("Founder")
+	guild.open()
+	await wait(1.0)
+	await shoot("members")
+	guild.chosen = game.own_name()
+	guild.view = 1
+	guild.fill()
+	await wait(0.3)
+	await shoot("ranks")
+	guild.view = 2
+	guild.fill()
+	await wait(0.3)
+	await shoot("memos")
+	guild.turn(1)
+	await wait(0.3)
+	await shoot("skills")
+	game.teach_guild(201)
+	await wait(1.0)
+	await shoot("learned")
+	guild.open_maker(false)
+	await wait(0.4)
+	await shoot("another_mark")
+	guild.close_maker()
+	guild.hide()
+	game.say_to_guild("Anyone there? /hi")
+	await wait(0.8)
+	await shoot("badge_and_face")
+	game.say("What a day /lol")
+	await wait(0.8)
+	await shoot("words_and_face")
+	print("guild: ", game.guild().get("name"), " gold ", game.sheet().gold)
+
+
+## Two of these trade with each other: the one who asks brings 100 gold, the other nothing.
+func trading(part: String) -> void:
+	var hud: Control = main.screen
+	var began := clock
+	if part == "guest":
+		while clock < began + 40 and hud.trade.table.is_empty():
+			await wait(0.3)
+			await answer()
+		while clock < began + 60 and not hud.trade.table.is_empty():
+			await wait(0.3)
+			if not hud.trade.table.is_empty() and hud.trade.table.theirs.locked:
+				game.lock_trade()
+				await wait(0.3)
+				game.agree_trade()
+		print("gold after: ", game.sheet().gold)
+		await cross(1)
+		if await walk_to_role("postbox"):
+			game.send_mail(account.replace("Guesty", "Wintrade"), "Thank you for the sword!\nHere is something back.", 50, find(int(game.sheet().bag.values()[0].index)), 1)
+			await wait(1.0)
+		return
+	var other := ""
+	while clock < began + 40 and not other:
+		await wait(0.3)
+		for one: Dictionary in game.captions():
+			if one.kind == "player" and one.text != game.own_name():
+				other = String(one.text)
+	print("the other: ", other, ", ", game.player_info(other))
+	hud.npc_menu.open_player(other, Vector2(300, 150))
+	await wait(0.3)
+	await shoot("player_menu")
+	hud.npc_menu.hide()
+	hud.view_info.open(game.player_info(other))
+	await wait(0.3)
+	await shoot("player_info")
+	hud.view_info.hide()
+	game.whisper(other, "Hello there!")
+	game.ask_trade(other)
+	while clock < began + 60 and hud.trade.table.is_empty():
+		await wait(0.2)
+	await wait(0.3)
+	hud.trade.take(hud.bag.cells[0])
+	await wait(0.4)
+	hud.trade.offer(hud.trade.offered(), 1000)
+	await wait(0.4)
+	await shoot("offer")
+	game.lock_trade()
+	await wait(0.2)
+	await shoot("locked")
+	while clock < began + 80 and not hud.trade.table.is_empty():
+		await wait(0.3)
+		if not hud.trade.table.is_empty() and hud.trade.table.theirs.locked and not hud.trade.table.mine.agreed:
+			game.agree_trade()
+	await wait(0.3)
+	await shoot("traded")
+	print("gold after: ", game.sheet().gold, " bag ", game.sheet().bag.size())
+	await cross(1)
+	if not await walk_to_role("postbox"):
+		return
+	await wait(4.0)
+	await read_letters()
+
+
+## Into another area of this town.
+func cross(area: int) -> void:
+	var until := clock + 30
+	while place.area != area and clock < until:
+		await get_tree().process_frame
+		var now := game.vitals()
+		for way: Dictionary in game.exits():
+			if now and not way.gate and way.town == place.town and way.area == area:
+				go(Vector2(now.x, now.y), way.at, 6.0)
+	game.steer(0, 0, false)
+	await wait(0.8)
+
+
+func read_letters() -> void:
+	var hud: Control = main.screen
+	hud.mail.open()
+	await wait(0.5)
+	print("letters: ", game.letters())
+	await shoot("inbox")
+	if not game.letters():
+		return
+	hud.mail.reading = game.letters()[0].id
+	hud.mail.turn(0)
+	await wait(0.2)
+	await shoot("read")
+	game.take_mail(hud.mail.reading)
+	await wait(0.4)
+	await shoot("taken")
+	print("gold after: ", game.sheet().gold, " bag ", game.sheet().bag.size(), " letters ", game.letters())
 
 
 func shopping() -> void:
@@ -841,9 +1375,9 @@ func _process(delta: float) -> void:
 	if now.dead:
 		end(false, "died")
 	elif place.has("town"):
-		if not over and not visiting:
+		if not over and not visiting and not STAYING.any(func(what): return main.options.has(what)):
 			walk_to_gate(me)
-	elif not practising:
+	elif not practising and not place.has("duel"):
 		fight(me)
 
 
@@ -870,15 +1404,124 @@ func go(me: Vector2, to: Vector2, near: float) -> void:
 	var way := to - me
 	var x := int(signf(way.x)) if absf(way.x) > near else 0
 	var y := int(signf(way.y)) if absf(way.y) > near else 0
-	# Slide along whatever is in the way.
-	if clock - last_moved > 0.5:
-		y = 1 if fmod(clock, 6.0) < 3.0 else -1
+	# Slide along whatever is in the way, for longer and to the other side each time that did not help.
+	if clock - last_moved > 0.5 and clock > slide_until:
+		slides = slides + 1 if clock < slide_until + 3.0 else 0
+		slide = 1 if slides % 2 == 0 else -1
+		slide_until = clock + 0.4 + 0.3 * (slides % 6)
+	if clock < slide_until:
+		if x != 0 and slides % 4 < 2:
+			y = slide
+		else:
+			x = slide
+			y = 0 if absf(way.y) <= near else y
 	game.steer(x, y, true)
 	running = true
 
 
+## `--tutorial 1`: a new character's comic and lessons, doing what they ask for.
+func learn() -> void:
+	visiting = true
+	practising = true
+	var shown := ""
+	while not finished:
+		await wait(0.1)
+		var hud: Control = main.screen
+		if not is_instance_valid(hud) or not hud.get("lessons"):
+			continue
+		for one in hud.get_children():
+			if one.has_method("turn") and one.get("pages") is int and not one.is_queued_for_deletion():
+				await wait(0.5)
+				for i in 3:
+					await shoot("comic")
+					one.turn(1)
+					await wait(0.1)
+				one.close()
+		var lessons: Control = hud.lessons
+		if lessons.box.visible and lessons.words.text != shown:
+			shown = lessons.words.text
+			print("lesson: ", lessons.title.text, " | ", shown)
+			await wait(0.1)
+			await shoot("lesson")
+			lessons.left = minf(lessons.left, 0.4)
+		practising = lessons.needed != "beat"
+		game.steer(int(lessons.needed in ["move", "dash"]), 0, lessons.needed == "dash")
+		match lessons.needed:
+			"attack":
+				game.attack()
+				lessons.did("attack")
+			"jump":
+				game.jump()
+				lessons.did("jump")
+			"skill":
+				game.command(false)
+				lessons.did("skill")
+		if place.has("town") and rooms and not lessons.box.visible:
+			await wait(1.5)
+			hud.guide_book.open()
+			await wait(0.3)
+			await shoot("book")
+			hud.guide_book.choose(5)
+			await wait(0.1)
+			await shoot("book")
+			hud.guide_book.hide()
+			hud.toggle(hud.esc_menu)
+			await wait(0.2)
+			await shoot("menu")
+			hud.toggle(hud.esc_menu)
+			for i in 6:
+				await wait(1.0)
+				await shoot("after")
+			end(true, "learned everything")
+
+
+## `--hell X,Y,GATE_X,GATE_Y`: to that room of the first dungeon with a Hell Mode, break the gate there and
+## fight the fiend for a while.
+func hell_way() -> PackedStringArray:
+	return main.options.get("hell", "").split(",", false) if place.get("hell", false) else PackedStringArray()
+
+
 func fight(me: Vector2) -> void:
+	# `--stand SECONDS`: let the enemies of the first room show what they can do.
+	if main.options.has("stand"):
+		if stand_since == 0.0:
+			stand_since = clock
+		game.steer(0, 0, false)
+		if clock > next_picture:
+			next_picture = clock + 0.5
+			shoot("stand")
+			print("at %.1f: " % (clock - stand_since), game.fighters().map(func(f: Dictionary) -> String: return "%s %d,%d" % [f.name, f.x, f.y]))
+			# `--throw 1`: use whatever is in the bag, one after another.
+			if main.options.has("throw"):
+				game.use_item(41 + thrown / 4 % maxi(1, int(main.options["throw"])))
+				thrown += 1
+		if clock > stand_since + float(main.options["stand"]):
+			end(true, "stood there")
+		return
 	var foe := Vector2.INF
+	var hell := hell_way()
+	if hell.size() == 4 and Vector2i(int(hell[0]), int(hell[1])) == place.cell:
+		next_picture = minf(next_picture, clock + 1.2)
+		var fiends := game.fighters().filter(func(f: Dictionary) -> bool: return f.name in ["Blaze", "Miasma", "Nightshade"])
+		if fiends.is_empty():
+			if fiend_since > 0.0:
+				end(true, "beat the fiend")
+				return
+			strike(me, Vector2(float(hell[2]), float(hell[3])))
+			return
+		if fiend_since == 0.0:
+			fiend_since = clock
+			print("the fiend is here: ", fiends[0])
+		elif clock - fiend_since > 40.0:
+			end(true, "saw the fiend")
+			return
+		# Let it show what it can do.
+		if main.options.has("watch"):
+			game.steer(0, 0, false)
+			if clock > next_picture:
+				next_picture = clock + 1.2
+				shoot("fiend")
+			return
 	for fighter: Dictionary in game.fighters():
 		var at := Vector2(fighter.x, fighter.y)
 		if fighter.enemy and fighter.alive and at.distance_to(me) < foe.distance_to(me):
@@ -896,7 +1539,10 @@ func fight(me: Vector2) -> void:
 			next_press = clock + 0.3
 			game.attack()
 		return
-	if place.boss == place.cell or not game.doors_are_open():
+	if (place.boss == place.cell and hell.is_empty()) or not game.doors_are_open():
+		if hell.size() and clock > next_picture:
+			next_picture = clock + 5.0
+			print("waiting at ", me, " with ", game.fighters())
 		game.steer(0, 0, false)
 		return
 	var side := next_door()
@@ -909,8 +1555,12 @@ func next_door() -> int:
 	const BITS := [4, 1, 2, 8]
 	const STEPS := [Vector2i(-1, 0), Vector2i(1, 0), Vector2i(0, -1), Vector2i(0, 1)]
 	var maze := game.maze(place.dungeon, place.maze)
-	var open: Array[Vector2i] = [place.boss]
-	var known := {place.boss: true}
+	var goal: Vector2i = place.boss
+	var hell := hell_way()
+	if hell.size() == 4:
+		goal = Vector2i(int(hell[0]), int(hell[1]))
+	var open: Array[Vector2i] = [goal]
+	var known := {goal: true}
 	# Search back from the boss, so the first room next to ours is on the shortest way.
 	while open:
 		var cell: Vector2i = open.pop_front()

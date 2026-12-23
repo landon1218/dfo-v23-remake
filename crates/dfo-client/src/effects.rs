@@ -117,6 +117,8 @@ pub struct Mood {
     /// Start and length of a cast.
     pub casting: Option<(f64, f32)>,
     pub says: Option<(String, f64)>,
+    /// The face it shows, and since when.
+    pub face: Option<(String, f64)>,
 }
 
 #[derive(Clone, Copy)]
@@ -130,6 +132,11 @@ struct Tint {
 
 /// How long a line stays over someone's head.
 pub const SPEECH_MS: f64 = 3500.0;
+/// How long a face shows in its balloon, which is ours, and what the balloon takes to open.
+pub const FACE_MS: f64 = 3000.0;
+pub const FACE_WAITS_MS: f64 = 200.0;
+/// The same for whoever keeps a tower, who has more to say.
+pub const FLOOR_SPEECH_MS: f64 = 6000.0;
 
 impl Mood {
     pub fn change(&mut self, colour: [f32; 4], size: Option<f32>, change_ms: f32, life_ms: f32, since: f64) {

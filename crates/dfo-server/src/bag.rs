@@ -110,7 +110,8 @@ impl Bag {
         let goods = store.get(item.index)?;
         let limit = goods.stack_limit();
         if limit > 1 {
-            let same = self.items.iter_mut().filter(|(p, i)| i.index == item.index && !STORAGE.contains(p));
+            let kind = item;
+            let same = self.items.iter_mut().filter(|(p, i)| i.stacks_with(&kind) && !STORAGE.contains(p));
             for (_, stack) in same {
                 let more = limit.saturating_sub(stack.count).min(item.count);
                 stack.count += more;
@@ -185,7 +186,7 @@ impl Bag {
                 self.take(from, count)?;
                 self.items.insert(to, Item { count, ..moved });
             }
-            Some(there) if there.index == moved.index && goods.stack_limit() > 1 => {
+            Some(there) if there.stacks_with(&moved) && goods.stack_limit() > 1 => {
                 let count = count.min(goods.stack_limit().saturating_sub(there.count));
                 ensure!(count > 0, "That stack is full.");
                 self.take(from, count)?;
@@ -220,7 +221,7 @@ impl Bag {
         let (limit, shelf) = (goods.stack_limit(), STORAGE.start..STORAGE.start + size);
         let room = |p: u16| match self.items.get(&p) {
             None => limit,
-            Some(there) if there.index == item.index => limit.saturating_sub(there.count),
+            Some(there) if there.stacks_with(&item) => limit.saturating_sub(there.count),
             Some(_) => 0,
         };
         ensure!(shelf.clone().map(room).sum::<u32>() >= item.count, "Your safe is full.");
@@ -230,7 +231,7 @@ impl Bag {
         let mut left = item.count;
         for p in stacks.into_iter().chain(free) {
             let there = self.items.entry(p).or_insert(Item { count: 0, ..item });
-            if there.index == item.index {
+            if there.stacks_with(&item) {
                 let more = limit.saturating_sub(there.count).min(left);
                 there.count += more;
                 left -= more;
@@ -248,13 +249,13 @@ impl Bag {
             let goods = store.get(i.index).ok();
             let level = goods.as_ref().map_or(0, |g| g.min_level().max(g.grade()));
             let rarity = goods.as_ref().map_or(0, Goods::rarity);
-            (std::cmp::Reverse((rarity, level)), i.index, std::cmp::Reverse(i.count))
+            (std::cmp::Reverse((rarity, level)), i.index, i.until, std::cmp::Reverse(i.count))
         };
         all.sort_by_key(key);
         let mut sorted: Vec<Item> = Vec::new();
         for mut item in all {
             let limit = store.get(item.index).map_or(1, |g| g.stack_limit());
-            if let Some(last) = sorted.last_mut().filter(|l| l.index == item.index && limit > 1) {
+            if let Some(last) = sorted.last_mut().filter(|l| l.stacks_with(&item) && limit > 1) {
                 let more = limit.saturating_sub(last.count).min(item.count);
                 last.count += more;
                 item.count -= more;

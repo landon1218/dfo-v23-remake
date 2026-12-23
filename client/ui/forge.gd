@@ -5,6 +5,7 @@ extends Panel
 const Art = preload("res://ui/art.gd")
 const Ask = preload("res://ui/ask.gd")
 const Bag = preload("res://ui/bag.gd")
+const Tip = preload("res://ui/item_tip.gd")
 const Outcome = preload("res://ui/forged.gd")
 const PICTURE = "interface/disjointshopwindow.img"
 const CORNER = Vector2(2, 20)
@@ -126,7 +127,7 @@ func cost(item: Dictionary, info: Dictionary) -> String:
 	if info.slot == "title name":
 		no("Titles cannot be reinforced.")
 		return ""
-	var next := game.attempt(item.index, item.upgrade)
+	var next := game.attempt(item.index, item.upgrade, item.ability > 0)
 	if not next:
 		no("This item cannot be reinforced any further." if item.upgrade else "This item cannot be reinforced.")
 		return ""
@@ -137,11 +138,15 @@ func cost(item: Dictionary, info: Dictionary) -> String:
 		no("You do not have enough materials.")
 		return ""
 	var lines := ["+%d %s" % [item.upgrade + 1, info.name]]
-	var now := game.raise(item.index, item.upgrade)
-	var then := game.raise(item.index, item.upgrade + 1)
+	var now := game.raise(item.index, item.upgrade, item.ability > 0)
+	var then := game.raise(item.index, item.upgrade + 1, item.ability > 0)
 	for stat: String in then:
 		var before: int = now.get(stat, 0)
 		lines.append("%s +%d (%d+%d)" % [STATS[stat], then[stat], before, then[stat] - before])
+	if item.ability > 0:
+		var better := item.duplicate()
+		better.upgrade += 1
+		lines.append("%s > %s" % [Tip.bonus(game.piece(item).ability), Tip.bonus(game.piece(better).ability)])
 	lines.append("%d %s" % [next.count, game.item(next.material).name])
 	lines.append("%s Gold" % Bag.commas(next.gold))
 	lines.append("Are you sure you would like to Reinforce this item? It will cost you.")

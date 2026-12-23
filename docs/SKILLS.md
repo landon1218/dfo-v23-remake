@@ -72,10 +72,19 @@ Numbers: `info(column)`, `fixed(entry of [static data])`, `level`, `casting_ms`,
 | Things | `make(object, x, y, z, #{percent: ...})`, `summon`, `made(object)`, `master` |
 | Strength | `boost(name, ms, #{strength: 50})`, `boosted`, `unboost`, `linger(ms)`, `lingers`, `heal`, `restore`, `bleed`, `cool` |
 | Pictures | `effect` (stays behind), `wear` and `drop` (moves along), `scene`, `burst`, `shake`, `flash`, `tint`, `outline`, `size` |
+| Throwing | `fling(particle file, object, x, y, z[, given])` sends a thing off as a `.ptl` says; `throw_attack` tells which attack throws |
+| Monsters | `attack_number`, `act(n)` (begin `[etc motion]` n as an act of its own; false if it cannot), `act_number` (-1 if none), `number(i)` (`[int data]`), `by_level(low, high)`, `hover(yes)` (whether a floater is up), `perish()` |
 | Sounds | `sound`, `weapon_sound`, `hit_sound`, `say` |
 | Memory, luck | `remember`, `recall`, `chance(percent)`, `random(low, high)`, `pick(n)` |
 
 `crates/dfo-sim/src/words.rs` has them all, with notes.
+
+## Monsters, creatures and things
+`content/remake/monster/FOLDER/NAME.rhai` belongs to the `.mob` of that name and works like a passive skill: its
+`buff_tick` runs always. `content/remake/creature/NAME.rhai` are the skills of creatures, `NAME_over.rhai` those at
+full growth, and `content/remake/passiveobject/...` whatever is thrown, laid or summoned. What several share is in
+`monster/common.rhai` (`begins`, `at`, `leap_and_strike`, `leap_and_bite`, `puppeteer`, `call_others`) and
+`passiveobject/common.rhai` (`fuse`, `blast`, `explode`, `burn`, `turn_into`, `spread`).
 
 ## Trying it out
 - `cargo run --release -p dfo-sim --example cast -- 0 46,64 weapon=3` uses skills 46 and 64 of class 0 against three

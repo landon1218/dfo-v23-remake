@@ -3,6 +3,7 @@ extends Control
 ## from NewSelectCharacter.img and NewCreateCharacter.img.
 
 const Art = preload("res://ui/art.gd")
+const Lessons = preload("res://ui/lessons.gd")
 const SELECT = "interface/newselectcharacter.img"
 const CREATE = "interface/newcreatecharacter.img"
 const PER_PAGE = 8
@@ -372,4 +373,5 @@ func show_job(i: int) -> void:
 
 func create() -> void:
 	report.text = ""
+	Lessons.forget(name_field.text)
 	game.create_character(name_field.text, job)

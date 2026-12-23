@@ -69,7 +69,7 @@ impl DfoPuppet {
     #[func]
     fn dress(&mut self, game: Gd<DfoGame>, job: i32, worn: PackedInt32Array) {
         self.assets = game.bind().assets();
-        let look = Look::Player { job, worn: worn.to_vec() };
+        let look = Look::Player { job, worn: worn.to_vec(), shine: 0 };
         self.costume = self.assets.as_ref().and_then(|a| a.costume(&look));
         self.creature = None;
     }
@@ -78,7 +78,7 @@ impl DfoPuppet {
     #[func]
     fn show_creature(&mut self, game: Gd<DfoGame>, item: i32) {
         self.assets = game.bind().assets();
-        self.creature = self.assets.as_ref().and_then(|a| a.creature(item));
+        self.creature = self.assets.as_ref().filter(|_| item > 0).and_then(|a| a.creature(item));
         self.costume = None;
     }
 }

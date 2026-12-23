@@ -43,6 +43,10 @@ func placed(game: DfoGame, info: Dictionary) -> void:
 	caption = maze.get("name", info.name)
 	if info.has("dungeon"):
 		caption += " - %s" % DIFFICULTIES[clampi(int(info.get("difficulty", 0)), 0, 3)]
+	# A tower has but one way, which needs no map.
+	if info.has("floor"):
+		caption += " - Floor %d / %d" % [info.floor, maze.size.x]
+		maze = {}
 	if info.has("cell"):
 		seen[info.cell] = true
 	measure()

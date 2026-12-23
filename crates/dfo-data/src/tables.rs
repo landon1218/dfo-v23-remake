@@ -40,6 +40,13 @@ pub struct Tables {
     pub exp: Vec<i64>,
     /// How long status effects given by level alone last (`etc/activestatustable_ex.etc`).
     pub statuses: StatusTimes,
+    /// What the weight of what one wears is multiplied by, and how much slower each kilogram of that makes one.
+    pub burden: [f64; 2],
+    /// Percent that each point of the summoner's intelligence adds to the physical and magical attack, health and mana
+    /// of what they summon.
+    pub summoned: [f64; 4],
+    /// The share of poison, fire, bleeding and stone between players.
+    pub ailing_players: f64,
 }
 
 /// `[active status duration]` in seconds, `[active status power 1]` as the seconds at level 1 and at
@@ -128,7 +135,18 @@ impl Tables {
             }
         });
         let exp = numbers("character/exptable.tbl")?.iter().map(|&v| v as i64).collect();
-        Ok(Self { monsters, difficulty, exp, statuses: StatusTimes::load(content) })
+        let etc = content.script("etc/etcparameter.etc")?;
+        let several = |tag: &str| etc.numbers(tag).unwrap_or_default();
+        let (burden, summoned) = (several("equipment weight constant"), several("summoned monster status up rate"));
+        Ok(Self {
+            monsters,
+            difficulty,
+            exp,
+            statuses: StatusTimes::load(content),
+            burden: std::array::from_fn(|i| burden.get(i).copied().unwrap_or(0.0)),
+            summoned: std::array::from_fn(|i| summoned.get(i).copied().unwrap_or(0.0)),
+            ailing_players: etc.f64("active status user to user damage rate").unwrap_or(1.0),
+        })
     }
 
     pub fn monster(&self, level: u32) -> MonsterBase {

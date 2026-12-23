@@ -7,7 +7,7 @@ fn start(me) {
         return;
     }
     this.eb_mark(me, 2);
-    this.cool(me, "void");
+    this.cool_spell(me, "void");
     me.make(23012, 38, 0, 62, #{
         percent: this.mastered(me, "void", 2, this.by_charge(me, 0, 1)), flight: this.by_charge(me, 2, 3),
         size: this.by_charge(me, 4, 5) / 10, gap: me.fixed(1),

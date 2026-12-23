@@ -184,6 +184,51 @@ fn guns_show_only_what_is_for_their_class() {
 }
 
 #[test]
+fn guilds_and_faces_read() {
+    let rules = GuildRules::load(&CONTENT).unwrap();
+    assert_eq!((rules.price, rules.letter, rules.highest()), (300_000, 50_000, 10));
+    assert_eq!((rules.next(1), rules.next(9), rules.next(10)), (Some((1350, 300_000)), Some((313_498, 3_900_000)), None));
+    assert_eq!([1, 30, 31, 70].map(|level| rules.brings(level)), [2, 2, 1, 1]);
+    let [stats, exp] = &rules.skills[..] else { panic!("{:?}", rules.skills) };
+    assert_eq!((stats.name.as_str(), exp.name.as_str()), ("Stat Boost", "Experience Boost"));
+    assert_eq!((stats.worth(1), stats.worth(5), exp.worth(5)), (&[4.0; 4][..], &[30.0; 4][..], &[5.0][..]));
+    // A point for each level is just enough for both.
+    let needs: Vec<u32> = (1..=5).flat_map(|level| [exp.required(level), stats.required(level)]).collect();
+    assert_eq!(needs, (1..=10).collect::<Vec<_>>());
+
+    let faces = Emoticon::all(&CONTENT).unwrap();
+    assert_eq!(faces.len(), 25);
+    for face in &faces {
+        Ani::load(&CONTENT, &face.ani).unwrap_or_else(|e| panic!("{face:?}: {e:#}"));
+    }
+    let lessons = Lessons::load(&CONTENT).unwrap();
+    for (n, step) in &lessons.steps {
+        println!("{n} {} low={} {:?}", step.title, step.low, step.lines(5).first());
+        assert!(!step.title.is_empty() && !step.lines(0).is_empty() && matches!(step.words.len(), 1 | 6), "{n}: {step:?}");
+    }
+    println!("{:?}\n{:?}", lessons.loading, lessons.tips.len());
+    assert!(lessons.steps.len() >= 36 && lessons.book.len() == 22 && lessons.tips.len() >= 20 && lessons.loading.len() == 12);
+    assert_eq!((lessons.rate, lessons.most_level, lessons.ms), (5, 10, 5000.0));
+
+    let manners = Manners::load(&CONTENT).unwrap();
+    assert!(["Winner", "Magma", "Seria2"].iter().all(|n| manners.allows(n)));
+    assert!(!["GM", "g_m", "Ne-xon", "iamnexon"].iter().any(|n| manners.allows(n)));
+    assert_eq!(manners.clean("Well, Damn that Goblin"), "Well, #$%^& that Goblin");
+
+    // One for each awakening skill there is.
+    let all = CutIn::all(&CONTENT).unwrap();
+    println!("{} cut-ins", all.len());
+    assert!(all.len() >= 20 && !all.contains_key(&(0, 73)));
+    for (skill, one) in &all {
+        Ani::load(&CONTENT, &one.ani).unwrap_or_else(|e| panic!("{skill:?}: {e:#}"));
+        assert!(one.turns && one.at(500.0) == Some([-5.0, 480.0]), "{skill:?}");
+    }
+    let shown = |text: &str| Emoticon::in_text(&faces, text).map(|e| e.ani.trim_start_matches("common/emoticon/"));
+    assert_eq!(shown("well /LOL that was"), Some("lol.ani"));
+    assert_eq!([shown("/bye"), shown("/puke"), shown("/..."), shown("bye")], [Some("bye.ani"), Some("overeat.ani"), Some("think.ani"), None]);
+}
+
+#[test]
 fn stat_tables_read() {
     let t = Tables::load(&CONTENT).unwrap();
     let goblin = t.monster(1);
@@ -335,14 +380,14 @@ fn monsters_and_objects_carry_their_scripts() {
 
 #[test]
 fn usable_items_shops_and_prices() {
-    check(".stk", |p| Stackable::load(&CONTENT, p));
+    check(".stk", |p| Stackable::load(&CONTENT, 0, p));
     check(".shp", |p| Shop::load(&CONTENT, p));
     let list = CONTENT.list("stackable/stackable.usa.lst").unwrap();
-    let item = |index: i32| Stackable::load(&CONTENT, &list[&index]).unwrap();
+    let item = |index: i32| Stackable::load(&CONTENT, index, &list[&index]).unwrap();
 
     let haste = item(1006);
     let changes = vec![("move speed".to_owned(), false, 150.0), ("attack speed".to_owned(), false, 150.0)];
-    assert_eq!(haste.effects, [(Effect::Change { changes, ms: 20000.0 }, false)]);
+    assert_eq!(haste.effects, [(Effect::Change { changes, ms: 20000.0, most: 1 }, false)]);
     assert_eq!((haste.price, haste.value, haste.cooldown_ms, haste.cooldown_group), (2000, 200, 10000.0, 10));
     let stone = item(6003);
     assert!(matches!(&stone.effects[..], [(Effect::Throw { object: 50606, motion: 1, .. }, false)]), "{:?}", stone.effects);
@@ -416,7 +461,7 @@ fn quests_and_the_story() {
     }
     println!("{} things wrong: {wrong:?}", wrong.len());
     let offered = quests.values().filter(|q| !q.withdrawn && !q.event);
-    println!("{} quests offered, {} for creatures", offered.clone().count(), offered.filter(|q| q.for_creature).count());
+    println!("{} quests offered, {} for creatures", offered.clone().count(), offered.filter(|q| q.creature.is_some()).count());
 
     let q = &quests[&7];
     assert_eq!((&q.after, q.giver, q.levels.0), (&vec![vec![6], vec![114]], 2, 12));
@@ -433,4 +478,41 @@ fn quests_and_the_story() {
     let story = Episode::list(&CONTENT).unwrap();
     println!("{:?}", story.iter().map(|e| format!("{}-{} {} {}", e.number, e.part, e.name, e.quests.len())).collect::<Vec<_>>());
     assert_eq!((story[0].number, &story[0].quests), (1, &vec![101, 102, 103, 4301]));
+}
+
+#[test]
+fn fighters_of_the_computer_read() {
+    let list = fighter_list(&CONTENT).unwrap();
+    let (mut unknown, mut empty) = (BTreeMap::<String, usize>::new(), Vec::new());
+    for (index, file) in &list {
+        let f = Fighter::load(&CONTENT, file).unwrap_or_else(|e| panic!("{index} {file}: {e:#}"));
+        assert!(!f.name.is_empty() && f.level > 0 && !f.keys.is_empty(), "{index} {file}");
+        for difficulty in 0..4 {
+            let minds = f.minds(&CONTENT, difficulty).unwrap();
+            for what in unanswered(&minds) {
+                *unknown.entry(what).or_default() += 1;
+            }
+            if minds.action.nodes.is_empty() {
+                empty.push((*index, difficulty));
+            }
+        }
+        empty.extend(f.keys.iter().filter(|k| k.steps.is_empty()).map(|_| (*index, 9)));
+    }
+    println!("{} fighters; not understood: {unknown:#?}; nothing in: {empty:?}", list.len());
+    assert!(list.len() > 100);
+
+    // GSD, who helps in some dungeons.
+    let gsd = Fighter::load(&CONTENT, list.values().find(|f| f.ends_with("/gsd.aic")).unwrap()).unwrap();
+    assert_eq!((gsd.job, gsd.grow_type, gsd.level), (0, 4, 84));
+    let guard = &gsd.keys[gsd.keys_named("auto_guard").unwrap()];
+    assert!(matches!(guard.steps[1], KeyStep::Press { key: Key::Direct(3), until: Until::Time(_), .. }), "{guard:?}");
+
+    let maps = CONTENT.list("map/map.usa.lst").unwrap();
+    let maps: Vec<Map> = maps.values().filter_map(|p| Map::load(&CONTENT, p).ok()).collect();
+    let all: Vec<&MapFighter> = maps.iter().flat_map(|m| &m.fighters).collect();
+    println!("{} stand in maps, {} as friends, {} as bosses", all.len(), all.iter().filter(|f| f.friend).count(),
+        all.iter().filter(|f| f.boss).count());
+    let strangers: Vec<i32> = all.iter().map(|f| f.index).filter(|i| !list.contains_key(i)).collect();
+    println!("not in the list: {strangers:?}");
+    assert!(all.len() > 60);
 }

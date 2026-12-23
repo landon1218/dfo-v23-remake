@@ -3,6 +3,7 @@
 
 use crate::{
     code::{Program, Programs},
+    fighters::{Role, Wardrobe},
     guns::GunKit,
     rules::Stats,
     status::Status,
@@ -10,7 +11,7 @@ use crate::{
 use anyhow::{Context, Result};
 use dfo_data::{
     Action, Ani, AttackInfo, Box3, Character, Command, Content, DamageType, Deed, Difficulty, Element, EquipLayer,
-    Equipment, Leap, Looks, Minds, Monster, Object, Particle, Powers, Skill, TARGETING, Tables, Throw, Voices,
+    Equipment, Leap, List, Looks, Minds, Monster, Object, Particle, Powers, Skill, TARGETING, Tables, Throw, Voices,
     WeaponHit, normalize_job,
 };
 use dfo_formats::{Script, Token};
@@ -18,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap},
     hash::Hash,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 /// Which animation plays. The client and server agree on these, and a skill
@@ -248,6 +249,9 @@ pub struct Body {
     pub attacks: HashMap<Motion, Arc<AttackInfo>>,
     /// Attacks that programs switch to.
     pub etc_attacks: Vec<Option<Arc<AttackInfo>>>,
+    /// A monster's or object's `[int data]`, for its program, and the levels its kind can have.
+    pub numbers: Vec<i32>,
+    pub levels: [u32; 2],
     /// The kind of weapon in hand, as its class counts them.
     pub weapon: Option<u32>,
     /// What an object does, if that was code.
@@ -272,8 +276,12 @@ pub struct Body {
     /// Frames of `down`: falling, on the ground.
     pub down_frames: [usize; 2],
     pub stats: Stats,
-    /// Monsters only.
+    /// Those that think for themselves.
     pub habits: Option<Habits>,
+    /// Who it is, for player characters the computer plays.
+    pub role: Option<Arc<Role>>,
+    /// What a monster says, in the order of its file. Its program says when.
+    pub lines: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -312,10 +320,10 @@ pub struct Choice {
     pub area: Option<[f32; 8]>,
 }
 
-type Cache<K, V> = Mutex<HashMap<K, Arc<V>>>;
+pub(crate) type Cache<K, V> = Mutex<HashMap<K, Arc<V>>>;
 
 /// Keep what was loaded. Two threads may load the same thing once each; that is harmless.
-fn cached<K: Eq + Hash, V>(cache: &Cache<K, V>, key: K, load: impl FnOnce() -> Result<V>) -> Result<Arc<V>> {
+pub(crate) fn cached<K: Eq + Hash, V>(cache: &Cache<K, V>, key: K, load: impl FnOnce() -> Result<V>) -> Result<Arc<V>> {
     if let Some(found) = cache.lock().expect("loading never panics").get(&key) {
         return Ok(found.clone());
     }
@@ -339,11 +347,14 @@ fn tuned(content: &Content) -> HashMap<String, f32> {
 pub struct Library {
     pub content: Arc<Content>,
     pub tables: Tables,
-    pub monsters: dfo_data::List,
-    pub objects: dfo_data::List,
-    pub characters: dfo_data::List,
+    pub monsters: List,
+    pub objects: List,
+    pub characters: List,
+    /// Those the computer plays.
+    pub fighters: List,
+    pub(crate) wardrobe: OnceLock<Wardrobe>,
     voices: HashMap<i32, Voices>,
-    bodies: Cache<(Sort, i32, u32, usize), Body>,
+    pub(crate) bodies: Cache<(Sort, i32, u32, usize), Body>,
     minds: Cache<(i32, usize), Minds>,
     particles: Cache<String, Particle>,
     skills: Cache<String, Skill>,
@@ -358,8 +369,14 @@ impl Library {
         Ok(Self {
             tables: Tables::load(&content)?,
             monsters: content.list("monster/monster.usa.lst")?,
-            objects: content.list("passiveobject/passiveobject.usa.lst")?,
+            objects: {
+                let mut objects = content.list("passiveobject/passiveobject.usa.lst")?;
+                dfo_data::add_performers(&content, &mut objects);
+                objects
+            },
             characters: content.list("character/character.usa.lst")?,
+            fighters: dfo_data::fighter_list(&content).unwrap_or_default(),
+            wardrobe: OnceLock::new(),
             voices: Voices::of_monsters(&content),
             bodies: Cache::default(),
             minds: Cache::default(),
@@ -384,9 +401,9 @@ impl Library {
                 clips.insert(motion, Clip::new(&Ani::load(&self.content, file)?));
             }
         }
-        // A weapon's swing carries the attack boxes; take them from one layer
+        // The arms carry the attack boxes; take them from one layer
         // only, since front and back layers repeat the same box.
-        for (layer, _) in worn.iter().filter(|(_, weapon)| *weapon) {
+        for (layer, _) in worn.iter().filter(|(_, arms)| *arms) {
             for (motion, file) in motion_files(&layer.motions, &layer.attack_motions, &layer.etc_motions) {
                 let Some(clip) = clips.get_mut(&motion).filter(|_| self.content.exists(file)) else { continue };
                 let swing = Ani::load(&self.content, file)?;
@@ -446,6 +463,18 @@ impl Library {
     }
 
     pub fn player(&self, job: i32, grow_type: usize, level: u32, worn: &[Equipment]) -> Result<Body> {
+        self.character(job, grow_type, level, worn, &|_| {})
+    }
+
+    /// `change` gets at what the level gives, before gear adds to it.
+    pub(crate) fn character(
+        &self,
+        job: i32,
+        grow_type: usize,
+        level: u32,
+        worn: &[Equipment],
+        change: &dyn Fn(&mut dfo_data::Stats),
+    ) -> Result<Body> {
         let file = self.characters.get(&job).with_context(|| format!("no character class {job}"))?;
         let c = Character::load(&self.content, file)?;
         let layers: Vec<_> =
@@ -459,11 +488,14 @@ impl Library {
         c.attacks.iter().enumerate().for_each(|(i, f)| add(Motion::Attack(i as u8), f));
 
         let mut s = c.stats_at(level, grow_type);
+        change(&mut s);
         worn.iter().for_each(|e| s.add_scaled(&e.stats, 1.0));
         let powers = Powers::of(worn);
         s.add_scaled(&powers.stats, 1.0);
         let get = |stat: &str| s.get(stat) as f32;
         let weapon = worn.iter().find(|e| e.slot == "weapon");
+        let [counts, slows] = self.tables.burden;
+        let burden = (worn.iter().map(|e| e.weight).sum::<f64>() / 1000.0 * counts * slows) as f32;
         let swing = |stat: &str| {
             weapon.and_then(|w| w.ranges.get(stat)).map_or((0.0, 0.0), |&(low, high)| (low as f32, high as f32))
         };
@@ -492,7 +524,7 @@ impl Library {
             resistance: ["fire", "water", "dark", "light"].map(|e| get(&format!("{e} resistance")) + all),
             tolerance: Status::ALL
                 .map(|(_, name)| get(&format!("{name} resistance")) + get("all activestatus resistance")),
-            move_speed: get("move speed"),
+            move_speed: get("move speed") - burden,
             attack_speed: get("attack speed"),
             cast_speed: get("cast speed"),
             hit_recovery: get("hit recovery"),
@@ -569,11 +601,18 @@ impl Library {
         };
         // `icewave1` to `icewave6` can share `icewave`.
         let stem = file.trim_end_matches(".obj");
+        // What creatures do is in one folder: `faras.rhai` and `faras_over.rhai`.
+        let performed = stem.split_once(".cre#").map(|(file, skill)| {
+            let name = file.rsplit('/').next().unwrap_or(file);
+            format!("creature/{name}{}", if skill == "overskill" { "_over" } else { "" })
+        });
+        let stem = performed.as_deref().unwrap_or(stem);
         let program = [stem, stem.trim_end_matches(|c: char| c.is_ascii_digit())]
             .iter()
             .find_map(|s| self.programs.get(&self.content, &format!("remake/{s}.rhai")));
         let mut body = Body {
             etc_attacks: o.etc_attacks.iter().map(|f| self.attack(f)).collect(),
+            numbers: o.numbers.clone(),
             program,
             name: o.name.clone(),
             sort: Sort::Object,
@@ -592,13 +631,16 @@ impl Library {
         let file = self.monsters.get(&index).with_context(|| format!("no monster {index}"))?;
         let m = Monster::load(&self.content, file)?;
         let mut layers = Vec::new();
-        for item in &m.equipment {
+        for (item, _) in &m.equipment {
             let path = format!("equipment/{item}");
             if self.content.exists(&path) {
                 let item = Equipment::load(&self.content, &path)?;
                 layers.extend(item.layers.into_iter().map(|l| (l, item.slot == "weapon")));
             }
         }
+        // Some strike with an arm that isn't called a weapon.
+        layers.sort_by_key(|(_, weapon)| !weapon);
+        layers.iter_mut().for_each(|(_, arms)| *arms = true);
         let clips = self.clips(motion_files(&m.motions, &m.attack_motions, &m.etc_motions), &layers)?;
         let attacks: HashMap<_, _> = m
             .attacks
@@ -608,15 +650,20 @@ impl Library {
             .collect();
         let hard: &Difficulty = &self.tables.difficulty[difficulty.min(3)];
         let scripts = monster_scripts(&m);
+        let program = self.programs.get(&self.content, &format!("remake/{}.rhai", file.trim_end_matches(".mob")));
         let attacks_by_script = |i: usize| scripts.contains_key(&Motion::Attack(i as u8));
         let usable = (0..m.attack_motions.len()).filter_map(|i| {
             let motion = Motion::Attack(i as u8);
             let can_hit = clips.get(&motion)?.frames.iter().any(|f| !f.hits.is_empty());
             let row = m.attack_kinds.get(i);
+            // The program does these when it sees fit.
+            if program.is_some() && row.and_then(|row| row.get(3)) == Some(&0.0) {
+                return None;
+            }
             let weight = row.and_then(|row| row.first()).copied().unwrap_or(1.0) as f32;
             let area = row.and_then(|row| row.get(4..12)).map(|r| std::array::from_fn(|i| r[i] as f32));
             let throws = m.throws.iter().any(|t| t.attack == i);
-            let works = attacks_by_script(i) || throws || (can_hit && attacks.contains_key(&motion));
+            let works = program.is_some() || attacks_by_script(i) || throws || (can_hit && attacks.contains_key(&motion));
             works.then_some(Choice { attack: i as u8, weight, area })
         });
         let files = m.minds.get(difficulty.min(m.minds.len().saturating_sub(1)));
@@ -651,8 +698,13 @@ impl Library {
             floats: m.floating_height,
             alarm: self.voices.get(&index).and_then(|v| v.get("find")).map(str::to_owned),
             attacks,
+            etc_attacks: m.etc_attacks.iter().map(|f| self.attack(f)).collect(),
+            numbers: m.numbers.clone(),
+            levels: m.level,
             stats: self.monster_stats(&m, level, hard),
             habits: Some(habits),
+            lines: m.lines.iter().map(|(_, line, _)| line.clone()).collect(),
+            program,
             ..Body::with_clips(clips)
         };
         if let Some([_, falling, _, _, lying]) = m.lie_frames {

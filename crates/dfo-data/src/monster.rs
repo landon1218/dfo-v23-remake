@@ -102,7 +102,10 @@ pub struct Monster {
     pub etc_motions: Vec<Option<String>>,
     pub attacks: Vec<Option<String>>,
     pub etc_attacks: Vec<Option<String>>,
-    pub equipment: Vec<String>,
+    /// `[int data]`, which only code gives a meaning.
+    pub numbers: Vec<i32>,
+    /// Pieces of its picture, with the numbers that fill the holes in the names of their images.
+    pub equipment: Vec<(String, Vec<u32>)>,
 }
 
 /// Files of the trees that answer what to do after an event, where to go,
@@ -162,6 +165,35 @@ pub struct Leap {
     pub speed: f32,
     /// Farthest it goes sideways and in depth.
     pub limit: [f32; 2],
+}
+
+/// What a monster wears whose own file doesn't say: `remake/monster/gear.etc` lists monsters, then their gear.
+fn worn_by(content: &Content, file: &str) -> Vec<(String, Vec<u32>)> {
+    let script = content.script("remake/monster/gear.etc").unwrap_or_default();
+    let mut out: Vec<(String, Vec<u32>)> = Vec::new();
+    let (mut mine, mut listing) = (false, false);
+    for token in script.block("gear").unwrap_or_default() {
+        match (token.as_str(), token.as_i64()) {
+            (Some(name), _) if name.ends_with(".mob") => {
+                // After the gear of others comes the next group.
+                mine = (mine && listing) || name.eq_ignore_ascii_case(file);
+                listing = true;
+            }
+            (Some(name), _) => {
+                listing = false;
+                if mine {
+                    out.push((normalize_path(name), Vec::new()));
+                }
+            }
+            (None, Some(n)) if mine => {
+                if let Some((_, numbers)) = out.last_mut() {
+                    numbers.push(n as u32);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// These sections name their values with strings rather than tags.
@@ -309,7 +341,13 @@ impl Monster {
             s.block(tag).unwrap_or_default().iter().filter_map(|t| Some(t.as_i64()? as i32)).collect()
         };
         let drops = |tag: &str| whole(tag).chunks_exact(2).map(|p| (p[0], p[1])).collect();
-        let equipment = s.block("equipment").unwrap_or_default();
+        // The Exodus Golem's list opens twice and never closes.
+        let equipment = s.block("equipment").or_else(|| s.get("equipment")).unwrap_or_default();
+        let equipment: Vec<_> = equipment.iter().filter_map(Token::as_str).collect();
+        let equipment = match equipment.is_empty() {
+            true => worn_by(content, file),
+            false => equipment.into_iter().map(|e| (normalize_path(e), Vec::new())).collect(),
+        };
         Ok(Self {
             name: content.tag_text(&s, "name"),
             width: pair("width").unwrap_or([40.0, 10.0]).map(|v| v as f32),
@@ -363,7 +401,8 @@ impl Monster {
             etc_motions,
             attacks,
             etc_attacks: paths(&s, file, "etc attack info"),
-            equipment: equipment.iter().filter_map(Token::as_str).map(normalize_path).collect(),
+            numbers: whole("int data"),
+            equipment,
         })
     }
 

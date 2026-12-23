@@ -20,6 +20,24 @@ pub struct EquipLayer {
     pub etc_motions: Vec<Option<String>>,
 }
 
+/// One of the ways to buy a piece of clothing.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Plan {
+    /// 0 is for good.
+    pub days: u32,
+    pub gold: i64,
+    pub cash: u32,
+    /// Letters of the emblems it takes.
+    pub sockets: Vec<char>,
+}
+
+/// One of the abilities to choose from: a stat, or levels of a skill.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Choice {
+    Stat(String, f64),
+    Skill { job: String, skill: u16, levels: i32 },
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Equipment {
     pub name: String,
@@ -75,6 +93,80 @@ pub struct Equipment {
     pub set_name: String,
     /// What the set does, in words.
     pub set_explain: String,
+    /// Of clothing.
+    pub plans: Vec<Plan>,
+    pub choices: Vec<Choice>,
+}
+
+/// The names clothing uses for stats, and ours.
+const CHOICES: &[(&str, &str)] = &[
+    ("physical_attack", "physical attack"),
+    ("magical_attack", "magical attack"),
+    ("physical_defense", "physical defense"),
+    ("magical_defense", "magical defense"),
+    ("hp_regenrate", "hp regen speed"),
+    ("mp_regenrate", "mp regen speed"),
+    ("cast_speed", "cast speed"),
+    ("attack_speed", "attack speed"),
+    ("move_speed", "move speed"),
+    ("jump_power", "jump power"),
+    ("hit_recovery", "hit recovery"),
+    ("hp max", "hp max"),
+    ("mp max", "mp max"),
+    ("equipment_physical_defense", "equipment physical defense"),
+    ("equipment_magical_defense", "equipment magical defense"),
+    ("element_tolerance_fire", "fire resistance"),
+    ("element_tolerance_water", "water resistance"),
+    ("element_tolerance_dark", "dark resistance"),
+    ("element_tolerance_light", "light resistance"),
+    ("activestatus_tolerance_all", "all activestatus resistance"),
+    ("activestatus_tolerance_stuck", "stuck resistance"),
+    ("inventory_max_weight", "inventory limit"),
+    ("physical absolute defense", "physical damage cut"),
+    ("magical absolute defense", "magical damage cut"),
+    ("stuck on attack", "stuck"),
+];
+
+fn plans(s: &Script) -> Vec<Plan> {
+    let mut rest = s.block("avatar type select").unwrap_or_default();
+    let mut out = Vec::new();
+    while let [days, gold, _, cash, sockets, after @ ..] = rest {
+        let number = |t: &Token| t.as_i64().unwrap_or(0).max(0);
+        let (names, after) = after.split_at((number(sockets) as usize).min(after.len()));
+        let letter = |t: &Token| crate::name(t)?.to_uppercase().chars().next();
+        out.push(Plan {
+            days: number(days) as u32,
+            gold: number(gold),
+            cash: number(cash) as u32,
+            sockets: names.iter().filter_map(letter).collect(),
+        });
+        rest = after;
+    }
+    out
+}
+
+fn choices(s: &Script) -> Vec<Choice> {
+    let mut rest = s.block("avatar select ability").unwrap_or_default();
+    let mut out = Vec::new();
+    while let Some(what) = rest.first() {
+        let Some(what) = crate::name(what) else {
+            rest = &rest[1..];
+            continue;
+        };
+        let (Some(second), Some(third)) = (rest.get(1), rest.get(2)) else { break };
+        if what == "skill_level" {
+            let levels = rest.get(3).and_then(Token::as_i64).unwrap_or(1) as i32;
+            let skill = third.as_i64().unwrap_or(0) as u16;
+            out.extend(crate::name(second).map(|job| Choice::Skill { job, skill, levels }));
+            rest = rest.get(4..).unwrap_or_default();
+        } else {
+            let sign = if second.as_str() == Some("-") { -1.0 } else { 1.0 };
+            let known = CHOICES.iter().find(|(theirs, _)| *theirs == what).map(|(_, ours)| (*ours).to_owned());
+            out.push(Choice::Stat(known.unwrap_or(what), sign * third.as_f64().unwrap_or(0.0)));
+            rest = &rest[3..];
+        }
+    }
+    out
 }
 
 pub(crate) fn image(s: &Script, tag: &str) -> Option<(String, u32)> {
@@ -84,6 +176,37 @@ pub(crate) fn image(s: &Script, tag: &str) -> Option<(String, u32)> {
 }
 
 impl Equipment {
+    /// Give it the numbers of a piece this good, from 0 to 100. Files say the best first, then the worst.
+    pub fn at_quality(&mut self, quality: u8) {
+        for (stat, (best, worst)) in &mut self.ranges {
+            let value = (*worst + (*best - *worst) * f64::from(quality.min(100)) / 100.0).round();
+            if let Some(sum) = self.stats.0.get_mut(stat) {
+                *sum += value - *best;
+            }
+            (*best, *worst) = (value, value);
+        }
+    }
+
+    /// What one of the ways to buy it costs, as a share of having it for good. 0 is the usual way.
+    pub fn plan(&self, plan: u8) -> Option<(&Plan, f32)> {
+        let cost = |p: &Plan| if p.cash > 0 { p.cash as f32 } else { p.gold as f32 };
+        let whole = self.plans.iter().find(|p| p.days == 0).or(self.plans.last())?;
+        let chosen = match usize::from(plan).checked_sub(1) {
+            Some(i) => self.plans.get(i)?,
+            None => whole,
+        };
+        Some((chosen, if cost(whole) > 0.0 { cost(chosen) / cost(whole) } else { 1.0 }))
+    }
+
+    /// Give it the ability its owner has chosen, counted from 1.
+    pub fn choose(&mut self, option: u8) {
+        match usize::from(option).checked_sub(1).and_then(|i| self.choices.get(i)) {
+            Some(Choice::Stat(stat, n)) => *self.stats.0.entry(stat.clone()).or_default() += n,
+            Some(Choice::Skill { job, skill, levels }) => self.powers.levels.push((job.clone(), *skill, *levels)),
+            None => {}
+        }
+    }
+
     /// What a class shows of it.
     pub fn layers_for(&self, job: &str) -> impl Iterator<Item = &EquipLayer> {
         let job = crate::normalize_job(job);
@@ -139,6 +262,8 @@ impl Equipment {
             becomes: s.i64("output index").map(|n| n as i32),
             set_of: s.i64("set item master").map(|n| n as i32),
             set_name: content.tag_text(&s, "set name"),
+            plans: plans(&s),
+            choices: choices(&s),
             set_explain: texts(&["fullset explain", "fullset basic explain", "fullset detail explain"]),
             string_data: s.get("string data").unwrap_or_default().iter().filter_map(Token::as_str).map(str::to_owned).collect(),
         })
@@ -222,5 +347,27 @@ mod tests {
         assert_eq!(fill_image_name("sm_body%04d.img", &[0, 13]), "sm_body0013.img");
         assert_eq!(fill_image_name("plain.img", &[1]), "plain.img");
         assert_eq!(fill_image_name("100%.img", &[1]), "100%.img");
+    }
+
+    #[test]
+    fn reads_what_clothing_offers() {
+        let text = "[avatar type select]\n7 0 0 1000 0\n0 0 0 4500 2 `[D socket]` `[D socket]`\n[/avatar type select]
+            [avatar select ability]\n`[HP MAX]` `+` 110\n`[SKILL_LEVEL]` `[mage]` 39 1\n[/avatar select ability]";
+        let s = Script::parse(text);
+        let plans = plans(&s);
+        assert_eq!((plans[0].days, plans[0].cash, plans[1].cash), (7, 1000, 4500));
+        assert_eq!(plans[1].sockets, ['D', 'D']);
+        let skill = Choice::Skill { job: "mage".into(), skill: 39, levels: 1 };
+        assert_eq!(choices(&s), [Choice::Stat("hp max".into(), 110.0), skill]);
+    }
+
+    #[test]
+    fn quality_lies_between_the_two_numbers() {
+        let ranges = BTreeMap::from([("equipment physical attack".to_owned(), (64.0, 44.0))]);
+        let mut e = Equipment { ranges, ..Equipment::default() };
+        e.stats.0.insert("equipment physical attack".into(), 64.0);
+        e.at_quality(50);
+        assert_eq!(e.stats.0["equipment physical attack"], 54.0);
+        assert_eq!(e.ranges["equipment physical attack"], (54.0, 54.0));
     }
 }

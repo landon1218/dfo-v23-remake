@@ -2,8 +2,8 @@
 
 use anyhow::{Context, Result};
 use dfo_data::{
-    Action, Ani, AudioTags, Character, Content, Creature, Dungeon, Episode, Equipment, Goods, GoodsList, GraphicEffect, List,
-    Monster, Npc, Object, Particle, Prices, Quest, QuestRules, RegionMap, Shop, Skill, Tables, Town, Upgrades, Voices, WorldMap, fill_image_name, normalize_job,
+    Action, Amplify, Ani, AudioTags, CashShop, Character, Content, Creature, CutIn, Lessons, Raising, Dungeon, Emoticon, Episode, Equipment, Goods, GoodsList, GraphicEffect, GuildRules, List,
+    Monster, Npc, Object, Particle, Prices, Quest, QuestRules, RegionMap, Reseal, Shine, Shop, Skill, Tables, Town, Upgrades, Voices, WorldMap, fill_image_name, normalize_job,
     quest_list,
 };
 use dfo_formats::{Packs, Script};
@@ -65,6 +65,7 @@ struct Layer {
     order: i32,
     files: HashMap<Motion, String>,
     numbers: Vec<u32>,
+    weapon: bool,
 }
 
 /// One animation to draw for a motion.
@@ -73,6 +74,7 @@ pub struct Part<'a> {
     pub ani: Rc<Ani>,
     pub numbers: &'a [u32],
     pub offset: [f32; 2],
+    pub weapon: bool,
 }
 
 /// What is left of a monster when it falls.
@@ -87,6 +89,8 @@ pub struct Corpse {
 #[derive(Default)]
 pub struct Costume {
     layers: Vec<Layer>,
+    /// Where the bare body comes among them.
+    body: i32,
     pub weapon_sounds: Vec<String>,
     /// Pictures that a script adds to a motion: file, offset and order.
     added: HashMap<Motion, Vec<(String, [f32; 2], i32)>>,
@@ -99,13 +103,17 @@ pub struct Costume {
     /// What kinds of monster it is, as pictures of `category.img`.
     pub kinds: Vec<u32>,
     pub layer: Option<dfo_data::Layer>,
+    /// The light around a reinforced weapon.
+    pub shine: Option<Shine>,
     /// Goes along with whoever wears this.
     pub creature: Option<Rc<Creature>>,
 }
 
-/// The bare body's place among the layers. Read off the original's numbers:
+/// A player's bare body among the layers. Read off the original's numbers:
 /// "back" parts are below 1000 and "front" parts above.
 pub const BODY_ORDER: i32 = 1000;
+/// The same of a monster: an expeller's legs are at -200 and his head at 200.
+const MONSTER_BODY_ORDER: i32 = 0;
 
 /// Kinds of monster that have a picture, in the original's order.
 const KINDS: [(&str, u32); 10] = [
@@ -133,6 +141,9 @@ pub struct Assets {
     shops: BTreeMap<i32, Shop>,
     pub prices: Prices,
     pub upgrades: Upgrades,
+    pub amplify: Amplify,
+    pub reseal: Reseal,
+    pub cash: CashShop,
     quest_files: List,
     pub quest_rules: QuestRules,
     pub episodes: Vec<Episode>,
@@ -147,7 +158,15 @@ pub struct Assets {
     towns: List,
     creature_files: List,
     creatures: Cache<i32, Creature>,
+    pub raising: Raising,
     /// By monster number.
+    /// How weapons shine from +1 on.
+    shines: Vec<Shine>,
+    pub emoticons: Vec<Emoticon>,
+    pub lessons: Lessons,
+    /// What slides in for awakening skills, by class and skill.
+    pub cut_ins: BTreeMap<(i32, u16), CutIn>,
+    pub guild_price: i64,
     voices: HashMap<i32, Voices>,
     pictures: Cache<(String, u32, Ink), Picture>,
     particles: Cache<String, Arc<Particle>>,
@@ -160,7 +179,6 @@ pub struct Assets {
     quests: Cache<i32, Quest>,
     scripts: Cache<String, Script>,
     nx_avatar_cache: RefCell<HashMap<(i32, String), Vec<i32>>>,
-    nx_item_cache: RefCell<Option<Vec<i32>>>,
     nx_creature_cache: RefCell<Option<Vec<i32>>>,
 }
 
@@ -173,16 +191,20 @@ fn shops(content: &Content) -> Result<BTreeMap<i32, Shop>> {
 impl Assets {
     pub fn open(client: PathBuf, mods: Vec<PathBuf>) -> Result<Self> {
         let content = Arc::new(Content::open(&client, mods)?);
+        let goods = GoodsList::load(&content)?;
         Ok(Self {
             sprites: Packs::sprites(&client)?,
             sounds: Packs::sounds(&client)?,
             tags: AudioTags::load(&client)?,
             characters: content.list("character/character.usa.lst")?,
             monsters: content.list("monster/monster.usa.lst")?,
-            goods: GoodsList::load(&content)?,
+            cash: CashShop::load(&content, &goods)?,
+            goods,
             shops: shops(&content)?,
             prices: Prices::load(&content)?,
             upgrades: Upgrades::load(&content)?,
+            amplify: Amplify::load(&content)?,
+            reseal: Reseal::load(&content)?,
             quest_files: quest_list(&content)?,
             quest_rules: QuestRules::load(&content)?,
             episodes: Episode::list(&content)?,
@@ -190,13 +212,23 @@ impl Assets {
             portraits: dfo_data::portraits(&content),
             fighters: content.list("aicharacter/aicharacter.usa.lst")?,
             npcs: content.list("npc/npc.usa.lst")?,
-            objects: content.list("passiveobject/passiveobject.usa.lst")?,
+            objects: {
+                let mut objects = content.list("passiveobject/passiveobject.usa.lst")?;
+                dfo_data::add_performers(&content, &mut objects);
+                objects
+            },
             dungeons: content.list("dungeon/dungeon.usa.lst")?,
             world_maps: content.list("worldmap/worldmap.usa.lst")?,
             towns: content.list("town/town.usa.lst")?,
             creature_files: content.list("creature/creature.usa.lst")?,
             creatures: Cache::new(),
+            raising: Raising::load(&content)?,
             voices: Voices::of_monsters(&content),
+            shines: Shine::all(&content)?,
+            emoticons: Emoticon::all(&content)?,
+            cut_ins: CutIn::all(&content)?,
+            lessons: Lessons::load(&content)?,
+            guild_price: GuildRules::load(&content)?.price,
             pictures: Cache::new(),
             particles: Cache::new(),
             anis: Cache::new(),
@@ -208,7 +240,6 @@ impl Assets {
             quests: Cache::new(),
             scripts: Cache::new(),
             nx_avatar_cache: RefCell::new(HashMap::new()),
-            nx_item_cache: RefCell::new(None),
             nx_creature_cache: RefCell::new(None),
             client,
             content,
@@ -308,17 +339,6 @@ impl Assets {
         out.retain(|i| self.goods.equipment.get(i).is_some_and(|p| p.starts_with(&folder)));
         out.retain(|i| self.gear(*i).is_some_and(|e| e.slot == slot && e.icon.is_some() && !e.name.trim().is_empty()));
         self.nx_avatar_cache.borrow_mut().insert(key, out.clone());
-        out
-    }
-
-    /// The consumables that do something here.
-    pub fn nx_cash_items(&self) -> Vec<i32> {
-        if let Some(cached) = self.nx_item_cache.borrow().as_ref() {
-            return cached.clone();
-        }
-        let mut out = self.sold("item", 9);
-        out.retain(|i| matches!(self.item(*i).as_deref(), Some(Goods::Stackable(s)) if !s.effects.is_empty()));
-        *self.nx_item_cache.borrow_mut() = Some(out.clone());
         out
     }
 
@@ -439,14 +459,21 @@ impl Assets {
     pub fn costume(&self, look: &Look) -> Option<Rc<Costume>> {
         let key = format!("{look:?}");
         self.costumes.get(&key, &|| key.clone(), || match look {
-            Look::Player { job, worn } => self.dress(*job, worn),
+            Look::Player { job, worn, shine } | Look::Fighter { job, worn, shine, .. } => self.dress(*job, worn, *shine),
             Look::Monster { index, .. } => {
                 let m = Monster::load(&self.content, self.monsters.get(index).context("not in the list")?)?;
                 let mut files = motions(motion_files(&m.motions, &m.attack_motions, &m.etc_motions));
                 let added = self.scripted(&mut files, monster_scripts(&m));
-                let mut layers = vec![Layer { order: BODY_ORDER, files, numbers: Vec::new() }];
-                for item in m.equipment.iter().map(|e| format!("equipment/{e}")).filter(|p| self.content.exists(p)) {
-                    let item = Equipment::load(&self.content, &item)?;
+                let mut layers = vec![Layer { order: MONSTER_BODY_ORDER, files, numbers: Vec::new(), weapon: false }];
+                for (file, numbers) in &m.equipment {
+                    let file = format!("equipment/{file}");
+                    if !self.content.exists(&file) {
+                        continue;
+                    }
+                    let mut item = Equipment::load(&self.content, &file)?;
+                    if !numbers.is_empty() {
+                        item.variation.clone_from(numbers);
+                    }
                     layers.extend(worn_layers(&item, item.layers.iter()));
                 }
                 let weight = m.stat("weight", m.level[0]).unwrap_or(60_000.0) as f32;
@@ -457,8 +484,15 @@ impl Assets {
                     weight,
                     face: m.face.clone(),
                     kinds: KINDS.iter().filter(|(k, _)| m.categories.iter().any(|c| c == k)).map(|k| k.1).collect(),
+                    body: MONSTER_BODY_ORDER,
                     ..Costume::new(layers)
                 })
+            }
+            Look::Npc { index } => {
+                let ani = self.npc(*index).and_then(|n| n.ani).context("has no picture")?;
+                let same = [Motion::Waiting, Motion::Move, Motion::Dash, Motion::SimpleRest, Motion::SimpleMove];
+                let files = motions(same.into_iter().map(|m| (m, ani.as_str())));
+                Ok(Costume::new(vec![Layer { order: BODY_ORDER, files, numbers: Vec::new(), weapon: false }]))
             }
             Look::Object { index } => {
                 let o = Object::load(&self.content, self.objects.get(index).context("not in the list")?)?;
@@ -466,7 +500,7 @@ impl Assets {
                 let etc = etc.filter_map(|(i, f)| Some((Motion::Etc(i as u8), f.as_deref()?)));
                 let mut files = motions(o.ani.as_deref().map(|f| (Motion::Waiting, f)).into_iter().chain(etc));
                 let added = self.scripted(&mut files, object_scripts(&o));
-                let layers = vec![Layer { order: BODY_ORDER, files, numbers: vec![0] }];
+                let layers = vec![Layer { order: BODY_ORDER, files, numbers: vec![0], weapon: false }];
                 Ok(Costume { added, always: o.effects.clone(), layer: Some(o.layer), ..Costume::new(layers) })
             }
         })
@@ -503,7 +537,7 @@ impl Assets {
         self.creatures.get(&species, &|| format!("creature {species}"), || Creature::load(&self.content, file))
     }
 
-    fn dress(&self, job: i32, worn: &[i32]) -> Result<Costume> {
+    fn dress(&self, job: i32, worn: &[i32], shine: u8) -> Result<Costume> {
         let class = self.class(job).context("no such class")?;
         let file = format!("remake/class/{}.cls", normalize_job(&class.job));
         let own = self.script(&file);
@@ -515,7 +549,7 @@ impl Assets {
         }
         let skin = by_slot.get("skin avatar").map(|s| s.variation.clone()).unwrap_or_default();
         let files = motions(motion_files(&class.motions, &class.attack_motions, &class.etc_motions));
-        let mut layers = vec![Layer { order: BODY_ORDER, files, numbers: skin }];
+        let mut layers = vec![Layer { order: BODY_ORDER, files, numbers: skin, weapon: false }];
         layers.extend(by_slot.values().flat_map(|i| worn_layers(i, i.layers_for(&class.job))));
         let weapon = by_slot.get("weapon").map_or(0, |w| w.sub_type as usize);
         Ok(Costume {
@@ -523,6 +557,7 @@ impl Assets {
             voices: own.map(|s| Voices::of_class(&s)).unwrap_or_default(),
             weight: class.initial.get("weight") as f32,
             creature: worn.iter().find_map(|&i| self.creature(i)),
+            shine: self.shines.get(usize::from(shine).min(self.shines.len()).wrapping_sub(1)).cloned(),
             ..Costume::new(layers)
         })
     }
@@ -597,6 +632,7 @@ fn worn_layers<'a>(item: &Equipment, layers: impl Iterator<Item = &'a dfo_data::
         order: l.order,
         files: motions(motion_files(&l.motions, &l.attack_motions, &l.etc_motions)),
         numbers: item.variation.clone(),
+        weapon: item.slot == "weapon",
     };
     layers.map(layer).collect()
 }
@@ -625,19 +661,19 @@ pub fn frame_picture(
 impl Costume {
     fn new(mut layers: Vec<Layer>) -> Self {
         layers.sort_by_key(|l| l.order);
-        Self { layers, ..Self::default() }
+        Self { layers, body: BODY_ORDER, ..Self::default() }
     }
 
     /// Animations of a motion, back to front.
     pub fn parts<'a>(&'a self, assets: &Assets, motion: Motion) -> Vec<Part<'a>> {
         let worn = self.layers.iter().filter_map(|l| {
             let ani = assets.ani(l.files.get(&motion).filter(|f| assets.content.exists(f))?)?;
-            Some(Part { order: l.order, ani, numbers: &l.numbers, offset: [0.0; 2] })
+            Some(Part { order: l.order, ani, numbers: &l.numbers, offset: [0.0; 2], weapon: l.weapon })
         });
         let added = self.added.get(&motion).into_iter().flatten().filter_map(|(file, offset, order)| {
             let ani = assets.ani(Some(file).filter(|f| assets.content.exists(f))?)?;
             // A script counts from its own body.
-            Some(Part { order: BODY_ORDER + order, ani, numbers: &[0], offset: *offset })
+            Some(Part { order: self.body + order, ani, numbers: &[0], offset: *offset, weapon: false })
         });
         let mut parts: Vec<Part<'a>> = worn.chain(added).collect();
         parts.sort_by_key(|p| p.order);
@@ -645,13 +681,17 @@ impl Costume {
     }
 
     pub fn body(&self, assets: &Assets, motion: Motion) -> Option<Rc<Ani>> {
-        let body = self.layers.iter().find(|l| l.order == BODY_ORDER)?;
+        let body = self.bare()?;
         assets.ani(body.files.get(&motion).filter(|f| assets.content.exists(f))?)
     }
 
     /// The body's own picture numbers.
     pub fn numbers(&self) -> &[u32] {
-        self.layers.iter().find(|l| l.order == BODY_ORDER).map_or(&[], |l| &l.numbers)
+        self.bare().map_or(&[], |l| &l.numbers)
+    }
+
+    fn bare(&self) -> Option<&Layer> {
+        self.layers.iter().find(|l| l.order == self.body)
     }
 
     /// How far it reaches above its feet while it stands.
@@ -659,7 +699,7 @@ impl Costume {
         let top = self.body(assets, Motion::Waiting).and_then(|ani| {
             let picture = frame_picture(assets, &ani, 0, self.numbers(), None)?;
             let f = ani.frames.first()?;
-            Some(-(f.pos[1] + picture.offset.y * f.scale[1]))
+            Some(-(f.pos[1] + picture.offset.y) * f.scale[1])
         });
         top.filter(|h| *h > 0.0).unwrap_or(100.0)
     }

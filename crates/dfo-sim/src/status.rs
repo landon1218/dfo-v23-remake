@@ -227,6 +227,21 @@ impl Room {
     }
 
     fn impose(&mut self, by: Option<Id>, to: Id, status: Status, ms: f32, level: f32, power: [f32; 4]) {
+        let mut power = power;
+        let player = |id: Id| self.actors.get(&id).is_some_and(|a| a.sort() == Sort::Player);
+        let hurts = matches!(status, Status::Poison | Status::Burn | Status::Bleeding | Status::Stone);
+        if hurts && by.is_some_and(|by| player(self.origin_of(by))) && player(to) {
+            power[0] *= self.library.as_ref().map_or(1.0, |l| l.tables.ailing_players as f32);
+        }
+        if matches!(status, Status::Poison | Status::Burn | Status::Bleeding | Status::Stone | Status::Lightning)
+            && let Some(e) = by.and_then(|by| self.actors.get(&by)).and_then(|a| a.stats.evened)
+        {
+            power[0] *= e.status;
+            // What spreads of a fire.
+            if status == Status::Burn {
+                power[1] *= e.status;
+            }
+        }
         let new = Ailment {
             status,
             ms,

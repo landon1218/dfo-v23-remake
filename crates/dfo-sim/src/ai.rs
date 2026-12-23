@@ -2,12 +2,15 @@
 //! `.ai` trees; older ones pick an attack by weight whose area holds the target.
 //! The timing and the kinds of movement are the original's (`docs/PARITY.md`).
 
+pub(crate) mod hands;
+
+use self::hands::Hands;
 use crate::{
     actor::{Actor, Control, Id, State},
     body::{Habits, Motion, Sort},
     room::{Event, Ground, Room, Show},
     rules::Rng,
-    script::{NO_SIDE, apart, state_number},
+    script::{CHARACTERS, NO_SIDE, apart, state_number},
 };
 use dfo_data::{Amount, Ask, Compare, Kind, Looks, Node, Side};
 use std::collections::BTreeMap;
@@ -24,6 +27,8 @@ enum Moment {
     Thinking,
     Hit,
     Struck,
+    /// It has just begun a skill (fighters only).
+    Casting,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -46,12 +51,24 @@ pub struct Mind {
     range: [f32; 2],
     range_ms: f32,
     friend: Option<i32>,
+    /// The same among the fighters the computer plays (0 is whoever it belongs to), and among things.
+    fellow: Option<i32>,
+    object: Option<i32>,
+    /// How far around whom it follows it moves: front, back, up, down.
+    bound: Option<[f32; 4]>,
+    /// Whom questions about its party mean.
+    member: Option<Id>,
+    /// Skills whose rest a tree has just cut to this share.
+    hasten: Vec<(u16, f32)>,
     last: f32,
-    last_attack: u8,
+    /// An attack of a monster, or a skill of a fighter.
+    last_attack: u16,
     /// It has seen a target before.
     noticed: bool,
     /// Its health when a tree last asked how much it lost.
     hp_seen: Option<f32>,
+    /// Only for fighters that press keys.
+    hands: Hands,
 }
 
 /// What it can see of the room.
@@ -107,7 +124,7 @@ impl Mind {
             Ask::TargetDistance(how, n) => v.target.is_some_and(|t| how.holds(apart(me, t), *n)),
             Ask::TargetState(n) => v.target.is_some_and(|t| state_number(t) == *n),
             Ask::MyState(n) => state_number(me) == *n,
-            Ask::MyAttack(n) => self.last_attack == *n,
+            Ask::MyAttack(n) => self.last_attack == u16::from(*n),
             Ask::Struck(yes) => (moment == Moment::Struck) == *yes,
             Ask::Hit(yes) => (moment == Moment::Hit) == *yes,
             Ask::Hp(how, n) => share(how, n, me.hp, me.stats.hp_max),
@@ -137,6 +154,7 @@ impl Mind {
                             Some(Kind::Monster) => a.sort() == Sort::Monster,
                             Some(Kind::Character) => a.sort() == Sort::Player,
                             Some(Kind::Object) => a.sort() == Sort::Object,
+                            Some(Kind::Companion) => a.body.role.is_some(),
                             Some(_) => false,
                             None => a.sort() != Sort::Object,
                         }
@@ -152,6 +170,51 @@ impl Mind {
                 self.friend = Some(*index);
                 true
             }
+            Ask::FollowFighter(index) => {
+                self.fellow = Some(*index);
+                fellow(v, *index).is_some()
+            }
+            Ask::FollowObject(index) => {
+                self.object = Some(*index);
+                true
+            }
+            Ask::CanUse(skill) => me.skills.get(skill).is_some_and(|l| me.can_pay(l)),
+            Ask::SkillOn(skill) => {
+                me.buffs.contains_key(skill) || matches!(me.state, State::Skill(now, _) if now == *skill)
+            }
+            Ask::UsedSkill(skill) => matches!(me.state, State::Skill(now, _) if now == *skill),
+            Ask::KeysCooling(name) => {
+                let script = me.body.role.as_ref().and_then(|r| r.who.keys_named(name));
+                script.is_some_and(|n| self.hands.rests(n))
+            }
+            Ask::ItemCooling(key) => me.body.role.as_ref().is_none_or(|r| self.hands.item_rests(r, *key)),
+            Ask::Member(n) => {
+                self.member = member(v, *n);
+                true
+            }
+            Ask::MemberAlive => self.member.and_then(|m| v.all.get(&m)).is_some_and(Actor::alive),
+            Ask::MemberHp(how, n) => {
+                let member = self.member.and_then(|m| v.all.get(&m)).filter(|m| m.alive());
+                member.is_some_and(|m| share(how, n, m.hp, m.stats.hp_max))
+            }
+            // What skills give others goes by the name of the skill.
+            Ask::MemberBuff(_, skill) => {
+                let member = self.member.and_then(|m| v.all.get(&m));
+                me.skills.get(skill).is_some_and(|l| member.is_some_and(|m| m.named.contains_key(&l.name)))
+            }
+            Ask::Bound(area) => {
+                self.bound = Some(*area);
+                true
+            }
+            Ask::Hasten(skill, share) => {
+                self.hasten.push((*skill, *share));
+                true
+            }
+            Ask::Cubes(how, n) => how.holds(crate::fighters::PLENTY as f32, *n),
+            Ask::SecondGrowth(how, n) => {
+                me.body.role.as_ref().is_some_and(|r| how.holds(r.who.second_growth as f32, *n))
+            }
+            Ask::Combo(how, n) => how.holds(me.combo.0 as f32, *n),
             Ask::Never => false,
         }
     }
@@ -204,11 +267,22 @@ impl Mind {
                 Some(beside(friend, gap))
             }
             5 | 7 => {
-                v.me.master.and_then(|m| v.all.get(&m)).map(|m| beside(m, if self.plan == 5 { 20.0 } else { 80.0 }))
+                let friend = fellow(v, self.fellow.unwrap_or(0))?;
+                match self.bound.filter(|_| self.plan == 7) {
+                    Some(bound) => self.about(friend, bound, v.me, ground, rng),
+                    None => Some(beside(friend, if self.plan == 5 { 20.0 } else { 80.0 })),
+                }
             }
             8 => {
-                let objects = v.all.values().filter(|a| a.sort() == Sort::Object && a.team == v.me.team);
-                objects.min_by(|a, b| apart(v.me, a).total_cmp(&apart(v.me, b))).map(|a| beside(a, 60.0))
+                let objects = v.all.values().filter(|a| {
+                    let wanted = self.object.is_none_or(|index| a.body.index == index);
+                    a.sort() == Sort::Object && a.team == v.me.team && wanted
+                });
+                let object = objects.min_by(|a, b| apart(v.me, a).total_cmp(&apart(v.me, b)))?;
+                match self.bound {
+                    Some(bound) => self.about(object, bound, v.me, ground, rng),
+                    None => Some(beside(object, 60.0)),
+                }
             }
             // From the side of the viewer or the far side first, then straight at it.
             10 => v.target.map(|t| {
@@ -229,6 +303,18 @@ impl Mind {
             }),
             _ => None,
         }
+    }
+
+    /// Somewhere within these distances around someone, another place now and then.
+    fn about(&mut self, a: &Actor, bound: [f32; 4], me: &Actor, ground: &Ground, rng: &mut Rng) -> Option<[f32; 2]> {
+        if self.wander_ms > 0.0 {
+            return None;
+        }
+        self.wander_ms = 500.0;
+        let [front, back, up, down] = bound;
+        let x = rng.between(-back, front.max(1.0 - back)) * a.forward();
+        let spot = [a.pos[0] + x, a.pos[1] + rng.between(-up, down.max(1.0 - up))];
+        Some(ground.nearest_free(spot, me.reach))
     }
 
     fn choose_plan(&mut self, plan: u8, habits: &Habits, rng: &mut Rng) {
@@ -264,6 +350,36 @@ impl Mind {
     }
 }
 
+/// Of its own side: 0 is whoever it belongs to or else the closest player, any other number a fighter in the list.
+fn fellow<'a>(v: &View<'a>, index: i32) -> Option<&'a Actor> {
+    if let Some(master) = v.me.master.and_then(|m| v.all.get(&m)).filter(|_| index == 0) {
+        return Some(master);
+    }
+    let friends = v.all.values().filter(|a| {
+        let wanted = a.body.role.as_ref().map_or(index == 0, |r| r.index == index);
+        a.id != v.me.id && a.sort() == Sort::Player && a.team == v.me.team && a.alive() && wanted
+    });
+    friends.min_by(|a, b| apart(v.me, a).total_cmp(&apart(v.me, b)))
+}
+
+/// 0 is itself; from 1 on those its file lists, and from -1 down whoever else is on its side.
+fn member(v: &View, n: i32) -> Option<Id> {
+    match n {
+        0 => Some(v.me.id),
+        1.. => {
+            let party = &v.me.body.role.as_ref()?.who.party;
+            let (_, index) = party.iter().find(|(number, _)| *number == n)?;
+            fellow(v, *index).map(|a| a.id)
+        }
+        _ => {
+            let others = v.all.values().filter(|a| {
+                a.id != v.me.id && a.sort() == Sort::Player && a.team == v.me.team && a.alive()
+            });
+            others.map(|a| a.id).nth(n.unsigned_abs() as usize - 1)
+        }
+    }
+}
+
 /// Offset ahead and in depth (away from the viewer is negative).
 fn offset(me: &Actor, other: &Actor) -> [f32; 2] {
     [(other.pos[0] - me.pos[0]) * me.forward(), other.pos[1] - me.pos[1]]
@@ -287,6 +403,7 @@ impl Room {
     /// Score everyone it could fight, as the original does, and keep the best.
     fn choose_target(&self, me: &Actor, habits: &Habits) -> Option<Id> {
         let w = &habits.targeting;
+        let role = me.body.role.as_ref();
         let none = w.iter().all(|w| *w == 0.0);
         let near = |weight: f32, gap: f32, range: f32| weight * (1.0 - gap / range).max(0.0);
         let hated = me.grudges.iter().max_by(|a, b| a.1.total_cmp(b.1)).map(|(id, _)| *id);
@@ -319,15 +436,28 @@ impl Room {
                 + w[21] * t.level as f32 / 100.0
                 // So that the nearest wins when nothing else decides.
                 + near(0.01, gap, 2000.0)
+                + role.map_or(0.0, |r| {
+                    let (state, states) = &r.who.favored_states;
+                    let (status, statuses) = &r.who.favored_statuses;
+                    let suffered = statuses.iter().filter(|s| a.suffers(s)).count() as f32;
+                    let state = if states.contains(&state_number(a)) { *state } else { 0.0 };
+                    state + status * suffered
+                })
         };
+        // Whoever is confused that badly takes its own side for enemies as well.
+        let turncoat = me.turncoat();
         let seen = |a: &&Actor| {
-            let enemy = a.sort() != Sort::Object && a.team != me.team && a.team != NO_SIDE && a.alive() && a.hidden_ms <= 0.0;
+            let foe = a.team != me.team || turncoat && a.id != me.id;
+            let enemy = a.sort() != Sort::Object && foe && a.team != NO_SIDE && a.alive() && a.hidden_ms <= 0.0;
             enemy && (habits.sight <= 0.0 || apart(me, a) <= habits.sight)
         };
         self.actors.values().filter(seen).map(|a| (score(a), a.id)).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, id)| id)
     }
 
     pub(crate) fn think(&mut self, dt_ms: f32) {
+        if self.asleep {
+            return;
+        }
         let mut minds = std::mem::take(&mut self.minds);
         for (id, mind) in &mut minds {
             self.think_one(*id, mind, dt_ms);
@@ -340,7 +470,8 @@ impl Room {
     fn think_one(&mut self, id: Id, mind: &mut Mind, dt_ms: f32) {
         // Things on no side, such as the Nen Master's flowers, do not think, nor do fixtures someone summoned, such as
         // her doppelgangers: their programs move them if anything does.
-        let still = |a: &Actor| a.team == NO_SIDE || a.master.is_some() && a.body.categories.iter().any(|c| c == "fixture");
+        let tame = |a: &Actor| a.team == CHARACTERS && a.master.is_some();
+        let still = |a: &Actor| a.team == NO_SIDE || tame(a) && a.body.categories.iter().any(|c| c == "fixture");
         let Some(me) = self.actors.get(&id).filter(|a| a.alive() && !a.gone && !still(a)) else { return };
         let body = me.body.clone();
         let Some(habits) = &body.habits else { return };
@@ -364,6 +495,9 @@ impl Room {
                 let show = me.body.alarm.clone().map(Show::Sound);
                 self.events.extend(show.map(|show| Event::Show { by: id, show }));
             }
+        }
+        if let Some(role) = &body.role {
+            return self.play_one(id, mind, role, thinks, dt_ms);
         }
         let me = &self.actors[&id];
         if !me.can_act() {
@@ -440,17 +574,20 @@ impl Room {
             }
             mind.attack_ms = self.rng.between(0.5, 1.5) * habits.attack_delay_ms;
         }
-        mind.last_attack = n;
+        mind.last_attack = n.into();
         mind.path.clear();
         me.control = Control::default();
         me.begin_attack(n);
     }
 
     /// Ask the tree for events. True if it answered, which takes the place of flinching.
-    fn react(&mut self, id: Id, moment: Moment) -> bool {
+    fn react(&mut self, id: Id, moment: Moment, with: Option<u16>) -> bool {
         let Some(mut mind) = self.minds.remove(&id) else { return false };
         let mut answered = false;
-        if let Some(me) = self.actors.get(&id).filter(|a| a.alive()) {
+        if self.actors.get(&id).is_some_and(|a| a.body.role.is_some()) {
+            // Fighters reel like players.
+            self.answer_by_keys(id, &mut mind, moment, with);
+        } else if let Some(me) = self.actors.get(&id).filter(|a| a.alive()) {
             let body = me.body.clone();
             if let Some((habits, minds)) = body.habits.as_ref().and_then(|h| Some((h, h.minds.as_ref()?))) {
                 let v = View { me, target: me.target.and_then(|t| self.actors.get(&t)), all: &self.actors };
@@ -468,12 +605,23 @@ impl Room {
     }
 
     pub(crate) fn react_to_hit(&mut self, id: Id) -> bool {
-        self.react(id, Moment::Hit)
+        self.react(id, Moment::Hit, None)
     }
 
-    pub(crate) fn react_to_striking(&mut self, id: Id) {
-        self.react(id, Moment::Struck);
+    /// `by` may be a thing that `owner` made.
+    pub(crate) fn react_to_striking(&mut self, by: Id, owner: Id) {
+        let skill = |a: &Actor| match a.state {
+            State::Skill(skill, _) => Some(skill),
+            _ => a.cast.as_ref().and_then(|c| c.learned.as_ref()).map(|l| l.skill),
+        };
+        let with = self.actors.get(&by).and_then(skill);
+        self.react(owner_or(by, owner, &self.minds), Moment::Struck, with);
     }
+}
+
+/// A thing with a mind of its own answers for itself.
+fn owner_or(by: Id, owner: Id, minds: &BTreeMap<Id, Mind>) -> Id {
+    if minds.contains_key(&by) { by } else { owner }
 }
 
 impl Mind {

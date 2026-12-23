@@ -3,10 +3,12 @@ extends Panel
 
 const Art = preload("res://ui/art.gd")
 const Ask = preload("res://ui/ask.gd")
+const Say = preload("res://ui/say.gd")
 const Cell = preload("res://ui/item_cell.gd")
 const Tabs = preload("res://ui/tabs.gd")
 const Tip = preload("res://ui/item_tip.gd")
 const PICTURE = "interface/newiteminventory.img"
+const CREATURES = "interface/creature.img"
 ## Where the original's numbers start.
 const CORNER = Vector2(11, 0)
 const COLUMNS = 8
@@ -46,6 +48,11 @@ var picture := TextureRect.new()
 var figure: DfoPuppet
 var pet: DfoPuppet
 var stage := Control.new()
+## The creature's name and how it is.
+var raising := Control.new()
+var pet_name := Art.label("", CORNER + Vector2(6, 142), Color(0.45, 0.85, 1.0))
+var pet_level := Art.label("", CORNER + Vector2(6, 157))
+var pet_bars: Array[Control] = []
 var side_tabs: Control
 var tabs: Control
 var cells: Array[Control] = []
@@ -87,6 +94,27 @@ func _ready() -> void:
 	pet = DfoPuppet.new()
 	pet.position = Vector2(98, 122)
 	stage.add_child(pet)
+	raising.mouse_filter = MOUSE_FILTER_IGNORE
+	raising.add_child(pet_name)
+	raising.add_child(pet_level)
+	raising.add_child(Art.label("Hunger", CORNER + Vector2(6, 171)))
+	for one in [[14, 159, "Experience until the next level"], [15, 173, "A well fed creature is at 100.\nIt gets hungry while it is with you and recovers while it rests in your Inventory.\nA starving creature does nothing."]]:
+		var back := Art.pic(CREATURES, 13, CORNER + Vector2(48, one[1]))
+		back.mouse_filter = MOUSE_FILTER_STOP
+		back.tooltip_text = one[2]
+		raising.add_child(back)
+		var bar := Control.new()
+		bar.position = back.position + Vector2(3, 3)
+		bar.size = Vector2(0, 6)
+		bar.clip_contents = true
+		bar.mouse_filter = MOUSE_FILTER_IGNORE
+		bar.add_child(Art.pic(CREATURES, one[0]))
+		pet_bars.append(bar)
+		raising.add_child(bar)
+	var rename := Art.button("Rename", CORNER + Vector2(140, 169), 56)
+	rename.pressed.connect(func(): Say.about(hud, "Name your creature (\"No Name\" for its own)", game.name_creature, 12, game.creature().get("name", "")))
+	raising.add_child(rename)
+	add_child(raising)
 	purse.mouse_filter = MOUSE_FILTER_IGNORE
 	purse.add_child(Art.pic(PICTURE, 13, CORNER + Vector2(-3, 315)))
 	add_child(purse)
@@ -107,7 +135,7 @@ func _ready() -> void:
 			cell.used.connect(func(): use(cell))
 			cell.clicked.connect(func(): clicked(cell))
 			cell.dropped.connect(func(from): drop(from, cell))
-			cell.more = hints
+			cell.more = worn_hints
 			worn[slot] = cell
 			add_child(cell)
 	purse.add_child(Art.label("Weight", CORNER + Vector2(-2, 292)))
@@ -206,9 +234,24 @@ func fill() -> void:
 	if sheet.job >= 0:
 		figure.dress(game, sheet.job, sheet.outfit)
 	pet.show_creature(game, sheet.worn.get("creature", {}).get("index", -1))
+	var now := game.creature()
+	raising.visible = side == 2 and not now.is_empty()
+	if now:
+		pet_name.text = now.name
+		pet_level.text = "Lv. %d" % now.level
+		pet_bars[0].size.x = 82.0 * now.exp
+		pet_bars[1].size.x = 82.0 * now.food / 100.0
 
 
 ## What the cards of things in the bag end with.
+## The same for what one wears, which comes off.
+func worn_hints(item: Dictionary) -> Array:
+	var out := hints(item)
+	if not out.is_empty() and not hud.safe.visible:
+		out[-1] = ["<Right Click to Remove>", Tip.LIME]
+	return out
+
+
 func hints(item: Dictionary) -> Array:
 	if item.is_empty() or not item.has("index"):
 		return []
@@ -221,7 +264,7 @@ func hints(item: Dictionary) -> Array:
 	if hud.safe.visible:
 		out.append(["<Right Click to Store>", Tip.LIME])
 	elif info.has("slot") or info.usable:
-		out.append(["<Right Click to Use>", Tip.LIME])
+		out.append(["<Right Click to %s>" % ("Equip" if game.item(item.index).has("slot") else "Use"), Tip.LIME])
 	return out
 
 
@@ -234,13 +277,16 @@ func use(cell: Control) -> void:
 		game.stow(cell.place)
 	elif hud.forge.visible:
 		hud.forge.take(cell)
-	elif game.item(cell.item.index).has("slot"):
-		game.equip(cell.place)
 	else:
-		game.use_item(cell.place)
+		for window: Control in [hud.trade, hud.cube, hud.mail]:
+			if window.visible:
+				return window.take(cell)
+		hud.using.use(cell.place)
 
 
 func clicked(cell: Control) -> void:
+	if hud.using.on(cell):
+		return
 	if hud.shop.visible:
 		hud.shop.deal(cell)
 	elif hud.forge.visible:
@@ -255,8 +301,8 @@ func drop(from: Control, to: Control) -> void:
 		if to.kind != "worn":
 			game.unequip(from.place)
 	elif to.kind == "worn":
-		game.equip(from.place)
-	else:
+		hud.using.wear(from.place, from.item, game.item(from.item.index))
+	elif not hud.using.drop(from, to):
 		move(from, to)
 
 

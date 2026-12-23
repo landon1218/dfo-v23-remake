@@ -112,7 +112,16 @@ impl Programs {
             // What several of them need: of all classes, then of this one.
             ast: {
                 let class = folder.rsplit('/').next().unwrap_or_default();
-                let shared = [COMMON.to_owned(), format!("remake/skill/{class}/common.rhai")];
+                let mut shared = vec![COMMON.to_owned(), format!("remake/skill/{class}/common.rhai")];
+                // Many monsters fight alike, and so does what they throw and what is thrown out of the bag.
+                if folder.starts_with("monster/") {
+                    shared.push("remake/monster/common.rhai".to_owned());
+                } else if ["passiveobject/monster/", "passiveobject/throwitem", "passiveobject/common"]
+                    .iter()
+                    .any(|f| folder.starts_with(f))
+                {
+                    shared.push("remake/passiveobject/common.rhai".to_owned());
+                }
                 let mut whole = AST::empty();
                 for file in shared.iter().filter(|f| content.exists(f)) {
                     whole.combine(read(file)?);
@@ -451,6 +460,8 @@ impl Actor {
 
     /// The skill cannot be used again for so long.
     pub(crate) fn cool(&mut self, skill: u16, ms: f32) {
+        let less = self.body.role.as_ref().and_then(|r| r.who.cooldowns.iter().find(|(s, _)| *s == skill));
+        let ms = ms * less.map_or(1.0, |(_, share)| *share);
         self.cooldowns.retain(|(s, _)| *s != skill);
         self.cooldowns.push((skill, ms));
         self.cooled.push((skill, ms));
@@ -539,6 +550,9 @@ impl Call {
         }
     }
 }
+
+/// The place of a monster's own program among what lingers on it.
+pub(crate) const NATURE: u16 = u16::MAX;
 
 /// What of a skill works all the time once it is learned.
 const ALWAYS: [&str; 5] = ["buff_start", "buff_tick", "buff_hit", "buff_hurt", "buff_threat"];
@@ -790,6 +804,7 @@ impl Room {
     /// Set up what a fighter's skills do all the time. Needed whenever skills or gear change.
     pub fn apply_passives(&mut self, id: Id) {
         let Some(a) = self.actors.get_mut(&id) else { return };
+        a.even_out(self.equality.as_deref());
         if a.skills.is_empty() && a.gifts.is_empty() {
             return;
         }

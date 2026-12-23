@@ -10,6 +10,8 @@ var hud: Control
 var game: DfoGame
 var lines := VBoxContainer.new()
 var field := LineEdit.new()
+## Who whispered last, for an answer.
+var last := ""
 
 
 func _ready() -> void:
@@ -29,10 +31,25 @@ func _ready() -> void:
 		var clean := text.strip_edges()
 		if clean.begins_with("/p "):
 			game.say_party(clean.substr(3))
+		elif clean.begins_with("/g "):
+			game.say_to_guild(clean.substr(3))
 		elif clean.begins_with("/party "):
 			game.say_party(clean.substr(7))
 		elif clean.begins_with("/invite "):
 			game.invite_party(clean.substr(8))
+		elif clean.begins_with("/w "):
+			# The name ends at the first space, unless it stands in quotes.
+			var rest := clean.substr(3).strip_edges()
+			var end := rest.find("\"", 1) if rest.begins_with("\"") else rest.find(" ")
+			if end > 0:
+				game.whisper(rest.left(end).trim_prefix("\""), rest.substr(end + 1).strip_edges())
+		elif clean.begins_with("/r "):
+			if last:
+				game.whisper(last, clean.substr(3))
+			else:
+				add("Nobody has whispered to you.", Art.BAD)
+		elif clean.begins_with("/tr "):
+			game.ask_trade(clean.substr(4).strip_edges())
 		elif clean == "/leave":
 			game.leave_party()
 		elif clean:
@@ -49,9 +66,11 @@ func typing() -> bool:
 	return field.visible
 
 
-func begin() -> void:
+func begin(words := "") -> void:
 	field.show()
+	field.text = words
 	field.grab_focus()
+	field.caret_column = words.length()
 
 
 func finish() -> void:

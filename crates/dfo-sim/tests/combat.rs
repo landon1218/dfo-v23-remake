@@ -470,6 +470,26 @@ fn things_of_the_map_break() {
     assert_eq!(blow(231, 4), (Some(Motion::Etc(0)), 1), "pillar struck again");
 }
 
+/// Whatever was in a big thing that still stands lies where one can get at it: 45 px along and 25 in depth is as far
+/// as one picks things up.
+#[test]
+fn what_was_in_big_things_can_be_reached() {
+    for index in [227, 816, 818, 831, 8533, 8534] {
+        let mut r = room();
+        r.add(Actor::new(1, 0, slayer(1), [600.0, 330.0, 0.0]));
+        let id = r.place(index, 1, [600.0, 220.0, 0.0]).unwrap();
+        let lies = r.beside(id, [600.0, 220.0]);
+        r.actors.get_mut(&1).unwrap().control = Control { y: -1, ..Control::default() };
+        run(&mut r, 3000.0, |_| {});
+        let at = r.actors[&1].pos;
+        assert!(at[1] > 220.0, "{index} is in nobody's way: {at:?}");
+        assert!((at[1] - lies[1]).abs() < 25.0 && lies[1] > 220.0, "{index}: {at:?}, and it lies at {lies:?}");
+        // Nothing keeps one from it once the thing is gone.
+        r.actors.remove(&id);
+        assert_eq!(r.beside(id, [600.0, 220.0]), [600.0, 220.0]);
+    }
+}
+
 /// Whoever touches the fairy out of a barrel is healed, once.
 #[test]
 fn fairies_heal_who_touches_them() {

@@ -18,6 +18,7 @@ pub fn run(env: &Env, classes: &[(i32, &str, &str)]) -> Result<bool> {
         client: env.client.clone(),
         content: vec![env.root.join("content")],
         database: db.clone(),
+        fatigue: false,
     })?;
 
     let mut all_ok = true;

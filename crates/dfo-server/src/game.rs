@@ -1,11 +1,19 @@
 //! The whole game world. One thread owns it: connections hand it messages, and
 //! `tick` moves every room forward one step.
 
+mod creature;
 mod ending;
+mod exchange;
 mod forge;
+mod hell;
 mod party;
 mod quest;
+mod services;
+mod duel;
+pub mod guild;
+mod tower;
 mod trade;
+mod tutorial;
 
 use crate::{
     bag::{Bag, Store},
@@ -14,7 +22,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use dfo_data::{
-    Character, Dungeon, Inside, Map, MapIndex, Npc, Prices, Quest, QuestRules, Scraps, Shop, Skill, Target, Town, Upgrades,
+    Amplify, CashShop, Character, Composer, ContractKind, Duels, Dungeon, GuildRules, Inside, Lucky, Map, MapIndex, Npc, Prices, Quest, QuestRules, Reseal, Scraps, Shop, Skill, Target, Town, Upgrades,
     WorldMap,
 };
 use dfo_protocol::{
@@ -47,12 +55,16 @@ const MAX_CHARACTERS: usize = 12;
 const FIRST_TOWN: (i32, i32) = (1, 0);
 const SNAPSHOT_TICKS: u64 = 1;
 const PARTY_SYNC_TICKS: u64 = 15;
+/// How often to look whether somebody has moved on.
+const CHECK_TICKS: u64 = 10;
 const SAVE_TICKS: u64 = 30 * TICKS_PER_SECOND as u64;
 /// How near counts as touching a door, across and in depth.
 const DOOR_REACH: [f32; 2] = [45.0, 35.0];
 const PICK_REACH: [f32; 2] = [45.0, 25.0];
 /// The highest rank of monster.
 const BOSS: usize = 3;
+/// Whoever falls without being one of the monsters.
+const NO_MONSTER: i32 = -1;
 /// The weapon the original gives each class at the start.
 const FIRST_WEAPONS: [i32; 6] = [27900, 29000, 31000, 33900, 35000, 31000];
 /// Ours: the original's number is not in the client.
@@ -74,6 +86,19 @@ struct Play {
     party: Option<u32>,
     /// What was used lately, and the tick from which it can be used again.
     cooling: Vec<(trade::Cooling, u64)>,
+    /// Which contracts the account holds, and until when.
+    contracts: BTreeMap<ContractKind, u64>,
+    /// Where an owl has brought the safe.
+    owl: Option<(Where, [f32; 2])>,
+    /// Whom one looks like, until when, and where that began.
+    disguise: Option<(i32, u64, [f32; 2])>,
+    /// Who wants to trade.
+    asked_by: Option<Conn>,
+    challenged_by: Option<Conn>,
+    /// The guild that would like to have one.
+    guild_invite: Option<i64>,
+    /// What the creature is busy with.
+    mood: creature::Mood,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -100,6 +125,15 @@ struct Scene {
     open: bool,
 }
 
+impl Scene {
+    /// Someone who is there from the start. What a tower makes of them shows on their cards.
+    fn enter(&mut self, actor: Actor, rank: usize) {
+        let id = actor.id;
+        self.room.add(actor);
+        self.cards.insert(id, card_of(&self.room.actors[&id], rank));
+    }
+}
+
 struct Run {
     index: i32,
     dungeon: Arc<Dungeon>,
@@ -114,6 +148,10 @@ struct Run {
     gains: BTreeMap<Id, Gains>,
     /// Cards turned over, by row and place.
     turned: BTreeMap<(bool, u8), Id>,
+    /// Players fight each other here.
+    duel: Option<duel::Duel>,
+    /// The room that is another in Hell Mode.
+    hell: Option<dfo_data::Hell>,
 }
 
 /// What one player got out of a run.
@@ -172,11 +210,32 @@ pub struct Game {
     roles: BTreeMap<i32, Vec<String>>,
     prices: Prices,
     upgrades: Upgrades,
+    amplify: Amplify,
+    reseal: Reseal,
+    lucky: Lucky,
+    composer: Composer,
+    cash: CashShop,
+    creatures: creature::Creatures,
+    /// What it costs to be cured of weakness, by level from 1 on.
+    cures: Vec<i64>,
+    /// Shops of recipes whose keepers do the work, and who takes one to which town.
+    makers: Vec<i32>,
+    ferries: BTreeMap<i32, i32>,
+    /// Whether days in dungeons are limited, as they were in the original.
+    pub fatigue: bool,
+    tables: Vec<exchange::Table>,
     scraps: Scraps,
     quests: BTreeMap<i32, Arc<Quest>>,
     quest_rules: QuestRules,
     /// Rooms that quests are about, by number.
     quest_rooms: BTreeMap<i32, String>,
+    duels: Duels,
+    guild_rules: GuildRules,
+    guilds: BTreeMap<i64, guild::Fellowship>,
+    /// The maps of the floors of towers.
+    floor_maps: BTreeMap<i32, String>,
+    /// Who may turn up in them, once somebody has asked.
+    strangers: Option<Vec<(i32, u32)>>,
     spoils: HashMap<i32, Arc<trade::Spoils>>,
     sessions: BTreeMap<Conn, Session>,
     scenes: BTreeMap<Where, Scene>,
@@ -206,9 +265,12 @@ impl Game {
             shops.insert(index, Shop::load(&content, &path)?);
         }
         let (mut keepers, mut helpers) = (BTreeMap::new(), BTreeMap::new());
+        let (mut makers, mut ferries) = (Vec::new(), BTreeMap::new());
         for (index, path) in present("npc/npc.usa.lst")? {
             let roles = Npc::load(&content, index, &path)?.roles;
             let roles: Vec<_> = roles.into_iter().map(|(role, shop)| (role.replace(' ', ""), shop)).collect();
+            makers.extend(roles.iter().filter(|(role, _)| role == "productitem").map(|(_, shop)| *shop));
+            ferries.extend(roles.iter().filter(|(role, _)| role == "movetown").map(|(_, town)| (index, *town)));
             keepers.insert(index, roles.iter().filter(|(role, _)| role == "itemshop").map(|(_, shop)| *shop).collect());
             helpers.insert(index, roles.into_iter().map(|(role, _)| role).collect());
         }
@@ -222,13 +284,35 @@ impl Game {
         Ok(Self {
             quest_rules: QuestRules::load(&content)?,
             quest_rooms: quest::rooms(&quests, &content.list("map/map.usa.lst")?),
+            duels: Duels::load(&content)?,
+            guild_rules: GuildRules::load(&content)?,
+            guilds: db.guilds()?.into_iter().collect(),
+            floor_maps: tower::floors(&dungeons, &content.list("map/map.usa.lst")?),
+            strangers: None,
             quests,
+            cash: CashShop::load(&content, &store.list)?,
+            creatures: creature::Creatures::load(&content, &store)?,
             store,
             shops,
             keepers,
             roles: helpers,
             prices: Prices::load(&content)?,
             upgrades: Upgrades::load(&content)?,
+            amplify: Amplify::load(&content)?,
+            reseal: Reseal::load(&content)?,
+            lucky: Lucky::load(&content)?,
+            composer: Composer::load(&content)?,
+            cures: content
+                .script("etc/serverparameter.etc")?
+                .numbers("stamina recovery cost")
+                .unwrap_or_default()
+                .iter()
+                .map(|n| *n as i64)
+                .collect(),
+            makers,
+            ferries,
+            fatigue: false,
+            tables: Vec::new(),
             scraps: Scraps::load(&content)?,
             spoils: HashMap::new(),
             rules: ServerRules::load(&content)?,
@@ -304,9 +388,13 @@ impl Game {
             ToServer::CreateCharacter { .. } | ToServer::DeleteCharacter { .. } | ToServer::Play { .. } if playing => {
                 bail!("Leave the game first.")
             }
-            ToServer::CreateCharacter { name, job } => self.create(conn, account, name, job),
+            ToServer::CreateCharacter { name, job } => {
+                self.proper(&name)?;
+                self.create(conn, account, name, job)
+            }
             ToServer::DeleteCharacter { id } => {
                 self.db.delete(account, id)?;
+                self.guild_forgets(id)?;
                 self.list_characters(conn, account)
             }
             ToServer::Play { id } => self.play(conn, account, id),
@@ -315,10 +403,12 @@ impl Game {
                 self.control(conn, control);
                 Ok(())
             }
-            ToServer::EnterDungeon { dungeon, difficulty } => self.enter_dungeon(conn, dungeon, difficulty),
+            ToServer::EnterDungeon { dungeon, difficulty, hell } => self.enter_dungeon(conn, dungeon, difficulty, hell),
             ToServer::LeaveDungeon => self.leave_dungeon(conn),
             ToServer::PickCard { paid, place } => self.pick_card(conn, paid, place),
             ToServer::GoOn { again } => self.go_on(conn, again),
+            ToServer::Tutorial => self.tutorial(conn),
+            ToServer::Wake => self.wake(conn),
             ToServer::Revive => self.revive(conn),
             ToServer::LearnSkill { skill } => self.learn(conn, skill),
             ToServer::ResetSkills => self.reset_skills(conn),
@@ -328,6 +418,26 @@ impl Game {
             ToServer::Sort { first } => self.sort(conn, first),
             ToServer::Discard { place, count } => self.discard(conn, place, count),
             ToServer::Use { place } => self.use_item(conn, place),
+            ToServer::UseOn { place, on } => self.use_on(conn, place, on),
+            ToServer::Craft { place, count } => self.craft(conn, place, count),
+            ToServer::Produce { recipe, count } => self.produce(conn, recipe, count),
+            ToServer::Compose { place, pair, option } => self.compose(conn, place, pair, option),
+            ToServer::DrawAvatar { place } => self.draw_avatar(conn, place),
+            ToServer::Shout { place, text } => self.shout(conn, place, &text),
+            ToServer::Recover => self.recover(conn),
+            ToServer::Travel { town } => self.travel(conn, town),
+            ToServer::Creature { over, pos } => self.show_off(conn, over, pos),
+            ToServer::NameCreature { name } => self.name_creature(conn, &name),
+            ToServer::Trade(step) => self.trade(conn, step),
+            ToServer::Challenge { name } => self.challenge(conn, &name),
+            ToServer::AnswerChallenge { from, accept } => self.answer_challenge(conn, &from, accept),
+            ToServer::ReadMail => self.read_mail(conn),
+            ToServer::SendMail { to, text, gold, place, count } => {
+                self.send_mail(conn, &to, &text, gold, (place, count))
+            }
+            ToServer::TakeMail { letter } => self.take_mail(conn, letter),
+            ToServer::BurnMail { letter } => self.burn_mail(conn, letter),
+            ToServer::Whisper { to, text } => self.whisper(conn, &to, &text),
             ToServer::Buy { shop, shelf, count } => self.buy(conn, shop, shelf, count),
             ToServer::Sell { place, count } => self.sell(conn, place, count),
             ToServer::Repair(what) => self.repair(conn, &what),
@@ -342,13 +452,18 @@ impl Game {
             ToServer::Unequip { slot } => self.unequip(conn, &slot),
             ToServer::Say { text } => {
                 let text: String = text.trim().chars().filter(|c| !c.is_control()).take(200).collect();
+                if self.heard(conn, &text)? {
+                    return Ok(());
+                }
                 let play = self.playing(conn)?;
                 if !text.is_empty() {
+                    let text = self.rules.manners.clean(&text);
                     self.broadcast(play.at, &ToClient::Said { from: play.save.name.clone(), text });
                 }
                 Ok(())
             }
             ToServer::ListPlayers => self.list_players(conn),
+            ToServer::Guild(step) => self.guild(conn, step),
             ToServer::CreateParty { title } => self.create_party(conn, title),
             ToServer::JoinParty { party } => self.join_party(conn, party),
             ToServer::InviteParty { target } => self.invite_party(conn, target),
@@ -369,6 +484,12 @@ impl Game {
     }
 
     // ---- accounts and characters ----
+
+    /// Some names are not allowed.
+    fn proper(&self, name: &str) -> Result<()> {
+        anyhow::ensure!(self.rules.manners.allows(name), "You cannot use that name.");
+        Ok(())
+    }
 
     fn logged_in(&mut self, conn: Conn, account: i64) -> Result<()> {
         // A second login takes over, so a crashed client never locks anyone out.
@@ -426,10 +547,13 @@ impl Game {
             tokens: 0,
             token_day: 0,
             medals: 0,
+            duel_points: 0,
+            duels: [0; 2],
             safe: 0,
             skills,
             skill_points: 0,
             cleared: BTreeMap::new(),
+            opened: BTreeMap::new(),
             records: BTreeMap::new(),
             quests: BTreeMap::new(),
             quests_done: BTreeSet::new(),
@@ -438,6 +562,14 @@ impl Game {
             nx_seeded: true,
             friends: Vec::new(),
             blocked: Vec::new(),
+            safe_places: 0,
+            grown: BTreeMap::new(),
+            learning_until: 0,
+            weak_until: 0,
+            tired: 0,
+            tired_day: 0,
+            ahead: false,
+            creature_names: BTreeMap::new(),
         };
         self.db.create(account, &save)?;
         self.list_characters(conn, account)
@@ -460,7 +592,9 @@ impl Game {
     fn play(&mut self, conn: Conn, account: i64, id: i64) -> Result<()> {
         let mine = self.db.characters(account)?.into_iter().find(|(c, _)| *c == id);
         let (character, mut save) = mine.context("That character is not yours.")?;
-        trade::daily_tokens(&mut save);
+        let held = self.db.contracts(account)?;
+        let kind = |name: &str| ContractKind::ALL.into_iter().find(|k| k.name() == name);
+        let contracts = held.into_iter().filter_map(|(name, until)| Some((kind(&name)?, until))).collect();
         if !save.nx_seeded {
             save.nx = save.nx.max(STARTING_NX);
             save.nx_seeded = true;
@@ -473,12 +607,17 @@ impl Game {
         let (level, at) = (self.level(save.exp), Where::Town(town.0, town.1));
         self.ready_town(town)?;
         if let Some(session) = self.sessions.get_mut(&conn) {
-            session.play = Some(Play { character, save, level, me, at, at_gate: false, party: None, cooling: Vec::new() });
+            session.play = Some(Play { character, save, level, me, at, at_gate: false, party: None, cooling: Vec::new(), contracts, owl: None, disguise: None, asked_by: None, challenged_by: None, guild_invite: None, mood: creature::Mood::default() });
         }
         self.arrive_in_town(conn, actor, town, None);
+        self.tokens_of_day(conn);
+        self.expire(conn)?;
         self.send_sheet(conn);
         self.send_quests(conn);
         self.send_friends(conn);
+        self.read_mail(conn)?;
+        self.guild_sees(conn, true);
+        self.send_guild(conn);
         Ok(())
     }
 
@@ -496,12 +635,16 @@ impl Game {
     }
 
     fn stop_playing(&mut self, conn: Conn) {
+        self.forfeit(conn);
         self.take_free_card(conn);
         self.leave_party_quiet(conn);
+        self.leave_table(conn);
+        self.guild_sees(conn, false);
         let Some(play) = self.sessions.get_mut(&conn).and_then(|s| s.play.take()) else { return };
         self.store(&play);
         self.take_out(play.at, play.me);
         self.tidy(play.at);
+        self.guild_misses(play.character);
     }
 
     fn store(&self, play: &Play) {
@@ -557,13 +700,20 @@ impl Game {
                 jump_power: st.jump_power,
                 resistance: st.resistance,
             },
-            bag: save.bag.items.iter().map(|(place, item)| (*place, *item)).collect(),
+            bag: save.bag.items.iter().map(|(place, i)| (*place, Item { food: self.rested(i), ..*i })).collect(),
             waiting: save.bag.waiting.len() as u32,
             weight,
             tokens: save.tokens,
             nx: save.nx,
             medals: save.medals,
-            safe: save.safe,
+            standing: self.standing_of(save),
+            job: save.job,
+            safe: play.safe_size(),
+            contracts: play.contracts.iter().map(|(kind, until)| (*kind as u8, *until)).collect(),
+            learning: save.learning_until,
+            weak: (play.weak_ms(), self.cure_price(play.level)),
+            fatigue: self.fatigue.then(|| [services::FATIGUE.saturating_sub(play.tired()), services::FATIGUE]),
+            creature: self.pet(conn),
             worn: save.worn.iter().map(|(slot, item)| (slot.clone(), *item)).collect(),
             skills: save.skills.iter().map(|(s, l)| (*s, *l)).collect(),
             skill_points: save.skill_points,
@@ -652,12 +802,15 @@ impl Game {
 
     /// Add a player to an existing scene and tell everyone in it.
     fn put_in(&mut self, conn: Conn, at: Where, actor: Actor, kind: PlaceKind) {
-        let hp_max = actor.body.stats.hp_max;
+        let Some(scene) = self.scenes.get_mut(&at) else { return };
+        let me = actor.id;
+        scene.room.add(actor);
+        let hp_max = scene.room.actors[&me].stats.hp_max;
         let Ok(play) = self.playing_mut(conn) else { return };
         play.at = at;
-        let (me, card) = (play.me, player_card(play, hp_max));
+        let Ok(play) = self.playing(conn) else { return };
+        let card = self.player_card(play, hp_max);
         let Some(scene) = self.scenes.get_mut(&at) else { return };
-        scene.room.add(actor);
         scene.players.insert(me, conn);
         scene.cards.insert(me, card.clone());
         let scene = &self.scenes[&at];
@@ -716,14 +869,17 @@ impl Game {
             }
             let d = self.dungeons.get(index)?;
             let cleared = play.save.cleared.get(index).copied();
-            let open = cleared.map_or(0, |beaten| (beaten + 1).min(3));
+            // Towers are the same for everyone.
+            let most = if d.tower.is_some() { 0 } else { 3 };
+            let open = play.save.open_to(*index).min(most);
             let difficulty = (play.level >= d.min_level).then_some(open);
-            Some(DungeonChoice { index: *index, name: d.name.clone(), min_level: d.min_level, difficulty, cleared })
+            let (name, min_level) = (d.name.clone(), d.min_level);
+            Some(DungeonChoice { index: *index, name, min_level, difficulty, cleared, hell: self.hell_open(&play.save, *index) })
         };
         Ok(listed.filter_map(choice).collect())
     }
 
-    fn enter_dungeon(&mut self, conn: Conn, index: i32, difficulty: u8) -> Result<()> {
+    fn enter_dungeon(&mut self, conn: Conn, index: i32, difficulty: u8, hell: bool) -> Result<()> {
         if let Where::Run(run, _) = self.playing(conn)?.at
             && self.runs.get(&run).is_some_and(|r| !r.cleared)
         {
@@ -744,10 +900,11 @@ impl Game {
         let choice = choice.context("That dungeon is not reached from here.")?;
         match choice.difficulty {
             None => bail!("{} needs level {}.", choice.name, choice.min_level),
-            Some(open) if difficulty > open => bail!("Clear the difficulty before that one first."),
+            Some(open) if difficulty > open => bail!("Clear the difficulty before that one first, with rank {} or better.", ["F", "F", "B", "S"][usize::from(difficulty.min(3))]),
             Some(_) => {}
         }
         for &member in &members {
+            self.awake(member)?;
             let Ok(play) = self.playing(member) else { continue };
             if play.level < choice.min_level {
                 bail!("{} needs level {} to enter {}.", play.save.name, choice.min_level, choice.name);
@@ -759,8 +916,15 @@ impl Game {
             }
         }
         let dungeon = self.dungeons[&index].clone();
-        let maze = self.rng.below(dungeon.mazes.len().max(1) as u32) as usize;
+        self.check_tickets(&members, &dungeon)?;
+        let hell = if hell { Some(self.ask_for_hell(conn, index)?) } else { None };
+        // The way must lead through the sealed room.
+        let suits = |m: &dfo_data::Maze| hell.is_none_or(|(h, _)| m.door(h.cell[0], h.cell[1]) != 0);
+        let mazes: Vec<usize> = (0..dungeon.mazes.len()).filter(|i| suits(&dungeon.mazes[*i])).collect();
+        let maze = mazes.get(self.rng.below(mazes.len().max(1) as u32) as usize).copied().unwrap_or(0);
         let one_of = |cells: &[[usize; 2]], rng: &mut Rng| {
+            // One neither starts in the sealed room nor finds the boss there.
+            let cells: Vec<_> = cells.iter().filter(|c| hell.is_none_or(|(h, _)| h.cell != **c)).copied().collect();
             let pick = cells.get(rng.below(cells.len().max(1) as u32) as usize);
             pick.copied().with_context(|| format!("{} is not finished yet.", choice.name))
         };
@@ -779,11 +943,16 @@ impl Game {
             tally: Tally::default(),
             gains: BTreeMap::new(),
             turned: BTreeMap::new(),
+            duel: None,
+            hell: hell.map(|(hell, _)| hell),
         };
         self.runs.insert(run, new);
         if let Err(e) = self.open_cell(run, start) {
             self.tidy(Where::Run(run, start));
             return Err(e);
+        }
+        if let (Some((_, stone)), Ok(play)) = (hell, self.playing_mut(conn)) {
+            play.save.bag.spend(stone, 1);
         }
         let mut departed = Vec::new();
         for &member in &members {
@@ -795,9 +964,15 @@ impl Game {
                 if !actor.alive() {
                     actor.revive(1.0);
                 }
+                self.take_ticket(member, &self.dungeons[&index].clone());
                 self.arrive_in_cell(member, run, start, None, actor);
+                self.tire(member);
+                self.creature_learns(member);
+                // Entering may have cost a stone or an invitation.
+                self.send_sheet(member);
             }
         }
+        self.floor_begins(run, start, true);
         for from in departed {
             self.tidy(from);
         }
@@ -815,16 +990,23 @@ impl Game {
         }
         let r = self.runs.get(&run).context("That dungeon is over.")?;
         let (dungeon, difficulty) = (r.dungeon.clone(), r.difficulty);
-        let rooms = self.maps.rooms(r.index, r.doors(cell), r.is_boss(cell));
+        let floor = dungeon.tower.as_ref().and_then(|t| self.floor_maps.get(t.floors.get(cell[0])?));
+        let sealed = r.sealed(cell).and_then(|h| self.floor_maps.get(&h.map));
+        let floor = floor.or(sealed);
+        let rooms = match floor {
+            Some(map) => vec![map.as_str()],
+            None => self.maps.rooms(r.index, r.doors(cell), r.is_boss(cell)),
+        };
         // Do not show the same map twice while there are others.
         let unused: Vec<&str> = rooms.iter().copied().filter(|m| !r.maps.values().any(|used| used == m)).collect();
         let from = if unused.is_empty() { rooms } else { unused };
         let map = from.get(self.rng.below(from.len().max(1) as u32) as usize);
         let map = (*map.with_context(|| format!("{} has no map for room {cell:?}", dungeon.name))?).to_owned();
-        let ordinary = !r.is_boss(cell) && !r.maps.is_empty();
+        let ordinary = sealed.is_none() && !r.is_boss(cell) && !r.maps.is_empty() && dungeon.tower.is_none();
         let map = if ordinary { self.quest_map(run).unwrap_or(map) } else { map };
 
         let mut scene = self.scene(map.clone(), difficulty, dungeon.basis_level)?;
+        scene.room.equality = dungeon.tower.as_ref().map(|t| t.equality.clone());
         for m in &scene.map.clone().monsters {
             let level = if m.relative_level { dungeon.basis_level as i32 + m.level } else { m.level }.max(1) as u32;
             let body = match self.library.monster(m.index, level, difficulty.into()) {
@@ -839,9 +1021,28 @@ impl Game {
             let mut actor = Actor::new(id, MONSTERS, body, [m.pos[0], m.pos[1], 0.0]);
             actor.left = true;
             actor.rank = rank as u8;
-            scene.cards.insert(id, card_of(&actor, rank));
             scene.ranks.insert(id, rank);
-            scene.room.add(actor);
+            scene.enter(actor, rank);
+        }
+        let strangers = self.draw_strangers(&scene.map.clone());
+        for f in scene.map.clone().fighters.iter().chain(&strangers) {
+            let body = match self.library.fighter(f.index, None, difficulty.into()) {
+                Ok(body) => body,
+                Err(e) => {
+                    eprintln!("fighter {} in {map}: {e:#}", f.index);
+                    continue;
+                }
+            };
+            let id = self.fresh_id();
+            let team = if f.friend { CHARACTERS } else { MONSTERS };
+            let mut actor = Actor::new(id, team, body, [f.pos[0], f.pos[1], 0.0]);
+            actor.left = !f.friend;
+            let rank = if f.boss { BOSS } else { 0 };
+            actor.rank = rank as u8;
+            if !f.friend {
+                scene.ranks.insert(id, rank);
+            }
+            scene.enter(actor, rank);
         }
         scene.open = scene.room.enemies_left(CHARACTERS) == 0;
         let monsters = scene.ranks.len() as u32;
@@ -884,6 +1085,7 @@ impl Game {
             doors: r.doors(cell),
             boss: r.boss.map(|c| c as u8),
             open: scene.open,
+            hell: r.hell.is_some(),
         };
         self.put_in(conn, at, actor, kind);
         self.send_score(conn, run);
@@ -896,12 +1098,22 @@ impl Game {
             bail!("You are not in a dungeon.");
         }
         self.take_free_card(conn);
+        self.forfeit(conn);
+        let duel = self.duel_of(conn).is_some();
         self.ready_town(town)?;
+        let mut fell = false;
         if let Some(mut actor) = self.take_out(at, me) {
+            let cleared = matches!(at, Where::Run(run, _) if self.runs.get(&run).is_some_and(|r| r.cleared));
+            let learning = matches!(at, Where::Run(run, _) if self.is_tutorial(run));
+            fell = !actor.alive() && !cleared && !duel && !learning;
+            actor.team = CHARACTERS;
             actor.revive(1.0);
             self.arrive_in_town(conn, actor, town, None);
         }
         self.tidy(at);
+        if fell {
+            self.weaken(conn);
+        }
         self.send_sheet(conn);
         Ok(())
     }
@@ -912,6 +1124,10 @@ impl Game {
         let Ok(play) = self.playing(conn) else { return };
         let (at, me) = (play.at, play.me);
         let town = matches!(at, Where::Town(..));
+        // Nobody moves until a duel begins, nor once it is decided.
+        if self.duel_of(conn).is_some_and(|d| !d.fighting(self.tick)) {
+            control = Control::default();
+        }
         // No fighting in town.
         control.presses.retain(|p| !town || *p == Press::Jump);
         if control.presses.contains(&Press::Attack) && self.pick_up(conn, at, me) {
@@ -922,9 +1138,14 @@ impl Game {
         let bag = self.playing(conn).map(|p| p.save.bag.clone()).unwrap_or_default();
         let Some(actor) = self.actor(conn) else { return };
         for press in &control.presses {
-            let Press::Skill(skill) = press else { continue };
-            let Some((item, _)) = actor.skills.get(skill).and_then(|l| l.costs()) else { continue };
-            actor.pockets.insert(item, bag.count(item));
+            let skills = match press {
+                Press::Skill(skill) => vec![*skill],
+                Press::Typed { skills, .. } => skills.to_vec(),
+                _ => continue,
+            };
+            for (item, _) in skills.iter().filter_map(|s| actor.skills.get(s)?.costs()).collect::<Vec<_>>() {
+                actor.pockets.insert(item, bag.count(item));
+            }
         }
         // Several messages can arrive between two ticks; none of their presses may get lost.
         let mut presses = std::mem::take(&mut actor.control.presses);
@@ -940,7 +1161,13 @@ impl Game {
         let Some(actor) = scene.room.actors.get(&me).filter(|a| a.state.is_free()) else { return false };
         let near = |d: &Drop| (0..2).all(|i| (d.pos[i] - actor.pos[i]).abs() <= PICK_REACH[i]);
         let mine = |d: &Drop| d.owner.is_none_or(|owner| owner == me);
-        let Some((i, drop)) = scene.drops.iter().enumerate().find(|(_, d)| near(d) && mine(d)).map(|(i, d)| (i, d.clone())) else {
+        let Some(id) = scene.drops.iter().find(|d| near(d) && mine(d)).map(|d| d.id) else { return false };
+        self.take_drop(conn, at, me, id)
+    }
+
+    fn take_drop(&mut self, conn: Conn, at: Where, me: Id, id: Id) -> bool {
+        let Some(scene) = self.scenes.get(&at) else { return false };
+        let Some((i, drop)) = scene.drops.iter().enumerate().find(|(_, d)| d.id == id).map(|(i, d)| (i, d.clone())) else {
             return false;
         };
         let mates: Vec<Conn> = scene.players.values().copied().collect();
@@ -997,7 +1224,7 @@ impl Game {
             bail!("{} is at its highest level.", info.name);
         }
         let needs = info.required_level + info.required_level_step * have;
-        if level < needs {
+        if level + play.beyond(Some(ContractKind::Skill)) < needs {
             bail!("{} needs level {needs}.", info.name);
         }
         if let Some(&(before, req_lvl)) = info.required_skills.iter().find(|&&(before, lvl)| known(before as u16) < lvl as u32) {
@@ -1014,6 +1241,7 @@ impl Game {
         let play = self.playing_mut(conn)?;
         play.save.skill_points -= info.cost;
         play.save.skills.insert(skill, have as u8 + 1);
+        play.save.ahead |= level < needs;
         self.refresh(conn, false)
     }
 
@@ -1092,13 +1320,17 @@ impl Game {
         let Some(mut actor) = self.scenes.get_mut(&at).and_then(|s| s.room.actors.remove(&me)) else { return Ok(()) };
         actor.set_body(body);
         if heal && actor.alive() {
-            (actor.hp, actor.mp) = (actor.body.stats.hp_max, actor.body.stats.mp_max);
+            (actor.hp, actor.mp) = (actor.stats.hp_max, actor.stats.mp_max);
         }
         self.give_skills(&mut actor, &save)?;
-        let card = player_card(self.playing(conn)?, actor.body.stats.hp_max);
+        let mut hp_max = actor.stats.hp_max;
         if let Some(scene) = self.scenes.get_mut(&at) {
             scene.room.actors.insert(me, actor);
             scene.room.apply_passives(me);
+            hp_max = scene.room.actors[&me].stats.hp_max;
+        }
+        let card = self.player_card(self.playing(conn)?, hp_max);
+        if let Some(scene) = self.scenes.get_mut(&at) {
             scene.cards.insert(me, card.clone());
         }
         self.broadcast(at, &ToClient::Appear(card));
@@ -1121,12 +1353,30 @@ impl Game {
             let new: Vec<ActorCard> =
                 new.filter(|id| !gone(id)).filter_map(|id| Some(card_of(scene.room.actors.get(&id)?, 0))).collect();
             scene.cards.extend(new.iter().map(|card| (card.id, card.clone())));
-            let more = new.iter().filter(|card| matches!(card.look, Look::Monster { .. })).count() as u32;
+            let enemy = |look: &Look| matches!(look, Look::Monster { .. } | Look::Fighter { enemy: true, .. });
+            let more = new.iter().filter(|card| enemy(&card.look)).count() as u32;
             for card in new {
                 self.broadcast(at, &ToClient::Appear(card));
             }
             if !events.is_empty() {
                 self.broadcast(at, &ToClient::Events(events.clone()));
+            }
+            // A duel is not a dungeon: nothing wears out, falls or counts.
+            if let Where::Run(run, _) = at
+                && self.runs.get(&run).is_some_and(|r| r.duel.is_some())
+            {
+                for event in &events {
+                    match event {
+                        Event::Gone { id } => self.gone(at, *id),
+                        Event::Spent { id, item, count } => self.spent(at, *id, *item, *count),
+                        _ => {}
+                    }
+                }
+                self.check_duel(at, run);
+                if self.tick.is_multiple_of(SNAPSHOT_TICKS) {
+                    self.snapshot(at);
+                }
+                continue;
             }
             self.count_score(at, more, &events);
             self.wear_down(at, &events);
@@ -1152,6 +1402,18 @@ impl Game {
         }
         if self.tick.is_multiple_of(PARTY_SYNC_TICKS) {
             self.sync_parties();
+        }
+        if self.tick.is_multiple_of(CHECK_TICKS) {
+            let all: Vec<Conn> = self.sessions.iter().filter(|(_, s)| s.play.is_some()).map(|(c, _)| *c).collect();
+            for conn in all {
+                self.watch_steps(conn);
+                self.mind_creature(conn, CHECK_TICKS);
+                if self.tick.is_multiple_of(CHECK_TICKS * 20)
+                    && let Err(e) = self.expire(conn)
+                {
+                    eprintln!("what has expired: {e:#}");
+                }
+            }
         }
         if self.tick.is_multiple_of(SAVE_TICKS) {
             self.save_all();
@@ -1192,6 +1454,7 @@ impl Game {
     fn opened(&mut self, at: Where, id: Id) {
         let (Some(scene), Where::Run(run, _)) = (self.scenes.get_mut(&at), at) else { return };
         let Some((pos, inside)) = scene.inside.remove(&id) else { return };
+        let beside = scene.room.beside(id, pos);
         let Some((dungeon, difficulty)) = self.runs.get(&run).map(|r| (r.dungeon.clone(), r.difficulty)) else { return };
         let mut found = Vec::new();
         for thing in inside {
@@ -1203,7 +1466,7 @@ impl Game {
                             found.push(*item);
                         }
                     }
-                    (0..any).for_each(|_| self.leave_loot(at, pos, None, dungeon.basis_level, 0));
+                    (0..any).for_each(|_| self.leave_loot(at, beside, None, dungeon.basis_level, 0));
                 }
                 Inside::Object { index, level, chance } if self.rng.percent(chance * 100.0) => {
                     let Some(scene) = self.scenes.get_mut(&at) else { return };
@@ -1220,21 +1483,23 @@ impl Game {
                             continue;
                         }
                     };
-                    let id = self.fresh_id();
+                    let (id, rank) = (self.fresh_id(), Self::rank_of_what_comes_out(index));
                     let Some(scene) = self.scenes.get_mut(&at) else { return };
-                    scene.ranks.insert(id, 0);
-                    scene.room.add(Actor::new(id, MONSTERS, body, [pos[0], pos[1], 0.0]));
+                    scene.ranks.insert(id, rank);
+                    let mut actor = Actor::new(id, MONSTERS, body, [pos[0], pos[1], 0.0]);
+                    actor.rank = rank as u8;
+                    scene.room.add(actor);
                     if let Some(r) = self.runs.get_mut(&run) {
                         r.tally.monsters += 1;
                     }
-                    self.appears(at, id, 0);
+                    self.appears(at, id, rank);
                 }
                 Inside::Object { .. } | Inside::Monster { .. } => {}
             }
         }
         for (i, item) in found.into_iter().enumerate() {
             let side = if i % 2 == 0 { 1.0 } else { -1.0 };
-            self.drop(at, [pos[0] + side * 20.0 * i.div_ceil(2) as f32, pos[1]], Loot::Item(item), None);
+            self.drop(at, [beside[0] + side * 20.0 * i.div_ceil(2) as f32, beside[1]], Loot::Item(item), None);
         }
     }
 
@@ -1253,7 +1518,7 @@ impl Game {
         // Not all of them can say when they break, only that they are gone.
         self.opened(at, id);
         let Some(scene) = self.scenes.get_mut(&at) else { return };
-        let broken = scene.crates.remove(&id);
+        let broken = scene.crates.remove(&id).map(|pos| scene.room.beside(id, pos));
         if let (Some(pos), Where::Run(run, _)) = (broken, at)
             && let Some(level) = self.runs.get(&run).map(|r| r.dungeon.basis_level)
         {
@@ -1270,6 +1535,8 @@ impl Game {
         let (Where::Run(run, _), Some(scene)) = (at, self.scenes.get_mut(&at)) else { return };
         let Some(dead) = scene.room.actors.get(&id) else { return };
         let (pos, level, index) = ([dead.pos[0], dead.pos[1]], dead.body.stats.level, dead.body.index);
+        let fighter = dead.body.role.as_ref().map(|r| r.index);
+        let carries = dead.body.role.as_ref().map(|r| r.who.drops.clone()).unwrap_or_default();
         // Players and things have no rank.
         let Some(rank) = scene.ranks.remove(&id) else {
             if dead.sort() == Sort::Object {
@@ -1284,17 +1551,29 @@ impl Game {
         let players: Vec<(Id, Conn)> = scene.players.iter().map(|(id, conn)| (*id, *conn)).collect();
         let Some(r) = self.runs.get(&run) else { return };
         let (difficulty, party) = (usize::from(r.difficulty), players.len());
-        self.leave_loot(at, pos, Some(index), level, rank);
-        self.quest_kill(at, run, pos, Target::Monster(index));
-        let worth = kill_exp(&self.library.tables, level);
-        let exp = self.rules.exp(worth * [1.0, 2.0, 2.0, 5.0][rank], difficulty, party);
+        // Those who fight like players carry nothing of their own outside of towers.
+        if self.tower_loot(at, run, pos, &carries) {
+            self.leave_loot(at, pos, Some(fighter.map_or(index, |_| NO_MONSTER)), level, rank);
+        }
+        if fighter.is_none() {
+            self.fiend_loot(at, pos, index, level);
+        }
+        self.quest_kill(at, run, pos, fighter.map_or(Target::Monster(index), Target::Character));
+        let tower = self.runs.get(&run).and_then(|r| r.dungeon.tower.clone());
+        let weight = tower.as_ref().map_or(1.0, |t| if fighter.is_some() { t.rewards.fighter } else { t.rewards.monster });
         for (id, conn) in players {
-            let more = self.actor(conn).map_or(0.0, |a| a.stats.learning);
+            // Ours: a tower teaches nobody more than their own level does.
+            let own = self.playing(conn).map_or(level, |p| p.level);
+            let worth = kill_exp(&self.library.tables, if tower.is_some() { level.min(own) } else { level }) * weight;
+            let exp = self.rules.exp(worth * [1.0, 2.0, 2.0, 5.0][rank], difficulty, party);
+            let gift = self.playing(conn).map_or(0.0, |p| self.guild_gifts(&p.save.name).1 as f32);
+            let more = self.actor(conn).map_or(0.0, |a| a.stats.learning) + gift;
             let exp = (exp as f32 * (1.0 + more / 100.0)) as i64;
             if let Some(r) = self.runs.get_mut(&run) {
                 r.gains(id).exp += exp;
             }
             self.gain_exp(conn, exp);
+            self.guild_earns(conn);
         }
     }
 
@@ -1308,6 +1587,7 @@ impl Game {
         scene.room.open_gates();
         self.broadcast(at, &ToClient::DoorsOpen);
         self.quest_room(at);
+        self.floor_beaten(at, run, cell);
         if self.runs.get(&run).is_some_and(|r| r.is_boss(cell) && !r.cleared) {
             self.finish_run(at, run);
         }
@@ -1329,17 +1609,23 @@ impl Game {
         if level <= before {
             return self.send_sheet(conn);
         }
+        (before + 1..=level).for_each(|reached| self.level_gold(conn, reached));
         if let Ok(play) = self.playing_mut(conn) {
             play.level = level;
             play.save.skill_points += SKILL_POINTS_PER_LEVEL * (level - before);
         }
         let gained_levels = level - before;
         self.notice(conn, format!("You reached level {level}!"));
+        self.creature_cheers(conn);
         self.award_nx(conn, 150 * gained_levels, "Level Up");
         if let Err(e) = self.refresh(conn, true) {
             eprintln!("level up: {e:#}");
         }
         self.send_quests(conn);
+    }
+
+    fn player_card(&self, play: &Play, hp_max: f32) -> ActorCard {
+        ActorCard { badge: self.badge(play.character), ..player_card(play, hp_max) }
     }
 
     /// Living players in a scene and where they stand.
@@ -1366,6 +1652,15 @@ impl Game {
                     }
                 }
                 Some(Some(to)) if self.town_map(to).is_ok() => {
+                    if to.0 != here.0
+                        && let Err(e) = self.may_enter(conn, to.0)
+                    {
+                        // Said once, not for as long as one stands there.
+                        if self.tick.is_multiple_of(u64::from(TICKS_PER_SECOND) * 3) {
+                            self.notice(conn, e.to_string());
+                        }
+                        continue;
+                    }
                     if let Err(e) = self.ready_town(to) {
                         eprintln!("town {to:?}: {e:#}");
                         continue;
@@ -1386,12 +1681,15 @@ impl Game {
         let Some(r) = self.runs.get(&run).filter(|r| !r.cleared) else { return };
         let Some(gates) = scene.map.gates else { return };
         let (doors, here) = (r.doors(cell), self.standing(at));
+        let tower = r.dungeon.tower.is_some();
+        let reach = if tower { tower::STAIRS } else { DOOR_REACH };
         let touched = SIDES.iter().zip(gates).find(|((bit, ..), gate)| {
-            let near = |p: &[f32; 2]| (0..2).all(|i| (p[i] - gate[i]).abs() <= DOOR_REACH[i]);
+            let near = |p: &[f32; 2]| (0..2).all(|i| (p[i] - gate[i]).abs() <= reach[i]);
             doors & bit != 0 && here.iter().any(|(.., p)| near(p))
         });
         let Some((&(_, [dx, dy], by), _)) = touched else { return };
         let (Some(x), Some(y)) = (cell[0].checked_add_signed(dx), cell[1].checked_add_signed(dy)) else { return };
+        let new = !self.scenes.contains_key(&Where::Run(run, [x, y]));
         if let Err(e) = self.open_cell(run, [x, y]) {
             return eprintln!("next room: {e:#}");
         }
@@ -1400,9 +1698,14 @@ impl Game {
             self.scenes.get(&at).map(|s| s.players.iter().map(|(i, c)| (*i, *c)).collect()).unwrap_or_default();
         for (id, conn) in party {
             if let Some(actor) = self.take_out(at, id) {
-                self.arrive_in_cell(conn, run, [x, y], Some(by), actor);
+                self.arrive_in_cell(conn, run, [x, y], Some(by).filter(|_| !tower), actor);
+                if new {
+                    self.tire(conn);
+                    self.creature_learns(conn);
+                }
             }
         }
+        self.floor_begins(run, [x, y], false);
     }
 }
 
@@ -1410,15 +1713,30 @@ impl Game {
 fn card_of(a: &Actor, rank: usize) -> ActorCard {
     let index = a.body.index;
     let look = match a.sort() {
+        Sort::Player if a.body.role.is_some() => Look::Fighter {
+            job: index,
+            worn: a.body.role.iter().flat_map(|r| &r.who.worn).map(|(item, _)| *item).collect(),
+            rank: rank as u8,
+            enemy: a.team == MONSTERS,
+            shine: a.body.role.as_ref().map_or(0, |r| r.shine),
+        },
         Sort::Monster => Look::Monster { index, rank: rank as u8 },
         _ => Look::Object { index },
     };
-    ActorCard { id: a.id, name: a.body.name.clone(), look, level: a.stats.level, hp_max: a.stats.hp_max }
+    let name = a.body.role.as_ref().map_or(&a.body.name, |r| &r.who.name).clone();
+    ActorCard { id: a.id, name, look, level: a.stats.level, hp_max: a.stats.hp_max, badge: None }
 }
 
 fn player_card(play: &Play, hp_max: f32) -> ActorCard {
-    let look = Look::Player { job: play.save.job, worn: play.save.worn.values().map(|i| i.index).collect() };
-    ActorCard { id: play.me, name: play.save.name.clone(), look, level: play.level, hp_max }
+    let worn = || play.save.worn.values().map(|i| i.index).collect();
+    let look = match play.disguise {
+        Some((index, ..)) => Look::Npc { index },
+        None => {
+            let shine = play.save.worn.get("weapon").map_or(0, |i| i.upgrade);
+            Look::Player { job: play.save.job, worn: worn(), shine }
+        }
+    };
+    ActorCard { id: play.me, name: play.save.name.clone(), look, level: play.level, hp_max, badge: None }
 }
 
 /// The closest place to `aim` where a fighter fits and no exit triggers.

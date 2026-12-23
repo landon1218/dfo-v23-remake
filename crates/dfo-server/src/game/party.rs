@@ -71,7 +71,7 @@ impl Game {
         }
     }
 
-    fn place_name(&self, at: Where) -> (String, bool) {
+    pub(super) fn place_name(&self, at: Where) -> (String, bool) {
         match at {
             Where::Town(town, _) => (
                 self.towns.get(&town).map(|t| t.name.clone()).unwrap_or_else(|| format!("Town {town}")),
@@ -274,7 +274,7 @@ impl Game {
         let party_id = play.party.context("You are not in a party.")?;
         let from = play.save.name.clone();
         let Some(party) = self.parties.get(&party_id) else { return Ok(()) };
-        let msg = ToClient::PartySaid { from, text: clean };
+        let msg = ToClient::PartySaid { from, text: self.rules.manners.clean(&clean) };
         for &c in &party.members {
             self.send(c, &msg);
         }

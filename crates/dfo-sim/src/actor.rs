@@ -9,7 +9,8 @@ use crate::{
     script::{Flight, Held, Rule, Run},
     status::{Ailment, Status},
 };
-use dfo_data::{AttackInfo, Box3, DamageType, Element, HitKind, Wear, WeaponHit};
+use dfo_data::{AttackInfo, Box3, Climber, DamageType, Element, Equality, Evening, HitKind, Wear, WeaponHit};
+use crate::commands::Trigger;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -23,6 +24,32 @@ pub enum Press {
     Attack,
     Jump,
     Skill(u16),
+    /// A key after directions that several skills have in common, the likeliest first and 0 for none. Whichever can be
+    /// used now is; if none can, the key is just the key.
+    Typed { skills: [u16; TYPED], key: Trigger },
+}
+
+impl Press {
+    /// Whether it is this skill, or can be.
+    pub fn means(self, skill: u16) -> bool {
+        match self {
+            Self::Skill(s) => s == skill,
+            Self::Typed { skills, .. } => skills.contains(&skill),
+            _ => false,
+        }
+    }
+}
+
+/// The most skills that share a command.
+pub const TYPED: usize = 4;
+
+/// A press that nothing has come of yet.
+#[derive(Debug, Clone, Copy)]
+struct Waiting {
+    press: Press,
+    left_ms: f32,
+    /// Only one of those with the same number counts; 0 is for the others.
+    group: u32,
 }
 
 /// What a player holds down this tick, plus new presses.
@@ -123,6 +150,10 @@ pub struct Actor {
     pub skills: Arc<Skills>,
     /// Milliseconds left per skill.
     pub cooldowns: Vec<(u16, f32)>,
+    /// Percent more physical and magical attack, health and mana thanks to whoever summoned it.
+    pub(crate) raised: [f32; 4],
+    /// What a tower makes of one's numbers.
+    pub(crate) evening: Option<Evening>,
     /// How many it has of the items that skills use up.
     pub pockets: HashMap<i32, u32>,
     /// How much larger it is than its pictures.
@@ -210,6 +241,8 @@ pub struct Actor {
     pub(crate) heading: Option<f32>,
     /// A leap ends where it comes down.
     pub(crate) lands_still: bool,
+    /// One that hovers has let itself down to the ground.
+    pub(crate) grounded: bool,
     pub(crate) flight: Option<Flight>,
     pub(crate) held: Option<Held>,
     pub(crate) run: Run,
@@ -220,6 +253,8 @@ pub struct Actor {
     pub(crate) saved: HashMap<i32, Vec<Id>>,
     /// The attack boxes are switched off.
     pub(crate) harmless: bool,
+    /// Its program says how much it withstands.
+    pub(crate) tough: bool,
     pub(crate) fall_speed: Option<f32>,
     pub(crate) turns_to_target: Option<bool>,
     pub(crate) reach: [f32; 2],
@@ -238,7 +273,8 @@ pub struct Actor {
     air_speed: [f32; 2],
     pub(crate) bounced: bool,
     pub(crate) finished: bool,
-    queue: VecDeque<(Press, f32)>,
+    queue: VecDeque<Waiting>,
+    groups: u32,
     act: Option<Arc<Act>>,
 }
 
@@ -269,9 +305,11 @@ impl Actor {
             frame: 0,
             freeze_ms: 0.0,
             control: Control::default(),
-            skills: Arc::default(),
+            skills: body.role.as_ref().map(|r| r.skills.clone()).unwrap_or_default(),
             cooldowns: Vec::new(),
-            pockets: HashMap::new(),
+            raised: [0.0; 4],
+            evening: None,
+            pockets: body.role.as_ref().map(|r| r.pockets()).unwrap_or_default(),
             scale: 1.0,
             rank: 0,
             cast: None,
@@ -323,6 +361,7 @@ impl Actor {
             drift: ([0.0; 2], 0.0),
             heading: None,
             lands_still: false,
+            grounded: false,
             flight: None,
             held: None,
             run: Run::default(),
@@ -331,6 +370,7 @@ impl Actor {
             variables: HashMap::new(),
             saved: HashMap::new(),
             harmless: false,
+            tough: false,
             fall_speed: None,
             turns_to_target: None,
             reach: body.reach,
@@ -345,6 +385,7 @@ impl Actor {
             bounced: false,
             finished: false,
             queue: VecDeque::new(),
+            groups: 0,
             act: None,
             body,
         }
@@ -365,6 +406,11 @@ impl Actor {
 
     pub fn alive(&self) -> bool {
         self.state != State::Dead
+    }
+
+    /// A monster, or a fighter that the computer plays.
+    pub fn by_computer(&self) -> bool {
+        self.sort() == Sort::Monster || self.body.role.is_some()
     }
 
     pub fn sort(&self) -> Sort {
@@ -402,7 +448,7 @@ impl Actor {
     pub fn untouchable(&self) -> bool {
         let lasts = |w: &Wear| w.crumbles || self.worn < w.stages[1];
         let solid = self.body.object.as_ref().is_none_or(|o| o.hp_max.is_some() || o.wear.as_ref().is_some_and(lasts));
-        !solid || self.invincible_ms > 0.0 || self.armor() == DamageType::Unbreakable
+        !(solid || self.tough) || self.invincible_ms > 0.0 || self.armor() == DamageType::Unbreakable
     }
 
     pub(crate) fn clip(&self) -> &Clip {
@@ -540,8 +586,27 @@ impl Actor {
     }
 
     pub(crate) fn take_press(&mut self, want: impl Fn(Press) -> bool) -> Option<Press> {
-        let at = self.queue.iter().position(|(p, _)| want(*p))?;
-        self.queue.remove(at).map(|(p, _)| p)
+        let at = self.queue.iter().position(|w| want(w.press))?;
+        let taken = self.queue.remove(at)?;
+        self.queue.retain(|w| w.group == 0 || w.group != taken.group);
+        Some(taken.press)
+    }
+
+    fn await_presses(&mut self) {
+        for press in std::mem::take(&mut self.control.presses) {
+            let Press::Typed { skills, key } = press else {
+                self.queue.push_back(Waiting { press, left_ms: PRESS_MS, group: 0 });
+                continue;
+            };
+            self.groups += 1;
+            let plain = match key {
+                Trigger::Attack => Some(Press::Attack),
+                Trigger::Jump => Some(Press::Jump),
+                Trigger::Skill | Trigger::Buff => None,
+            };
+            let each = skills.into_iter().filter(|s| *s != 0).map(Press::Skill).chain(plain);
+            self.queue.extend(each.map(|press| Waiting { press, left_ms: PRESS_MS, group: self.groups }));
+        }
     }
 
     /// True if attack was just pressed or is being held down by a player (authentic DFO hold-X combo).
@@ -559,11 +624,9 @@ impl Actor {
             *left -= dt_ms;
         }
         self.cooldowns.retain(|(_, left)| *left > 0.0);
-        for (_, left) in &mut self.queue {
-            *left -= dt_ms;
-        }
-        self.queue.retain(|(_, left)| *left > 0.0);
-        self.queue.extend(std::mem::take(&mut self.control.presses).into_iter().map(|p| (p, PRESS_MS)));
+        self.queue.iter_mut().for_each(|w| w.left_ms -= dt_ms);
+        self.queue.retain(|w| w.left_ms > 0.0);
+        self.await_presses();
         self.age_ms += dt_ms;
         self.hidden_ms = (self.hidden_ms - dt_ms).max(0.0);
         self.invincible_ms = (self.invincible_ms - dt_ms).max(0.0);
@@ -636,7 +699,16 @@ impl Actor {
             self.stats.change(stat, *percent, *amount);
         }
         let mut stats = std::mem::take(&mut self.stats);
+        let more = self.raised.map(|percent| 1.0 + percent * 0.01);
+        for (attack, more) in [(&mut stats.physical_attack, more[0]), (&mut stats.magical_attack, more[1])] {
+            *attack = (attack.0 * more, attack.1 * more);
+        }
+        stats.hp_max *= more[2];
+        stats.mp_max *= more[3];
         self.change_by_ailments(&mut stats);
+        if let Some(table) = &self.evening {
+            stats.even_out(table);
+        }
         self.stats = stats;
         self.hp = self.hp.min(self.stats.hp_max);
         self.mp = self.mp.min(self.stats.mp_max);
@@ -830,17 +902,12 @@ impl Actor {
     }
 
     fn try_skill(&mut self) -> bool {
-        let Some(Press::Skill(skill)) = self.queue.iter().map(|(p, _)| *p).find(|p| matches!(p, Press::Skill(_)))
-        else {
-            return false;
-        };
-        let Some(learned) = self.skills.get(&skill).cloned() else { return false };
+        let wanted = self.queue.iter().filter_map(|w| if let Press::Skill(s) = w.press { self.skills.get(&s) } else { None });
         // Passive skills work by themselves; nobody uses them.
-        if !learned.info.active || !self.opens(&learned) || !self.can_pay(&learned) {
-            return false;
-        }
+        let usable = |l: &&Arc<Learned>| l.info.active && self.opens(l) && self.can_pay(l);
+        let Some(learned) = wanted.filter(usable).next().cloned() else { return false };
         if learned.program.as_ref().is_some_and(|p| p.has("ready")) {
-            self.asks = Some(skill);
+            self.asks = Some(learned.skill);
             return false;
         }
         self.pay_and_begin(learned);
@@ -942,7 +1009,7 @@ impl Actor {
     /// The height it stands at: some hover unless they were knocked down.
     fn floor(&self) -> f32 {
         let down = matches!(self.state, State::Thrown | State::Lying | State::GetUp | State::Dead);
-        if down { 0.0 } else { self.body.floats }
+        if down || self.grounded { 0.0 } else { self.body.floats }
     }
 
     fn fall(&mut self, dt: f32) {
@@ -1055,6 +1122,47 @@ impl Actor {
             self.swing = None;
         }
         self.vel = [0.0; 3];
+    }
+
+    /// On a floor of a tower and in a duel all are equals, and elsewhere what they are.
+    pub(crate) fn even_out(&mut self, equality: Option<&Equality>) {
+        let who = match self.sort() {
+            Sort::Object => return,
+            Sort::Monster => Climber::Monster,
+            Sort::Player if self.body.role.is_some() => Climber::Fighter,
+            Sort::Player => Climber::Player,
+        };
+        let evening = equality.and_then(|t| t.evening(who, self.body.stats.level)).copied();
+        if evening == self.evening {
+            return;
+        }
+        let share = self.hp / self.stats.hp_max.max(1.0);
+        self.evening = evening;
+        self.refresh_stats();
+        self.hp = self.stats.hp_max * share;
+    }
+
+    /// On the way to the next floor of a tower one gets some health and mana back, in percent. Skills that take cubes
+    /// out of the bag, and those of the Awakening, have to wait for a share of their cooldown.
+    pub fn climb(&mut self, recovery: f32, waits: [Option<f32>; 2], awakening: &[u16]) {
+        if self.alive() {
+            self.hp = (self.hp + self.stats.hp_max * recovery * 0.01).min(self.stats.hp_max);
+            self.mp = (self.mp + self.stats.mp_max * recovery * 0.01).min(self.stats.mp_max);
+        }
+        let waiting = self.skills.iter().filter(|(_, l)| l.info.active).filter_map(|(skill, learned)| {
+            let share = if awakening.contains(skill) {
+                waits[1]
+            } else {
+                learned.info.dungeon.item.and(waits[0])
+            };
+            Some((*skill, learned.cooldown_ms() * share?))
+        });
+        for (skill, ms) in waiting.collect::<Vec<_>>() {
+            self.cooldowns.retain(|(s, _)| *s != skill);
+            if ms > 0.0 {
+                self.cool(skill, ms);
+            }
+        }
     }
 
     pub fn revive(&mut self, share: f32) {

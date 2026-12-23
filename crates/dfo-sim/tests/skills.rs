@@ -100,6 +100,78 @@ fn heavy_things_slow_those_who_never_learned_to_wear_them() {
 }
 
 #[test]
+fn every_kilogram_slows() {
+    let coat = suit("harmor").remove(0);
+    let (light, heavy) = (Equipment { weight: 0.0, ..coat.clone() }, Equipment { weight: 10_000.0, ..coat });
+    let slower = stats(&[light], &[]).move_speed - stats(&[heavy], &[]).move_speed;
+    assert!((slower - 13.0).abs() < 0.01, "{slower}");
+}
+
+/// Hodor, called by a Summoner this clever.
+fn hodor(more: f32) -> (Stats, Stats) {
+    const HODOR: u16 = 25;
+    let mut body = LIBRARY.player(3, 0, 50, &[]).unwrap();
+    body.stats.intelligence += more;
+    let body = Arc::new(body);
+    let mut me = Actor::new(1, CHARACTERS, body.clone(), [300.0, 200.0, 0.0]);
+    me.skills = Arc::new(LIBRARY.learn_with(&body.name, [(&HODOR, &1u8)], &body.gear).unwrap());
+    me.pockets = [(3037, 100)].into();
+    let mut r = room();
+    r.add(me);
+    run(&mut r, 6000.0, |r, tick| {
+        if tick == 5 {
+            r.actors.get_mut(&1).unwrap().control.presses.push(Press::Skill(HODOR));
+        }
+    });
+    let called = r.actors.values().find(|a| a.sort() == Sort::Monster);
+    let called = called.unwrap_or_else(|| panic!("nobody came: {:?} {:?}", r.told, r.actors[&1].state));
+    (r.actors[&1].stats.clone(), called.stats.clone())
+}
+
+#[test]
+fn clever_summoners_call_stronger_servants() {
+    let ((me, plain), (wise, better)) = (hodor(0.0), hodor(100.0));
+    let more = |of: &Stats| 1.0 + of.intelligence * 0.002;
+    assert!(wise.intelligence > me.intelligence + 99.0);
+    for (a, b) in [(plain.hp_max, better.hp_max), (plain.physical_attack.0, better.physical_attack.0)] {
+        assert!((b / a - more(&wise) / more(&me)).abs() < 0.001, "{a} {b}");
+    }
+}
+
+#[test]
+fn players_ail_each_other_half_as_much() {
+    let burnt = |team: Option<Id>| {
+        let mut r = room();
+        r.add(slayer(1, &[], &[], 300.0));
+        r.add(slayer(2, &[], &[], 600.0));
+        r.actors.get_mut(&2).unwrap().hp = 900.0;
+        let before = r.actors[&2].hp;
+        r.afflict(team, 2, "poison", &[100.0, 50.0, 3000.0, 100.0]);
+        run(&mut r, 3500.0, |_, _| {});
+        before - r.actors[&2].hp
+    };
+    let (alone, by_player) = (burnt(None), burnt(Some(1)));
+    assert!(alone > 90.0 && (by_player - alone / 2.0).abs() < 5.0, "{alone} {by_player}");
+}
+
+#[test]
+fn whoever_is_confused_enough_turns_on_its_own_side() {
+    let mut r = room();
+    let mut mad = Actor::new(2, MONSTERS, LIBRARY.monster(1, 50, 0).unwrap(), [600.0, 200.0, 0.0]);
+    mad.hp = 1e7;
+    r.add(mad);
+    r.add(dummy(3, 700.0));
+    run(&mut r, 1000.0, |_, _| {});
+    assert_eq!(r.actors[&2].target, None);
+    r.afflict(None, 2, "confuse", &[100.0, 60.0, 9000.0, 1.0]);
+    let mut hits = 0;
+    run(&mut r, 9000.0, |r, _| {
+        hits += r.events.drain(..).filter(|e| matches!(e, Event::Hit { to: 3, .. })).count();
+    });
+    assert!(hits > 0, "{:?}", r.actors[&2].target);
+}
+
+#[test]
 fn weapon_masteries_need_their_weapon() {
     let katana = item("swordman/weapon/katana/kat_ghostslash");
     let of = |skills: &[(u16, u8)]| stats(std::slice::from_ref(&katana), skills);

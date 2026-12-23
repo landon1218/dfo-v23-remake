@@ -12,7 +12,7 @@ const NOBODY: &str = "Nobody here does that.";
 
 impl Game {
     /// Whether somebody with this role stands in this part of town.
-    fn served(&self, conn: Conn, role: &str, no: &'static str) -> Result<()> {
+    pub(super) fn served(&self, conn: Conn, role: &str, no: &'static str) -> Result<()> {
         let at = self.playing(conn)?.at;
         let here = self.scenes.get(&at).map_or(&[][..], |s| s.map.npcs.as_slice());
         let serves = |npc: &i32| self.roles.get(npc).is_some_and(|roles| roles.iter().any(|r| r == role));
@@ -28,11 +28,17 @@ impl Game {
     }
 
     pub(super) fn reinforce(&mut self, conn: Conn, place: u16) -> Result<()> {
-        self.served(conn, "upgradeitem", NOBODY)?;
         let (item, e) = self.piece(conn, place, "Only equipment items can be Reinforced.")?;
+        // What was found with an ability of its own grows by another table, and somebody else knows how.
+        let amplified = item.ability > 0;
+        let expert = amplified && self.served(conn, "amplifyitem", NOBODY).is_ok();
+        if !expert {
+            self.served(conn, "upgradeitem", NOBODY)?;
+        }
         ensure!(e.slot != "title name", "Titles cannot be reinforced.");
         let none = if item.upgrade > 0 { " any further" } else { "" };
-        let attempt = self.upgrades.next(&e, item.upgrade);
+        let attempt =
+            if amplified { self.amplify.next(&e, item.upgrade) } else { self.upgrades.next(&e, item.upgrade) };
         let attempt = attempt.with_context(|| format!("This item cannot be reinforced{none}."))?;
         let save = &mut self.playing_mut(conn)?.save;
         ensure!(save.gold >= attempt.gold, "You do not have enough Gold.");
@@ -89,16 +95,20 @@ impl Game {
 
     /// How many places it has, if it is here.
     pub(super) fn safe(&self, conn: Conn) -> Result<u16> {
-        self.served(conn, "itemstorage", "Your safe is not here.")?;
-        Ok(SAFES[usize::from(self.playing(conn)?.save.safe).min(SAFES.len() - 1)].0)
+        let play = self.playing(conn)?;
+        if play.owl.is_none() {
+            self.served(conn, "itemstorage", "Your safe is not here.")?;
+        }
+        Ok(play.safe_size())
     }
 
     /// Whether what one wants to put there is not too heavy.
     pub(super) fn safe_holds(&self, conn: Conn, index: i32, count: u32) -> Result<()> {
-        let save = &self.playing(conn)?.save;
+        let play = self.playing(conn)?;
+        let (save, first) = (&play.save, play.safe_size() <= SAFES[0].0);
         let more = self.store.get(index)?.weight() * f64::from(count);
         let over = save.bag.stored_weight(&self.store) + more - SAFE_LOAD;
-        ensure!(save.safe > 0 || over <= 0.0, "These items exceed your Max Safe Weight by {:.3}kg.", over / 1000.0);
+        ensure!(!first || over <= 0.0, "These items exceed your Max Safe Weight by {:.3}kg.", over / 1000.0);
         Ok(())
     }
 
@@ -117,13 +127,13 @@ impl Game {
     }
 
     pub(super) fn grow_safe(&mut self, conn: Conn) -> Result<()> {
-        self.safe(conn)?;
+        let size = self.safe(conn)?;
+        let next = SAFES.iter().position(|(places, _)| *places > size).context("There is no larger safe.")?;
+        let price = SAFES[next - 1].1;
         let save = &mut self.playing_mut(conn)?.save;
-        ensure!(usize::from(save.safe) + 1 < SAFES.len(), "There is no larger safe.");
-        let price = SAFES[usize::from(save.safe)].1;
         ensure!(save.gold >= price, "You do not have enough Gold.");
         save.gold -= price;
-        save.safe += 1;
+        save.safe_places = SAFES[next].0;
         self.send_sheet(conn);
         Ok(())
     }

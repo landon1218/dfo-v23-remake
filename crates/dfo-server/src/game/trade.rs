@@ -1,9 +1,9 @@
 //! Items: wearing, moving, using, buying, selling, repairing, wearing out and dropping them.
 
-use super::{BOSS, Conn, Game, Where};
+use super::{BOSS, Conn, Game, Where, services::{Source, now}};
 use crate::db::Save;
 use anyhow::{Context, Result, bail, ensure};
-use dfo_data::{Effect, Equipment, Goods, Monster, Tab};
+use dfo_data::{ContractKind, Effect, Equipment, Goods, Monster, Tab};
 use dfo_protocol::{
     Item, Loot, NX_SAFE_UPGRADE, NX_SKILL_RESET, NX_TOKEN_10, NX_TOKEN_30, NxPurchase, Repair, SAFES, STORAGE,
     ToClient, nx_item_price, nx_virtual_price, places,
@@ -34,7 +34,12 @@ pub(super) enum Cooling {
     Item(i32),
 }
 
-fn counted(name: &str, count: u32) -> String {
+/// Creatures rest from the moment they are put away.
+fn put_away(item: Item, creature: bool) -> Item {
+    Item { resting: if creature { now() as u32 } else { 0 }, ..item }
+}
+
+pub(super) fn counted(name: &str, count: u32) -> String {
     if count == 1 { name.to_owned() } else { format!("{count} {name}") }
 }
 
@@ -80,7 +85,7 @@ impl Game {
         let worn: f64 = play.save.worn.values().filter_map(|i| Some(self.store.get(i.index).ok()?.weight())).sum();
         let actor = self.scenes.get(&play.at).and_then(|s| s.room.actors.get(&play.me));
         let most = actor.map_or(f64::INFINITY, |a| a.stats.carries.into());
-        Ok([play.save.bag.weight(&self.store) + worn, most])
+        Ok([play.save.bag.weight(&self.store) + worn, most * play.more_weight()])
     }
 
     /// Whether this can be taken along; the error is for the player.
@@ -105,7 +110,8 @@ impl Game {
             Loot::Item(index) => {
                 let goods = self.store.get(index)?;
                 self.can_carry(conn, &goods, index, 1)?;
-                self.give(conn, Item::new(index, 1))?;
+                let item = self.fresh(index, 1, Source::Found);
+                self.give(conn, item)?;
                 Ok(format!("Picked up {}.", goods.name()))
             }
         }
@@ -117,18 +123,25 @@ impl Game {
         let item = *play.save.bag.items.get(&place).context("There is nothing there.")?;
         let (level, job) = (play.level, play.save.job);
         let e = self.store.equipment(item.index)?;
-        ensure!(e.min_level <= level, "{} needs level {}.", e.name, e.min_level);
+        let beyond = play.beyond(ContractKind::of_slot(&e.slot));
+        ensure!(e.min_level <= level + beyond, "{} needs level {}.", e.name, e.min_level);
         let suits = Goods::Equipment(e.clone()).suits(&self.class(job)?.job);
         ensure!(suits, "Your class cannot use {}.", e.name);
         let learned = |skill| play.save.skills.get(&skill).is_some_and(|&level| level > 0);
         ensure!(e.required_skill.is_none_or(learned), "You have not learned the skill needed to use {}.", e.name);
+        let creature = e.slot == "creature";
         // A creature leaves its egg when one takes it along.
-        let hatched = e.becomes.filter(|_| e.slot == "creature" && e.sub_type == 1);
-        let item = Item { index: hatched.unwrap_or(item.index), ..item };
+        let item = if creature { self.taken_along(item) } else { item };
+        // Wearing something breaks its seal for good, until it is sealed again.
+        let item = Item { open: item.open || e.attach == "sealing", ..item };
         let save = &mut self.playing_mut(conn)?.save;
         save.bag.items.remove(&place);
         if let Some(old) = save.worn.insert(e.slot.clone(), item) {
-            save.bag.items.insert(place, old);
+            save.bag.items.insert(place, put_away(old, creature));
+        }
+        if creature {
+            self.creature_taken(conn);
+            self.send_quests(conn);
         }
         self.refresh(conn, false)
     }
@@ -138,7 +151,10 @@ impl Game {
         let item = *save.worn.get(slot).context("Nothing is worn there.")?;
         ensure!(save.bag.room(&self.store, item.index)? > 0, "Your bag is full.");
         self.playing_mut(conn)?.save.worn.remove(slot);
-        self.give(conn, item)?;
+        self.give(conn, put_away(item, slot == "creature"))?;
+        if slot == "creature" {
+            self.send_quests(conn);
+        }
         self.refresh(conn, false)
     }
 
@@ -183,15 +199,18 @@ impl Game {
 
     pub(super) fn use_item(&mut self, conn: Conn, place: u16) -> Result<()> {
         ensure!(!STORAGE.contains(&place), "There is nothing there.");
+        ensure!(self.duel_of(conn).is_none(), "That is not allowed in a duel.");
         let play = self.playing(conn)?;
         let index = play.save.bag.items.get(&place).context("There is nothing there.")?.index;
         let (level, at, me, job) = (play.level, play.at, play.me, play.save.job);
         let goods = self.store.get(index)?;
         let Goods::Stackable(item) = &goods else { return self.equip(conn, place) };
-        ensure!(!item.effects.is_empty(), "This item is not consumable; you cannot use this item.");
+        if item.effects.is_empty() {
+            return self.serve(conn, place);
+        }
         ensure!(item.min_level <= level, "{} needs level {}.", item.name, item.min_level);
         ensure!(goods.suits(&self.class(job)?.job), "Your class cannot use {}.", item.name);
-        let fights = item.effects.iter().any(|(e, _)| matches!(e, Effect::Throw { .. } | Effect::Summon { .. }));
+        let fights = item.effects.iter().any(|(e, _)| matches!(e, Effect::Throw { .. } | Effect::Summon { .. } | Effect::Companion { .. }));
         ensure!(!fights || matches!(at, Where::Run(..)), "That only works in a dungeon.");
         for &(other, count) in &item.consumes {
             let have = self.playing(conn)?.save.bag.count(other);
@@ -227,6 +246,8 @@ impl Game {
         if self.actor(conn).context("You are not in the game.")?.alive() {
             bail!("You are not down.");
         }
+        ensure!(self.duel_of(conn).is_none(), "Nobody gets up again in a duel.");
+        self.check_coins(conn)?;
         let play = self.playing_mut(conn)?;
         ensure!(play.save.tokens > 0, "No more Tokens are available.");
         play.save.tokens -= 1;
@@ -290,88 +311,93 @@ impl Game {
         for &(other, each) in goods.needs() {
             save.bag.spend(other, each * count);
         }
-        self.give(conn, Item::new(index, count))?;
+        let item = self.fresh(index, count, Source::Plain);
+        self.give(conn, item)?;
         self.notice(conn, format!("Bought {} for {price} gold.", counted(goods.name(), count)));
         self.send_sheet(conn);
         Ok(())
     }
 
+    /// What this order costs and what it puts into the bag.
+    fn nx_order(&self, order: &NxPurchase) -> Result<(u32, Option<Item>)> {
+        ensure!((1..=1000).contains(&order.count), "Invalid quantity.");
+        if let Some(unit) = nx_virtual_price(order.item) {
+            ensure!(order.count <= 99, "Invalid quantity.");
+            return Ok((unit * order.count, None));
+        }
+        let goods = self.store.get(order.item)?;
+        let no = || format!("{} is not available in the NX Item Shop.", goods.name());
+        let e = match &goods {
+            Goods::Stackable(_) => {
+                let price = self.cash.price(order.item, order.count).with_context(no)?;
+                let mut item = Item::new(order.item, order.count);
+                if let Goods::Stackable(s) = &goods
+                    && s.days > 0
+                {
+                    item.until = (now() + u64::from(s.days) * 86_400) as u32;
+                }
+                return Ok((price, Some(item)));
+            }
+            Goods::Equipment(e) => e,
+        };
+        ensure!(matches!(goods.tab(), Tab::Avatar | Tab::Creature), no());
+        let whole = nx_item_price(goods.tab(), goods.rarity());
+        let mut item = Item::new(order.item, 1);
+        let share = if e.plans.is_empty() {
+            1.0
+        } else {
+            let (plan, share) = e.plan(order.plan).context("It is not sold like that.")?;
+            if plan.days > 0 {
+                item.until = (now() + u64::from(plan.days) * 86_400) as u32;
+            }
+            item.plan = if plan.sockets.is_empty() { 0 } else { order.plan };
+            share
+        };
+        ensure!(usize::from(order.option) <= e.choices.len(), "It has no such ability.");
+        // Whoever does not choose gets the first.
+        item.option = if e.choices.is_empty() { 0 } else { order.option.max(1) };
+        Ok((((whole as f32 * share).ceil() as u32).max(1), Some(item)))
+    }
+
     pub(super) fn buy_nx(&mut self, conn: Conn, orders: Vec<NxPurchase>) -> Result<()> {
         ensure!(!orders.is_empty() && orders.len() <= 20, "Select between 1 and 20 items to purchase.");
-        let mut total_cost: u32 = 0;
-        let mut safe_upgrades: usize = 0;
-        let mut skill_resets: u32 = 0;
-        let mut needed_slots: [u32; 6] = [0; 6];
-        let tab_idx = |t: Tab| match t {
-            Tab::Equipment => 0,
-            Tab::Use => 1,
-            Tab::Material => 2,
-            Tab::Quest => 3,
-            Tab::Avatar => 4,
-            Tab::Creature => 5,
-        };
-        let mut validated: Vec<(NxPurchase, Option<Goods>)> = Vec::with_capacity(orders.len());
-        let save_snap = self.playing(conn)?.save.clone();
-        for order in orders {
-            ensure!((1..=99).contains(&order.count), "Invalid quantity.");
-            if let Some(unit) = nx_virtual_price(order.item) {
-                if order.item == NX_SKILL_RESET {
-                    ensure!(order.count == 1 && skill_resets == 0, "Only one Skill Reset can be used per checkout.");
-                    skill_resets += 1;
-                } else if order.item == NX_SAFE_UPGRADE {
-                    safe_upgrades += order.count as usize;
-                    ensure!(
-                        usize::from(save_snap.safe) + safe_upgrades < SAFES.len(),
-                        "Your safe is already at maximum size."
-                    );
-                }
-                total_cost = total_cost.checked_add(unit * order.count).context("Total NX overflow.")?;
-                validated.push((order, None));
-            } else {
-                let goods = self.store.get(order.item)?;
-                let tab = goods.tab();
-                let eligible = matches!(tab, Tab::Avatar | Tab::Creature)
-                    || matches!(&goods, Goods::Stackable(s) if !s.effects.is_empty());
-                ensure!(eligible, "{} is not available in the NX Item Shop.", goods.name());
-                let count = if matches!(goods, Goods::Equipment(_)) { 1 } else { order.count };
-                ensure!(count <= goods.stack_limit().min(99), "You cannot buy that many at once.");
-                let idx = tab_idx(tab);
-                needed_slots[idx] += if matches!(goods, Goods::Equipment(_)) { 1 } else { 1 };
-                let room = save_snap.bag.room(&self.store, order.item)?;
-                ensure!(room >= needed_slots[idx], "Not enough free slots in your inventory.");
-                let unit = nx_item_price(tab, goods.rarity());
-                total_cost = total_cost.checked_add(unit * count).context("Total NX overflow.")?;
-                validated.push((NxPurchase { item: order.item, count }, Some(goods)));
+        let many = |item: i32| orders.iter().filter(|o| o.item == item).map(|o| o.count).sum::<u32>();
+        ensure!(many(NX_SKILL_RESET) <= 1, "Only one Skill Reset can be used per checkout.");
+        let grows = many(NX_SAFE_UPGRADE) as usize;
+        let play = self.playing(conn)?;
+        let size = play.safe_size();
+        let larger: Vec<u16> = SAFES.iter().map(|(places, _)| *places).filter(|places| *places > size).collect();
+        ensure!(grows <= larger.len(), "Your safe is already at maximum size.");
+        // Try it on a copy of the bag, so that either all of it fits or nothing is bought.
+        let store = self.store.clone();
+        let (mut bag, nx) = (play.save.bag.clone(), play.save.nx);
+        let waiting = bag.waiting.len();
+        let (mut total, mut bought) = (0u32, 0);
+        for order in &orders {
+            let (price, item) = self.nx_order(order)?;
+            total = total.checked_add(price).context("Total NX overflow.")?;
+            bought += order.count;
+            if let Some(item) = item {
+                bag.add(&store, item)?;
             }
         }
-        ensure!(save_snap.nx >= total_cost, "You need {} more NX.", total_cost - save_snap.nx);
-        if skill_resets > 0 {
-            // Reset skills first so if there is nothing to reset, no NX is deducted.
+        ensure!(bag.waiting.len() == waiting, "Not enough free slots in your inventory.");
+        ensure!(nx >= total, "You need {} more NX.", total - nx);
+        if many(NX_SKILL_RESET) > 0 {
+            // First, so that nothing is paid if there is nothing to reset.
             self.reset_skills(conn)?;
         }
-        self.playing_mut(conn)?.save.nx -= total_cost;
-        let mut bought_count: u32 = 0;
-        for (order, goods) in validated {
-            bought_count += order.count;
-            match order.item {
-                NX_TOKEN_10 => self.playing_mut(conn)?.save.tokens += 10 * order.count,
-                NX_TOKEN_30 => self.playing_mut(conn)?.save.tokens += 30 * order.count,
-                NX_SKILL_RESET => {}
-                NX_SAFE_UPGRADE => {
-                    let save = &mut self.playing_mut(conn)?.save;
-                    save.safe = (usize::from(save.safe) + order.count as usize).min(SAFES.len() - 1) as u8;
-                }
-                _ => {
-                    if goods.is_some() {
-                        self.give(conn, Item::new(order.item, order.count))?;
-                    }
-                }
-            }
+        let save = &mut self.playing_mut(conn)?.save;
+        save.nx -= total;
+        save.bag = bag;
+        save.tokens += 10 * many(NX_TOKEN_10) + 30 * many(NX_TOKEN_30);
+        if let Some(places) = grows.checked_sub(1).and_then(|i| larger.get(i)) {
+            save.safe_places = *places;
         }
         if let Ok(play) = self.playing(conn) {
             self.store(play);
         }
-        self.notice(conn, format!("NX Shop: Purchased {bought_count} item(s) for {total_cost} NX!"));
+        self.notice(conn, format!("NX Shop: Purchased {bought} item(s) for {total} NX!"));
         self.send_sheet(conn);
         Ok(())
     }
@@ -472,10 +498,22 @@ impl Game {
             let e = self.store.equipment(item.index)?;
             if e.durability == 0 || item.wear < e.durability {
                 let mut piece = (*e).clone();
-                self.upgrades.apply(&mut piece, item.upgrade);
+                piece.at_quality(item.quality);
+                piece.choose(item.option);
+                self.set_emblems(&mut piece, item.emblems);
+                if item.ability > 0 {
+                    self.amplify.upgrades.apply(&mut piece, item.upgrade);
+                    if let Some((stat, n)) = self.amplify.worth(&e, item.ability, item.upgrade) {
+                        *piece.stats.0.entry(stat.into()).or_default() += f64::from(n);
+                    }
+                } else {
+                    self.upgrades.apply(&mut piece, item.upgrade);
+                }
                 sound.push(piece);
             }
         }
+        sound.extend(self.inborn(save));
+        sound.extend(self.tamed(save));
         Ok(sound)
     }
 

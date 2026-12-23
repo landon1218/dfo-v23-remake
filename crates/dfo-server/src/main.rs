@@ -6,7 +6,8 @@ const HELP: &str = "dfo-server [options]
   --client DIR     original client folder (or set DFO_CLIENT)
   --content DIR    our own files, then any mods; repeat for more  [content]
   --database FILE  accounts and characters                        [dfo.sqlite]
-  --listen ADDRESS address and port                               [0.0.0.0:7050]";
+  --listen ADDRESS address and port                               [0.0.0.0:7050]
+  --fatigue on|off 156 rooms a day for each character             [off]";
 
 fn lan_ip() -> Option<String> {
     let sock = UdpSocket::bind("0.0.0.0:0").ok()?;
@@ -20,6 +21,7 @@ fn main() -> Result<()> {
         client: std::env::var_os("DFO_CLIENT").map(PathBuf::from).unwrap_or_default(),
         content: Vec::new(),
         database: "dfo.sqlite".into(),
+        fatigue: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -33,6 +35,7 @@ fn main() -> Result<()> {
             "--content" => config.content.push(value.into()),
             "--database" => config.database = value.into(),
             "--listen" => config.address = value,
+            "--fatigue" => config.fatigue = value == "on",
             _ => bail!("unknown option {arg}\n{HELP}"),
         }
     }

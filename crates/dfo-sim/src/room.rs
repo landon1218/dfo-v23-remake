@@ -4,7 +4,7 @@ use crate::{
     actor::{Actor, Id, State, Swing, overlap},
     ai::Mind,
     body::{Library, Motion, Sort},
-    code::Cast,
+    code::{Cast, NATURE},
     gear::Blow,
     rules::{Damage, GRAVITY, Rng, damage, hit_stun_ms},
     score::{Feats, OVERKILL},
@@ -13,7 +13,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use dfo_data::{
-    AttackInfo, CELL, Clause, Content, DamageType, Direction, Effect, Element, End, Happening, HitKind, Map, Moment, Object, Pass,
+    AttackInfo, CELL, Clause, Content, DamageType, Direction, Effect, Element, End, Equality, Happening, HitKind, Map, Moment, Object, Pass,
     Reaction, Strike, TILE_COLUMNS, Tile, Wear, WeaponHit,
 };
 use serde::{Deserialize, Serialize};
@@ -362,6 +362,21 @@ pub enum Event {
     },
 }
 
+/// What a creature does, and how well.
+#[derive(Debug, Clone, Default)]
+pub struct Performance {
+    /// The object that plays it.
+    pub object: i32,
+    /// Its attack, and what stands for a fighter's strength.
+    pub strength: (f32, f32),
+    pub level: u8,
+    /// In percent.
+    pub piercing: f32,
+    /// What its level makes of the skill, and what is the same at every level.
+    pub values: Vec<f32>,
+    pub numbers: Vec<f32>,
+}
+
 /// Numbers for what the room makes itself, so they never clash with the server's.
 const OWN_IDS: Id = 0x8000_0000;
 /// How long a dead monster lies there.
@@ -385,6 +400,10 @@ pub struct Room {
     pub library: Option<Arc<Library>>,
     /// Of the dungeon, for what is summoned: 0 to 3.
     pub difficulty: usize,
+    /// Where nobody's level counts, what makes them equals.
+    pub equality: Option<Arc<Equality>>,
+    /// Monsters do nothing until someone strikes one.
+    pub asleep: bool,
     pub(crate) arrivals: Vec<Arrival>,
     pub(crate) minds: BTreeMap<Id, Mind>,
     pub(crate) rng: Rng,
@@ -418,6 +437,8 @@ impl Room {
             tick: 0,
             library: None,
             difficulty: 0,
+            equality: None,
+            asleep: false,
             arrivals: Vec::new(),
             minds: BTreeMap::new(),
             rng: Rng(seed),
@@ -454,7 +475,11 @@ impl Room {
         actor.be_given(&given);
         let plain =
             || self.library.as_ref().filter(|_| by_skill).and_then(|l| l.programs.get(&l.content, PLAIN_OBJECT));
-        if let Some(program) = actor.body.program.clone().or_else(plain) {
+        if let (Sort::Monster, Some(program)) = (actor.sort(), actor.body.program.clone()) {
+            // Beside whatever it does of its own accord, until it falls.
+            let always = Cast { left_ms: Some(f32::INFINITY), ..Cast::new(program, None) };
+            actor.buffs.insert(NATURE, always);
+        } else if let Some(program) = actor.body.program.clone().or_else(plain) {
             let data = if given.is_map() { given } else { rhai::Map::new().into() };
             actor.cast = Some(Cast { data, ..Cast::new(program, learned) });
         }
@@ -485,6 +510,43 @@ impl Room {
         Ok(id)
     }
 
+    /// `owner`'s creature shows what it can do.
+    pub fn show_off(&mut self, owner: Id, at: [f32; 3], what: &Performance) -> Result<Id> {
+        let library = self.library.clone().context("the room has no library")?;
+        let master = self.actors.get(&owner).context("nobody has this creature")?;
+        let (team, left, level) = (master.team, master.left, master.stats.level);
+        let evened = master.stats.evened;
+        let id = self.fresh_id();
+        let mut actor = Actor::new(id, team, library.object(what.object, level)?, at);
+        (actor.left, actor.master) = (left, Some(owner));
+        actor.stats = crate::Stats {
+            strength: what.strength.1,
+            intelligence: what.strength.1,
+            creature: what.strength.0,
+            hp_max: actor.stats.hp_max,
+            evened,
+            ..crate::Stats { level, move_speed: 1000.0, attack_speed: 1000.0, cast_speed: 1000.0, ..Default::default() }
+        };
+        actor.piercing = 1000.0;
+        let list = |of: &[f32]| of.iter().map(|&n| rhai::Dynamic::from(f64::from(n))).collect::<rhai::Array>().into();
+        let given: rhai::Map = [
+            ("level".into(), rhai::Dynamic::from(i64::from(what.level))),
+            ("piercing".into(), rhai::Dynamic::from(f64::from(what.piercing))),
+            ("values".into(), list(&what.values)),
+            ("numbers".into(), list(&what.numbers)),
+        ]
+        .into();
+        actor.given = Some((None, given.into()));
+        self.add(actor);
+        self.events.push(Event::Arrived { id });
+        Ok(id)
+    }
+
+    /// Programs that made a mistake in this room, and in which function.
+    pub fn mistakes(&self) -> Vec<String> {
+        self.told.iter().cloned().collect()
+    }
+
     pub fn remove(&mut self, id: Id) -> Option<Actor> {
         self.minds.remove(&id);
         self.actors.remove(&id)
@@ -492,8 +554,8 @@ impl Room {
 
     /// Monsters that still have to be beaten.
     pub fn enemies_left(&self, team: u8) -> usize {
-        let coming = self.arrivals.iter().filter(|a| a.sort == Sort::Monster && a.team != team && a.team != NO_SIDE).count();
-        let foe = |a: &&Actor| a.sort() == Sort::Monster && a.team != team && a.team != NO_SIDE && a.alive();
+        let coming = self.arrivals.iter().filter(|a| a.sort != Sort::Object && a.team != team && a.team != NO_SIDE).count();
+        let foe = |a: &&Actor| a.by_computer() && a.team != team && a.team != NO_SIDE && a.alive();
         let here = self.actors.values().filter(foe).count();
         here + coming
     }
@@ -518,12 +580,23 @@ impl Room {
         self.end_lives(dt_ms);
     }
 
+    /// Whether something stands in the way.
+    fn is_solid(a: &Actor) -> bool {
+        let clear = |o: &Object| a.let_by || o.wear.as_ref().is_some_and(|w| w.clears && a.worn >= w.stages[1]);
+        // A chandelier hangs over everyone's head.
+        a.alive() && a.pos[2] < HEAD && a.body.object.as_ref().is_some_and(|o| o.pass != Pass::All && !clear(o))
+    }
+
+    /// Where the things that were in something come to lie: at its feet, if it still stands there.
+    pub fn beside(&self, id: Id, pos: [f32; 2]) -> [f32; 2] {
+        let Some(a) = self.actors.get(&id).filter(|a| Self::is_solid(a)) else { return pos };
+        let aside = a.reach[1] + 2.0;
+        let mut spots = [aside, -aside].map(|y| [pos[0], pos[1] + y]).into_iter();
+        spots.find(|p| self.ground.fits(*p, [1.0, 1.0], false)).unwrap_or(pos)
+    }
+
     fn move_all(&mut self, dt_ms: f32) {
-        let clear = |a: &Actor, o: &Object| a.let_by || o.wear.as_ref().is_some_and(|w| w.clears && a.worn >= w.stages[1]);
-        let solid = |a: &&Actor| {
-            // A chandelier hangs over everyone's head.
-            a.alive() && a.pos[2] < HEAD && a.body.object.as_ref().is_some_and(|o| o.pass != Pass::All && !clear(a, o))
-        };
+        let solid = |a: &&Actor| Self::is_solid(a);
         let block = |a: &Actor| Block {
             id: a.id,
             pos: [a.pos[0], a.pos[1]],
@@ -686,7 +759,8 @@ impl Room {
             }
             let turncoat = a.turncoat();
             for t in self.actors.values() {
-                let wanted = if t.id == a.id {
+                // A thing's `[attack myself]` is about who made it.
+                let wanted = if t.id == a.id || (a.sort() == Sort::Object && self.origin_of(a.id) == t.id) {
                     swing.info.hits_self
                 } else if t.team == NO_SIDE {
                     // Struck only by the side of whoever made it.
@@ -781,6 +855,13 @@ impl Room {
         }
         let info = &info;
         let Damage { mut amount, critical } = damage(info, swing.boost, &attacker.stats, &target.stats, &mut self.rng);
+        if let Some(role) = self.actors.get(&owner).and_then(|o| o.body.role.as_ref()).filter(|_| amount > 0.0) {
+            amount = (amount * role.who.damage).max(1.0).floor();
+        }
+        if let Some(equality) = self.equality.as_ref().filter(|_| target.sort() == Sort::Player && amount > 0.0) {
+            let health = target.hp / target.stats.hp_max.max(1.0) * 100.0;
+            amount = (amount * equality.mercy(target.pos[2] >= 1.0, health)).max(1.0).floor();
+        }
         // A raised guard helps against what comes from the front.
         let performs = matches!(target.state, State::Skill(..)) && target.left != attacker.left;
         let ward =
@@ -815,7 +896,10 @@ impl Room {
                 overkill: feats.overkill,
                 skill: None,
             };
-            amount = self.gear_answers(owner, Moment::Struck, Some(to), &blow).on(amount, 1.0);
+            // What gear does as its wearer strikes is not for the creature's blows.
+            if attacker.stats.creature == 0.0 {
+                amount = self.gear_answers(owner, Moment::Struck, Some(to), &blow).on(amount, 1.0);
+            }
             let softer = self.gear_answers(to, Moment::Hurt, Some(owner), &blow);
             amount = softer.on(amount, -1.0);
             self.give_back(owner, to, amount * softer.returns / 100.0);
@@ -823,7 +907,7 @@ impl Room {
         // A barrier of the target's side takes what comes from outside it.
         if let Some(guard) = self.barrier_against(by, to).filter(|_| !missed && amount > 0.0) {
             if let Some(attacker) = self.actors.get_mut(&by) {
-                attacker.swing.as_mut().expect("checked above").done.push(to);
+                attacker.swing.iter_mut().for_each(|s| s.done.push(to));
                 attacker.gone |= !goes_on;
             }
             if let Some(g) = self.actors.get_mut(&guard) {
@@ -832,8 +916,9 @@ impl Room {
             }
             return;
         }
+        // What gear answered with may have ended the blow already.
         if let Some(attacker) = self.actors.get_mut(&by) {
-            attacker.swing.as_mut().expect("checked above").done.push(to);
+            attacker.swing.iter_mut().for_each(|s| s.done.push(to));
             if missed {
                 return;
             }
@@ -841,6 +926,7 @@ impl Room {
                 attacker.freeze_ms = attacker.freeze_ms.max(stop);
             }
             attacker.last_struck = Some(to);
+            self.asleep = false;
             attacker.last_critical = critical;
             attacker.gone |= !goes_on;
         }
@@ -879,7 +965,7 @@ impl Room {
         self.object_sound(to, "on damage");
         self.tell_of_hit(by, owner, to, amount);
         self.happens(by, Happening::Struck, Some(to));
-        self.react_to_striking(by);
+        self.react_to_striking(by, owner);
         let Some(target) = self.actors.get(&to) else { return };
         let target_wears = target.body.object.as_ref().is_some_and(|o| o.wear.is_some());
         if target.hp <= 0.0 {
@@ -931,12 +1017,13 @@ impl Room {
         match a.sort() {
             Sort::Object if a.body.object.as_ref().is_some_and(|o| o.wear.is_some()) => self.crack(id, by),
             Sort::Object => a.gone = true,
-            sort => {
+            _ => {
                 a.die();
-                if sort == Sort::Monster {
+                if a.by_computer() {
                     a.life_ms = Some(CORPSE_MS.max(a.clip().duration_ms() + 500.0));
                 }
                 self.events.push(Event::Died { id, by: by.unwrap_or(id) });
+                self.speak_last(id, dfo_data::Cue::Die);
             }
         }
     }
@@ -1037,8 +1124,8 @@ impl Room {
 
     /// Make everyone of a team fall, without anyone to thank for it.
     pub fn fell_all(&mut self, team: u8) {
-        self.arrivals.retain(|a| a.team != team || a.sort != Sort::Monster);
-        let fall = |a: &&Actor| a.team == team && a.sort() == Sort::Monster && a.alive();
+        self.arrivals.retain(|a| a.team != team || a.sort == Sort::Object);
+        let fall = |a: &&Actor| a.team == team && a.by_computer() && a.alive();
         let ids: Vec<Id> = self.actors.values().filter(fall).map(|a| a.id).collect();
         ids.into_iter().for_each(|id| self.kill(id, None));
     }
@@ -1103,7 +1190,14 @@ impl Room {
                 return;
             }
         }
-        let master = self.remove(id).and_then(|a| a.master);
+        let removed = self.remove(id);
+        let master = removed.as_ref().and_then(|a| a.master);
+        // What a creature threw outlives its performance and is its owner's then.
+        if removed.is_some_and(|a| a.stats.creature > 0.0 && a.sort() == Sort::Object) {
+            let orphans = self.actors.values_mut().filter(|a| a.master == Some(id));
+            orphans.for_each(|a| a.master = master);
+            self.arrivals.iter_mut().filter(|a| a.by == Some(id)).for_each(|a| a.by = master);
+        }
         self.events.push(Event::Gone { id });
         if let Some(master) = master {
             self.happens(master, Happening::ChildDestroyed, None);
@@ -1136,12 +1230,12 @@ impl Actor {
     }
 
     /// Confused badly enough to hit its own side.
-    fn turncoat(&self) -> bool {
+    pub(crate) fn turncoat(&self) -> bool {
         self.ailments.iter().any(|a| a.status == Status::Confuse && a.power[0] == 1.0)
     }
 
     /// Held so firmly that hits do not move it.
-    fn pinned(&self) -> bool {
+    pub(crate) fn pinned(&self) -> bool {
         self.held.is_some() || [Status::Freeze, Status::Stone, Status::Hold].into_iter().any(|s| self.has(s))
     }
 

@@ -11,7 +11,7 @@ godot=tools/godot/Godot_v4.7.2-stable_win64_console.exe
 $godot --headless --path client -s "$(pwd -W 2>/dev/null || pwd)/re/check.gd" > "$out/check.log" 2>&1 || { grep -A1 "SCRIPT ERROR\|does not" "$out/check.log"; exit 1; }
 abs() { (cd "$1" && (pwd -W 2>/dev/null || pwd)); }
 [ -n "${SEED:-}" ] && { cargo run -q --release -p dfo-server --example seed -- "$out/test.sqlite" "$name" "bot password" "$SEED" || exit 1; }
-"${BIN:-target/release}/dfo-server" --client client/game --content content \
+"${BIN:-target/release}/dfo-server" --client client/game --content content ${MORE:+--content "$MORE"} \
     --database "$(abs "$out")/test.sqlite" --listen 127.0.0.1:$port > "$out/server.log" 2>&1 &
 server=$!
 trap 'kill $server 2>/dev/null' EXIT

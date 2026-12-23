@@ -94,11 +94,17 @@ impl GoodsList {
         Ok(Self { equipment, stackables: content.list("stackable/stackable.usa.lst")? })
     }
 
+    /// The list of all countries. Some of what the computer's fighters wear is missing in the one of the game's own.
+    pub fn everywhere(content: &Content) -> Result<Self> {
+        let equipment = content.list("equipment/equipment.lst")?;
+        Ok(Self { equipment, stackables: content.list("stackable/stackable.lst")? })
+    }
+
     pub fn read(&self, content: &Content, index: i32) -> Result<Goods> {
         if let Some(path) = self.equipment.get(&index) {
             return Ok(Goods::Equipment(Arc::new(Equipment::load(content, path)?)));
         }
         let path = self.stackables.get(&index).with_context(|| format!("There is no item {index}."))?;
-        Ok(Goods::Stackable(Arc::new(Stackable::load(content, path)?)))
+        Ok(Goods::Stackable(Arc::new(Stackable::load(content, index, path)?)))
     }
 }

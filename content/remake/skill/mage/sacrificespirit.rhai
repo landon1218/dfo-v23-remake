@@ -23,7 +23,7 @@ fn start(me) {
                 if me.level_of(sk) > 0 {
                     let dx = (sp.x - me.x) * me.ahead;
                     let dy = sp.y - me.y;
-                    me.make(objs[e], dx, dy, 20, #{ percent: me.info_of(sk, 1), life: 600, gap: 300 });
+                    me.make(objs[e], dx, dy, 20, #{ percent: me.info_of(sk, 1), flight: 600, gap: 300 });
                 }
                 sp.fade(0);
             }

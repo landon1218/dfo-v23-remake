@@ -5,6 +5,7 @@ extends Control
 const Art = preload("res://ui/art.gd")
 const Bag = preload("res://ui/bag.gd")
 const Cell = preload("res://ui/item_cell.gd")
+const Choose = preload("res://ui/choose.gd")
 const Controls = preload("res://ui/controls.gd")
 const CASH = "interface/cashshop/newcashshop.img"
 const BUY = "interface/cashshop/cs_buywindow.img"
@@ -385,6 +386,12 @@ func update_puppet() -> void:
 func add_to_cart(goods: Dictionary) -> void:
 	if cart.size() >= MOST:
 		return hud.chat.add("No more than %d things can be bought at once." % MOST, Art.BAD)
+	if goods.get("slot", "").contains("avatar"):
+		return Choose.between(self, game, goods, put_in)
+	put_in(goods)
+
+
+func put_in(goods: Dictionary) -> void:
 	cart.append(goods)
 	game.play_sound("ICON_PICK")
 	update_money()
@@ -441,7 +448,7 @@ func confirm_purchase() -> void:
 		return
 	var orders: Array[Dictionary] = []
 	for goods in cart:
-		orders.append({"item": int(goods.index), "count": int(goods.count)})
+		orders.append({"item": int(goods.index), "count": int(goods.count), "plan": goods.get("plan", 0), "option": goods.get("option", 0)})
 	before = sheet.get("nx", 0)
 	game.buy_nx(orders)
 

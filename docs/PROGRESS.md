@@ -6,7 +6,7 @@ All 6 Dungeon Fighter Online V23 (English) character classes, their active and p
 
 Verified via `.\test.ps1 -Mode all -Report docs\SKILL_REPORT.md -Json re\out\skill_report.json`:
 
-- **Compiled Rhai programs**: **548** (`0` compile errors)
+- **Compiled Rhai programs**: **674** (`0` compile errors)
 - **Missing active skills (`TodoAct`)**: **0** across all 6 classes
 - **60 Hz deterministic skill simulation**: **510 skills tested — 465 PASS, 45 WARN, 0 FAIL**
 
@@ -91,6 +91,17 @@ Then, after playing it:
 - Guns are drawn, and hit, only as the wearer's class has them; before, both gunners had each other's guns as well.
 - Text is smooth at any size of the window. The mouse pointer is the original's, one picture for each use.
 - People greet once, not at every menu. Map select has the original's arrows on the signs themselves.
+
+## 6. The rest of the game (2026-12-22)
+
+- Creatures fight, eat and learn; computer players help and are hunted; the Tower of Illusion; skills by typed commands.
+- Duels, emoticons, the glow of reinforced weapons, guilds with their skills, mail, marks and chat.
+- Hell Mode with its three fiends and their loot; the tutorial, advice, tips and the guide book; awakening pictures;
+  forbidden names and the chat filter; Ctrl shows the names of what lies on the ground.
+- Monsters wear their gear and use the attacks that only the original's code knew; bombs, nuts, flasks and disks work.
+- Scaled pictures stand where they should: large monsters were drawn 40 to 120 px too low, and explosions off centre.
+
+What is known, guessed and missing is in [PARITY.md](PARITY.md).
 
 Our own, not the original's: the places of skills in the tree (V23 has no such data) and the NX rules
 (2,000 to begin with; 100 to 250 for clearing a dungeon of one's level, 50 or 100 a quest, 150 a level).

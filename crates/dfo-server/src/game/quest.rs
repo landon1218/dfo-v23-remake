@@ -1,11 +1,11 @@
 //! Quests: having them, what counts towards them, and what they bring.
 
-use super::{Conn, Game, Run, Where, trade::today};
+use super::{Conn, Game, Run, Where, services::Source, trade::today};
 use crate::db::Save;
 use anyhow::{Context, Result, ensure};
 use dfo_data::{Content, Feat, Find, Goal, Grade, List, Quest, Reward, Tab, Target, quest_list};
 use dfo_protocol::{Item, Loot, QuestBook, QuestState, Score, ToClient, places};
-use dfo_sim::Id;
+use dfo_sim::{Actor, CHARACTERS, Id};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// As many at once as in the original.
@@ -27,9 +27,7 @@ pub(super) fn load(content: &Content, dungeons: &[i32], exists: impl Fn(i32) -> 
             Goal::Bring(things) => things.iter().all(|(item, _)| *item == 0 || exists(*item)),
             Goal::Clear { dungeon, .. } => there(dungeon),
             Goal::Hunt(prey) => prey.iter().all(|p| there(&p.dungeon)),
-            Goal::Room { .. } | Goal::Meet(_) => true,
-            // Until players can fight each other.
-            Goal::Rank(_) => false,
+            Goal::Room { .. } | Goal::Meet(_) | Goal::Rank(_) => true,
         };
         if possible {
             quests.insert(index, Arc::new(quest));
@@ -83,8 +81,7 @@ impl Game {
         again
             && !q.withdrawn
             && !q.event
-            // Until there are creatures to raise.
-            && !q.for_creature
+            && self.has_creature(save, q.creature)
             && !save.quests.contains_key(&index)
             && q.suits(job, save.grow_type.into(), level)
             && (!first_class || save.grow_type == 0)
@@ -122,6 +119,7 @@ impl Game {
                     prey.iter().enumerate().map(|(i, p)| least(count(i), p.count)).collect()
                 }
                 Goal::Meet(npc) if *npc == q.taker => vec![(1, true)],
+                Goal::Rank(rank) => vec![least(self.duels.rank(play.save.duel_points).into(), (*rank).max(0) as u32)],
                 _ => vec![least(counts.first().copied().unwrap_or(0), 1)],
             };
             let ready = parts.iter().all(|(_, done)| *done);
@@ -187,6 +185,8 @@ impl Game {
         self.stands_here(conn, q.taker)?;
         let state = self.quest_states(conn).into_iter().find(|s| s.quest == index);
         ensure!(state.context("You are not on that quest.")?.ready, "This quest is not finished yet.");
+        let along = self.has_creature(&self.playing(conn)?.save, q.creature);
+        ensure!(along, "The creature that this quest is for must be with you.");
         let chosen = q.choices.get(usize::from(choice)).copied();
         ensure!(q.choices.is_empty() || chosen.is_some(), "Please select a reward item.");
 
@@ -259,6 +259,7 @@ impl Game {
                 self.notice(conn, "Awakening complete! You have unlocked your awakened power.".into());
                 class_changed = true;
             }
+            Reward::CreatureEvolution(into) => self.creature_grows(conn, *into),
             _ => {}
         }
         if class_changed {
@@ -284,7 +285,8 @@ impl Game {
         if item == 0 {
             self.earn(conn, count.into());
         } else if count > 0 && self.store.get(item).is_ok() {
-            self.give(conn, Item::new(item, count))?;
+            let item = self.fresh(item, count, Source::Plain);
+            self.give(conn, item)?;
         }
         Ok(())
     }
@@ -378,12 +380,21 @@ impl Game {
     pub(super) fn quest_room(&mut self, at: Where) {
         let Some(map) = self.scenes.get(&at).map(|s| s.map_path.clone()) else { return };
         for (_, conn, n, q) in self.quests_at(at) {
-            if let Goal::Room { map: wanted, .. } = q.goal
-                && self.quest_rooms.get(&wanted) == Some(&map)
+            if let Goal::Room { map: wanted, rescue } = &q.goal
+                && self.quest_rooms.get(wanted) == Some(&map)
+                && rescue.iter().all(|who| self.stands(at, *who))
             {
                 self.count(conn, n, 0, 1);
             }
         }
+    }
+
+    /// Whether a fighter on the players' side got through. Enemies are beaten when their room is.
+    fn stands(&self, at: Where, who: i32) -> bool {
+        let Some(scene) = self.scenes.get(&at) else { return false };
+        let friend = scene.map.fighters.iter().any(|f| f.index == who && f.friend);
+        let same = |a: &Actor| a.alive() && a.team == CHARACTERS && a.body.role.as_ref().is_some_and(|r| r.index == who);
+        !friend || scene.room.actors.values().any(same)
     }
 
     /// The boss is down.

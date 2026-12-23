@@ -19,7 +19,7 @@ fn start(me) {
         me.wear("thunderstrikearea", -1, 0, 0, me.fixed(4) * 0.0033112583);
         me.sound("THUNDERC_MCIRCLE");
         me.sound("WZ_THUNDERC_01");
-        this.cool(me, "thunderstrike");
+        this.cool_spell(me, "thunderstrike");
         return;
     }
     me.last(me.fixed(0));

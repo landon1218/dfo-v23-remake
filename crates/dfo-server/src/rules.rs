@@ -96,6 +96,8 @@ pub struct ServerRules {
     /// For finishing with rank B, A, S, SS and SSS.
     pub rank_exp: Vec<f32>,
     pub cards: CardRules,
+    pub hell: HellRules,
+    pub manners: dfo_data::Manners,
 }
 
 fn pick(list: &[f32], i: usize) -> f32 {
@@ -120,6 +122,8 @@ impl ServerRules {
             gold: gold.as_chunks().0.iter().map(|r: &[f32; 3]| (r[0] as u32, [r[1], r[2]])).collect(),
             rank_exp: list("clear rank exp bonusrate")?,
             cards: CardRules::load(content)?,
+            hell: HellRules::load(content)?,
+            manners: dfo_data::Manners::load(content)?,
         })
     }
 
@@ -142,6 +146,49 @@ impl ServerRules {
 fn roll_rarity(ends: &[u32], rng: &mut Rng) -> u32 {
     let roll = rng.below(10_000);
     ends.iter().position(|&end| roll < end).unwrap_or(0) as u32
+}
+
+/// What a fiend of Hell Mode leaves behind: `etc/itemdropinfo_monster_hell.etc`.
+#[derive(Debug, Clone)]
+pub struct HellRules {
+    /// How often it is rolled.
+    rolls: usize,
+    /// First and last level, then the chances out of 10000 by difficulty.
+    chances: Vec<[u32; 6]>,
+    rarity: Vec<u32>,
+    /// Level to how far below and above it the items' levels go, the last not included.
+    reach: BTreeMap<u32, [u32; 2]>,
+}
+
+impl HellRules {
+    fn load(content: &Content) -> Result<Self> {
+        let s = content.script("etc/itemdropinfo_monster_hell.etc")?;
+        let whole = |tag: &str| -> Result<Vec<u32>> {
+            let list = s.get(tag).with_context(|| format!("itemdropinfo_monster_hell.etc has no [{tag}]"))?;
+            Ok(floats(list).iter().map(|&v| v as u32).collect())
+        };
+        Ok(Self {
+            rolls: whole("drop prob count")?.first().map_or(0, |n| *n as usize),
+            chances: whole("dungeon difficulty drop prob")?.as_chunks().0.to_vec(),
+            rarity: whole("basis of rarity dicision")?,
+            reach: whole("item drop ref table")?.as_chunks().0.iter().map(|r: &[u32; 3]| (r[0], [r[1], r[2]])).collect(),
+        })
+    }
+
+    /// The levels and the rarity of each thing it leaves.
+    pub fn roll(&self, level: u32, difficulty: usize, rng: &mut Rng) -> Vec<(RangeInclusive<u32>, u32)> {
+        let Some(row) = self.chances.iter().find(|r| (r[0]..=r[1]).contains(&level)) else { return Vec::new() };
+        let chance = row[2 + difficulty.min(3)] as f32 / 100.0;
+        let [below, above] = self.reach.get(&level).copied().unwrap_or([6, 2]);
+        let levels = level.saturating_sub(below)..=(level + above).saturating_sub(1);
+        let mut found = Vec::new();
+        for _ in 0..self.rolls {
+            if rng.percent(chance) {
+                found.push((levels.clone(), roll_rarity(&self.rarity, rng)));
+            }
+        }
+        found
+    }
 }
 
 /// What lies under the cards after a dungeon: `etc/itemdropinfo_clearreward.etc`.

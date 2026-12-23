@@ -28,7 +28,7 @@ fn tag(q: &Quest) -> i32 {
     match (&q.reward, q.grade) {
         _ if q.event => 9,
         (Reward::Class(_), _) => 4,
-        (Reward::CreatureEvolution, _) => 8,
+        (Reward::CreatureEvolution(_), _) => 8,
         (_, Grade::Daily) => 11,
         (_, Grade::Epic) => 0,
         (_, Grade::Achievement) => 7,
@@ -63,7 +63,7 @@ impl DfoGame {
             _ if fresh && any(&|q| q.event) => Some(sign::EVENT),
             _ if fresh && any(&|q| matches!(q.reward, Reward::Class(_))) => Some(sign::JOB_CHANGE),
             _ if fresh && any(&|q| matches!(q.reward, Reward::Awakening(_))) => Some(sign::AWAKENING),
-            _ if fresh && any(&|q| q.reward == Reward::CreatureEvolution) => Some(sign::CREATURE),
+            _ if fresh && any(&|q| matches!(q.reward, Reward::CreatureEvolution(_))) => Some(sign::CREATURE),
             _ if any(&|q| q.grade == Grade::Daily) => Some(sign::DAILY),
             _ if any(&epic) => Some(if new(&epic) { sign::NEW_EPIC } else { sign::EPIC }),
             _ if new(&ordinary) => Some(sign::NEW_ORDINARY),
@@ -88,6 +88,7 @@ impl DfoGame {
                 };
                 prey.iter().map(|p| (name(p.who), p.count)).collect()
             }
+            Goal::Rank(rank) => vec![("Duel Rank".to_owned(), (*rank).max(0) as u32)],
             _ => vec![(String::new(), 1)],
         }
     }

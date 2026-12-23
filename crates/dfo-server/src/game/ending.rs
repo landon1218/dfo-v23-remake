@@ -1,10 +1,10 @@
 //! The score of a dungeon run, and what there is for finishing it.
 
-use super::{Conn, Game, MONSTERS, Where};
+use super::{Conn, Game, MONSTERS, Where, services::{Source, now}};
 use crate::rules::{Group, kill_exp};
 use anyhow::{Context, Result, bail, ensure};
-use dfo_protocol::{CARDS, Ending, Item, Prize, Score, ToClient};
-use dfo_sim::{Event, Id, Sort, TICKS_PER_SECOND, Tally, Who};
+use dfo_protocol::{CARDS, Ending, Prize, Score, ToClient};
+use dfo_sim::{Event, Id, Rank, TICKS_PER_SECOND, Tally, Who};
 
 fn score(tally: &Tally) -> Score {
     Score {
@@ -26,7 +26,7 @@ impl Game {
         }
         let who = |id: Id| match scene.room.actors.get(&id) {
             _ if scene.players.contains_key(&id) => Who::Player,
-            Some(a) if a.team == MONSTERS && a.sort() == Sort::Monster => Who::Monster,
+            Some(a) if a.team == MONSTERS && a.by_computer() => Who::Monster,
             _ => Who::Other,
         };
         r.tally.monsters += more;
@@ -58,18 +58,27 @@ impl Game {
         let dungeon_tier_level = level.max(min_level);
         let seconds = ((self.tick - r.started) / u64::from(TICKS_PER_SECOND)) as u32;
         self.quest_clear(at, run, seconds, &score);
-        // Ours: finishing is worth ten kills.
-        let base = kill_exp(&self.library.tables, level) * 10.0;
-        let (alone, together) =
-            (self.rules.exp(base, hard.into(), 1), self.rules.exp(base, hard.into(), players.len()));
+        let party = players.len();
         for (id, conn) in players {
+            // Ours: finishing is worth ten kills.
+            let own = self.playing(conn).map_or(level, |p| p.level);
+            let worth = self.runs.get(&run).map_or(level, |r| r.level_for(own));
+            let base = kill_exp(&self.library.tables, worth) * 10.0;
+            let (alone, together) = (self.rules.exp(base, hard.into(), 1), self.rules.exp(base, hard.into(), party));
             let Some(gains) = self.runs.get_mut(&run).map(|r| std::mem::take(r.gains(id))) else { return };
             let exp = gains.exp + alone;
             let rank = (exp as f32 * self.rules.rank_bonus(score.rank)) as i64;
+            // A potion doubles what the dungeon as a whole is worth.
+            let event = if self.playing(conn).is_ok_and(|p| p.save.learning_until > now()) { together } else { 0 };
             let mut records = [false; 3];
             let mut player_level = u32::MAX;
             if let Ok(play) = self.playing_mut(conn) {
                 player_level = play.level;
+                // The original's tips say which rank opens Master's Road and King's Road.
+                let needed = [Rank::F, Rank::B, Rank::S].get(usize::from(hard));
+                let open = play.save.open_to(index);
+                let next = if hard == open && needed.is_some_and(|r| score.rank >= *r) { open + 1 } else { open };
+                play.save.opened.insert(index, next);
                 let best = play.save.cleared.entry(index).or_insert(hard);
                 *best = hard.max(*best);
                 let best = play.save.records.entry(format!("{index}/{hard}")).or_insert([0.0, 0.0, f32::MAX]);
@@ -85,24 +94,24 @@ impl Game {
                 score,
                 records,
                 exp,
-                bonuses: [rank, together - alone, 0, 0, 0, 0, 0, 0],
+                bonuses: [rank, together - alone, 0, 0, 0, event, 0, 0],
                 found: gains.found,
-                card_price: self.rules.cards.price(level),
+                card_price: self.rules.cards.price(worth),
             }));
-            self.gain_exp(conn, together + rank);
+            self.gain_exp(conn, together + rank + event);
         }
     }
 
     pub(super) fn pick_card(&mut self, conn: Conn, paid: bool, place: u8) -> Result<()> {
         let play = self.playing(conn)?;
-        let (at, me, gold) = (play.at, play.me, play.save.gold);
+        let (at, me, gold, own) = (play.at, play.me, play.save.gold, play.level);
         let Where::Run(run, _) = at else { bail!("There are no cards here.") };
         let party = self.scenes.get(&at).map_or(1, |s| s.players.len());
         let r = self.runs.get_mut(&run).filter(|r| r.cleared).context("There are no cards here yet.")?;
         ensure!(place < CARDS, "There is no such card.");
         ensure!(!r.turned.contains_key(&(paid, place)), "Somebody else took that card.");
         ensure!(!r.turned.iter().any(|((p, _), by)| *p == paid && *by == me), "You have taken a card already.");
-        let (level, hard) = (r.dungeon.basis_level, usize::from(r.difficulty));
+        let (level, hard) = (r.level_for(own), usize::from(r.difficulty));
         let price = if paid { self.rules.cards.price(level) } else { 0 };
         ensure!(gold >= price, "That card costs {price} gold.");
         r.turned.insert((paid, place), me);
@@ -115,7 +124,8 @@ impl Game {
         self.earn(conn, gold);
         if let Some(item) = item {
             // Nothing is lost to a full bag: what does not fit waits.
-            self.give(conn, Item::new(item, 1))?;
+            let item = self.fresh(item, 1, Source::Found);
+            self.give(conn, item)?;
         }
         let prize = Prize { item: item.map(|item| (item, 1)), gold };
         self.broadcast(at, &ToClient::CardTurned { paid, place, by: me, prize });
@@ -135,12 +145,12 @@ impl Game {
 
     pub(super) fn go_on(&mut self, conn: Conn, again: bool) -> Result<()> {
         let Where::Run(run, _) = self.playing(conn)?.at else { bail!("You are not in a dungeon.") };
-        let (index, difficulty) = {
+        let (index, difficulty, hell) = {
             let r = self.runs.get(&run).filter(|r| r.cleared).context("Finish this dungeon first.")?;
-            (r.index, r.difficulty)
+            (r.index, r.difficulty, r.hell.is_some())
         };
         if again {
-            return self.enter_dungeon(conn, index, difficulty);
+            return self.enter_dungeon(conn, index, difficulty, hell);
         }
         let at = self.playing(conn)?.at;
         let mates: Vec<Conn> = self

@@ -1,0 +1,5 @@
+// People whom the original describes but puts on no map: the map, the person, and where they stand.
+// Grandma Oran gives every quest about creatures; without her none of them could be had. Where she stands is ours.
+[people]
+`map/elvengard/elvengard.map` 36 `[left]` 985 184 0
+[/people]

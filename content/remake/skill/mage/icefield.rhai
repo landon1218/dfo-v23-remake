@@ -15,7 +15,7 @@ fn start(me) {
         this.waits = me.fixed(0);
         this.pace = 0.0;
         this.eb_mark(me, 1);
-        this.cool(me, "icefield");
+        this.cool_spell(me, "icefield");
         me.effect("icefieldblast", 1);
         me.make(23027, me.fixed(4), 0, 0, #{
             percent: this.mastered(me, "icefield", 1, this.by_charge(me, 0, 1)), wide: this.by_charge(me, 2, 3),

@@ -64,6 +64,7 @@ var raised := {}
 var grown := Art.field("", Vector2(74, 251), 150, Color.WHITE, HORIZONTAL_ALIGNMENT_RIGHT)
 var grown_bar := Control.new()
 var duels := Art.field("", Vector2(74, 281), 150, Color.WHITE, HORIZONTAL_ALIGNMENT_RIGHT)
+var duel_rank := TextureRect.new()
 var purse := Art.field("", Vector2(74, 295), 150, Art.GOLD, HORIZONTAL_ALIGNMENT_RIGHT)
 var skill_list := Art.column(2)
 var skill_words := Art.label("", Vector2(4, 3), Art.GOLD)
@@ -165,6 +166,9 @@ func make_character(page: Control) -> void:
 	page.add_child(grown_bar)
 	page.add_child(Art.label("Duel", Vector2(5, 281), Color8(214, 206, 189)))
 	page.add_child(duels)
+	duel_rank.position = Vector2(44, 281)
+	duel_rank.mouse_filter = MOUSE_FILTER_IGNORE
+	page.add_child(duel_rank)
 	page.add_child(Art.label("Gold", Vector2(5, 295), Color8(214, 206, 189)))
 	page.add_child(purse)
 
@@ -232,7 +236,10 @@ func refresh() -> void:
 	grown.mouse_filter = MOUSE_FILTER_STOP
 	grown.tooltip_text = "%.2f%%" % (100.0 * got / span)
 	grown_bar.size.x = roundf(218.0 * got / span)
-	duels.text = "%s Victory Points" % Bag.commas(sheet.medals)
+	duels.text = "%d Won  %d Lost" % [sheet.duels_won, sheet.duels_lost]
+	duels.mouse_filter = MOUSE_FILTER_STOP
+	duels.tooltip_text = "%s Victory Points\n%s / %s to the next rank" % [Bag.commas(sheet.medals), Bag.commas(sheet.duel_points - sheet.duel_from), Bag.commas(maxi(sheet.duel_to - sheet.duel_from, 0))]
+	duel_rank.texture = Art.tex("interface/pvp_ranksmall.img", sheet.rank)
 	purse.text = Bag.commas(sheet.gold)
 
 	var st: Dictionary = sheet.stats

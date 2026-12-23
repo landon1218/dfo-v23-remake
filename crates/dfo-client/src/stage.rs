@@ -39,6 +39,8 @@ pub struct Person {
     diamond: Option<Rc<Ani>>,
     /// When they come down from the sky.
     comes: Option<f64>,
+    /// What they say in a tower, and since when.
+    pub says: Option<(String, f64)>,
 }
 
 /// How high those wait who come down at the end of a dungeon, and how long they fall.
@@ -168,9 +170,13 @@ impl Stage {
             // The script has it where the name belongs.
             let safe = npc.roles.iter().any(|(role, _)| role == "item storage");
             let diamond = if safe { assets.ani(&format!("npc/{}", npc.field_name.to_lowercase())) } else { None };
-            Some(Person { index, npc, pos, left, ani, diamond, comes: None })
+            Some(Person { index, npc, pos, left, ani, diamond, comes: None, says: None })
         };
-        let dungeon = matches!(kind, PlaceKind::Dungeon { .. });
+        // Whoever keeps a tower is there from the start.
+        let dungeon = match kind {
+            PlaceKind::Dungeon { dungeon, .. } => assets.dungeon(*dungeon).is_none_or(|d| d.tower.is_none()),
+            PlaceKind::Town { .. } | PlaceKind::Duel { .. } => false,
+        };
         let people = map.npcs.iter().filter_map(person);
         let (visitors, people) = people.partition(|p| dungeon && (1000..2000).contains(&p.index));
         let size = Vector2::new((map.tiles.len() as f32 * width).max(VIEW.x), bottom.max(VIEW.y - SKY));

@@ -97,6 +97,13 @@ impl SkillMode {
 }
 
 impl Skill {
+    /// The highest level that someone of this class and level can have.
+    pub fn most(&self, grow_type: usize, level: u32) -> u32 {
+        let class = self.max_level_by_job.get(grow_type).copied().unwrap_or(self.max_level).min(self.max_level);
+        let Some(beyond) = level.checked_sub(self.required_level) else { return 0 };
+        class.min(1 + beyond.checked_div(self.required_level_step).unwrap_or(class))
+    }
+
     pub fn load(content: &Content, file: &str) -> Result<Self> {
         let s = content.script(file)?;
         let top = outside(&s, &["dungeon", "pvp"]);

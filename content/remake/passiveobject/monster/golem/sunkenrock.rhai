@@ -1,0 +1,6 @@
+// Rocks that a golem raises from the ground (30068).
+fn start(me) {
+    if this.blow != () { me.strike(this.blow); }
+    me.effect(0, -1);
+}
+fn frame(me, n) { if n == 7 { me.shake(5, 300); me.burst("passiveobject/common/particle/sunkendust.ptl", 0, 0, 0); } }

@@ -82,6 +82,15 @@ pub struct MapMonster {
     pub rank: String,
 }
 
+/// Someone the computer plays, against the players or with them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapFighter {
+    pub index: i32,
+    pub pos: [f32; 3],
+    pub friend: bool,
+    pub boss: bool,
+}
+
 /// What a `special passive object` gives away once it is broken.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Inside {
@@ -158,6 +167,12 @@ pub struct Map {
     pub sounds: Vec<String>,
     pub props: Vec<Prop>,
     pub monsters: Vec<MapMonster>,
+    pub fighters: Vec<MapFighter>,
+    /// In a tower: how many `[appearance point]`s whoever turns up here may have together, and where they stand: the
+    /// middle of a place and how far from it.
+    pub strangers: Option<(u32, Vec<[f32; 3]>)>,
+    /// A picture that announces the floor of a tower.
+    pub story: Option<String>,
     pub objects: Vec<MapObject>,
     /// Index, facing left, position.
     pub npcs: Vec<(i32, bool, [f32; 2])>,
@@ -186,6 +201,8 @@ fn xyz(v: &[f32]) -> [f32; 3] {
     [0, 1, 2].map(|i| v.get(i).copied().unwrap_or(0.0))
 }
 
+const PEOPLE: &str = "remake/people.etc";
+
 impl Map {
     pub fn load(content: &Content, file: &str) -> Result<Self> {
         let s = content.script(file)?;
@@ -200,7 +217,13 @@ impl Map {
                 && t[..8].iter().all(|v| v.as_f64().is_some())
                 && t[8..10].iter().all(|v| v.as_str().is_some())
         });
-        let npcs = rows(block("npc"), |t| t.len() >= 4 && t[0].as_i64().is_some() && t[1].as_str().is_some());
+        let mut npcs = rows(block("npc"), |t| t.len() >= 4 && t[0].as_i64().is_some() && t[1].as_str().is_some());
+        // People the original has, but puts nowhere.
+        let ours = content.exists(PEOPLE).then(|| content.script(PEOPLE)).transpose()?;
+        let ours = ours.as_ref().and_then(|o| o.block("people")).unwrap_or_default();
+        let ours = rows(ours, |t| t.len() >= 5 && is_file(&t[0]));
+        let here = normalize_path(file);
+        npcs.extend(ours.iter().filter(|r| r[0].as_str().is_some_and(|m| normalize_path(m) == here)).map(|r| &r[1..]));
         let gates = s.numbers("pathgate pos").filter(|g| g.len() >= 8);
         let scroll = ["far sight scroll", "middle sight scroll", "near sight scroll"];
         Ok(Self {
@@ -242,6 +265,17 @@ impl Map {
                     }
                 })
                 .collect(),
+            fighters: rows(block("ai character"), |t| {
+                t.len() >= 6 && t[..4].iter().all(|v| v.as_f64().is_some()) && t[4..6].iter().all(|v| v.as_str().is_some())
+            })
+            .iter()
+            .map(|r| MapFighter {
+                index: r[0].as_i64().unwrap_or(0) as i32,
+                pos: xyz(&numbers(&r[1..4])),
+                friend: name(&r[4]).as_deref() == Some("character"),
+                boss: name(&r[5]).as_deref() == Some("boss"),
+            })
+            .collect(),
             objects: numbers(block("passive object"))
                 .chunks_exact(4)
                 .map(|v| MapObject { index: v[0] as i32, pos: xyz(&v[1..]), inside: Vec::new() })
@@ -265,9 +299,20 @@ impl Map {
                 .chunks_exact(4)
                 .map(|v| [v[0], v[1], v[2], v[3]])
                 .collect(),
+            strangers: s.i64("apc random point").filter(|n| *n > 0).map(|points| {
+                let places = s.numbers("monster spawn pos").unwrap_or_default();
+                let places = places.get(1..).unwrap_or_default().chunks_exact(3);
+                (points as u32, places.map(|p| [p[0] as f32, p[1] as f32, p[2] as f32]).collect())
+            }),
+            story: s.str("map loading image path").map(normalize_path).map(|p| match p.strip_prefix("sprite/") {
+                Some(inside) => inside.to_owned(),
+                None => p,
+            }),
+            // The floors of towers were made like arenas.
             start_area: s
                 .numbers("dungeon start area")
                 .filter(|v| v.len() >= 4)
+                .or_else(|| s.numbers("pvp start area").filter(|v| v.len() >= 4))
                 .map(|v| [v[0] as f32, v[1] as f32, v[2] as f32, v[3] as f32]),
         })
     }

@@ -1,0 +1,454 @@
+// What the monsters wear whose own files don't say: monsters, then their gear. The original's code dressed them;
+// re/gear_table.py tells how each piece found its owner.
+// Numbers after a piece fill the holes in the names of its pictures. A monster with an `[equipment]` of its own is not looked up.
+[gear]
+`monster/babydragon/babydragon.mob`
+	`monster/babydragon/babydragon.equ`
+`monster/casillas/casillas.mob`
+	`monster/casillas/casillas.equ`
+`monster/dendroid/dendroid.mob`
+	`monster/dendroid/dendroid.equ`
+`monster/dendroid/goliden.mob`
+	`monster/dendroid/goliden.equ`
+`monster/dendroid/rodinglo.mob`
+	`monster/dendroid/rodinglo.equ`
+`monster/draconian/lakius.mob`
+`monster/draconian/tower_lakius.mob`
+`monster/draconian/aurahunter_sius.mob`
+	`monster/draconian/lakius/armor.equ`
+`monster/drake/drake.mob`
+	`monster/drake/drake_glow.equ`
+`monster/ghoul/ghoulmorgan.mob`
+	`monster/ghoul/ghoulmorgan/ghoulthrowerclothes.equ`
+`monster/magma/oilsellerolrek.mob`
+	`monster/ghoul/ghouloilsellerolrek/backpack_-100.equ`
+	`monster/ghoul/ghouloilsellerolrek/backpack_100.equ`
+`monster/golem/stonegolem.mob`
+	`monster/golem/st/sthead.equ`
+	`monster/golem/st/stleftarm.equ`
+	`monster/golem/st/stleg.equ`
+	`monster/golem/st/strightarm.equ`
+`monster/golem/stoneblade_razor.mob`
+	`monster/golem/sg/sthead.equ`
+	`monster/golem/sg/stleftarm.equ`
+	`monster/golem/sg/stleg.equ`
+	`monster/golem/sg/strightarm.equ`
+`monster/golem/bronzegolem.mob`
+	`monster/golem/br/sthead.equ`
+	`monster/golem/br/stleftarm.equ`
+	`monster/golem/br/stleg.equ`
+	`monster/golem/br/strightarm.equ`
+`monster/golem/claygolem.mob`
+	`monster/golem/cl/sthead.equ`
+	`monster/golem/cl/stleftarm.equ`
+	`monster/golem/cl/stleg.equ`
+	`monster/golem/cl/strightarm.equ`
+`monster/golem/goldgolem.mob`
+	`monster/golem/gd/sthead.equ`
+	`monster/golem/gd/stleftarm.equ`
+	`monster/golem/gd/stleg.equ`
+	`monster/golem/gd/strightarm.equ`
+`monster/golem/platany.mob`
+	`monster/golem/gd/pthead.equ`
+	`monster/golem/gd/ptleftarm.equ`
+	`monster/golem/gd/ptleg.equ`
+	`monster/golem/gd/ptrightarm.equ`
+	`monster/golem/gd/pthorn.equ`
+`monster/hunter/hunter.mob`
+`monster/hunter/tower_hunter.mob`
+`monster/hunter/transformhunter.mob`
+`monster/hunter/warroom_champion_hunter.mob`
+`monster/hunter/warroom_super_champion_hunter.mob`
+	`monster/hunter/ha/blindfold.equ`
+	`monster/hunter/ha/clothes.equ`
+	`monster/hunter/ha/horn.equ`
+`monster/hunter/alex.mob`
+`monster/hunter/alex_2.mob`
+`monster/hunter/chaos_alex.mob`
+`monster/hunter/warroom_boss_alex.mob`
+`monster/hunter/warroom_super_champion_alex.mob`
+	`monster/hunter/hm/clothes.equ`
+	`monster/hunter/hm/hair.equ`
+	`monster/hunter/hm/horn.equ`
+`monster/hunter/master.mob`
+	`monster/hunter/hh/claws.equ`
+	`monster/hunter/hh/clothes.equ`
+	`monster/hunter/hh/hair.equ`
+	`monster/hunter/hh/horn.equ`
+`monster/lordoflight/lordoflight.mob`
+	`monster/lordoflight/lol/armor.equ`
+	`monster/lordoflight/lol/glow.equ`
+	`monster/lordoflight/lol/wing.equ`
+`monster/magma/atlas.mob`
+`monster/magma/bossatlas.mob`
+`monster/magma/summon_atlas.mob`
+	`monster/magma/atlas/atlasarm.equ`
+	`monster/magma/atlas/atlasbelly.equ`
+	`monster/magma/atlas/atlashead.equ`
+	`monster/magma/atlas/atlasleg1.equ`
+	`monster/magma/atlas/atlasleg2.equ`
+`monster/magma/goliath.mob`
+`monster/magma/bossgoliath.mob`
+`monster/magma/summon_goliath.mob`
+	`monster/magma/goliath/goliatharm.equ`
+	`monster/magma/goliath/goliathbelly.equ`
+	`monster/magma/goliath/goliathhead.equ`
+	`monster/magma/goliath/goliathleg1.equ`
+	`monster/magma/goliath/goliathleg2.equ`
+`monster/magma/incompletegoliath.mob`
+	`monster/magma/incompletegoliath/incgoliatharm.equ`
+	`monster/magma/incompletegoliath/incgoliathbelly.equ`
+	`monster/magma/incompletegoliath/incgoliathhead.equ`
+	`monster/magma/incompletegoliath/incgoliathleg1.equ`
+	`monster/magma/incompletegoliath/incgoliathleg2.equ`
+`monster/magma/titan.mob`
+`monster/magma/bosstitan.mob`
+`monster/magma/summon_titan.mob`
+	`monster/magma/titan/titanarm.equ`
+	`monster/magma/titan/titanbelly.equ`
+	`monster/magma/titan/titanhead.equ`
+	`monster/magma/titan/titanleg1.equ`
+	`monster/magma/titan/titanleg2.equ`
+`monster/skeleton/culadskeleton.mob`
+	`monster/skeleton/culadskeletonclothes.equ`
+	`monster/skeleton/culadskeletonshield.equ`
+	`monster/skeleton/culadskeletonsword-sita.equ`
+	`monster/skeleton/culadskeletonsword-ue.equ`
+`monster/skeleton/hydeskeleton.mob`
+	`monster/skeleton/hydeskeletonclothes.equ`
+	`monster/skeleton/hydeskeletonsword-sita.equ`
+	`monster/skeleton/hydeskeletonsword-ue.equ`
+`monster/skeleton/skullkane.mob`
+	`monster/skeleton/skullkaneclothes.equ`
+	`monster/skeleton/skullkanesword-sita.equ`
+	`monster/skeleton/skullkanesword-ue.equ`
+`monster/skeleton/szakskeleton.mob`
+	`monster/skeleton/szakskeletonclothes.equ`
+`monster/skeleton/zakasiyaskeleton.mob`
+	`monster/skeleton/zakasiyaskeletonsword-sita.equ`
+	`monster/skeleton/zakasiyaskeletonsword-ue.equ`
+`monster/skeleton/stoneskeleton.mob`
+	`monster/skeleton/stoneskeleton.equ`
+`monster/soceress/flamesoceress.mob`
+`monster/soceress/chaos_flamesoceress.mob`
+`monster/soceress/vinoshu.mob`
+	`monster/soceress/acc01.equ`
+	`monster/soceress/cloth01.equ`
+	`monster/soceress/hair01.equ`
+	`monster/soceress/overhair01.equ`
+	`monster/soceress/overweapon01.equ`
+	`monster/soceress/weapon01.equ`
+`monster/soceress/icesoceress.mob`
+`monster/soceress/chaos_icesoceress.mob`
+`monster/soceress/summon_icesoceress.mob`
+`monster/soceress/keraha.mob`
+	`monster/soceress/acc02.equ`
+	`monster/soceress/cloth02.equ`
+	`monster/soceress/hair02.equ`
+	`monster/soceress/weapon02.equ`
+`monster/soceress/luis.mob`
+	`monster/soceress/luis_acc01.equ`
+	`monster/soceress/luis_cloth01.equ`
+	`monster/soceress/luis_hair01.equ`
+	`monster/soceress/luis_weapon01.equ`
+	`monster/soceress/luis_weapon02.equ`
+`monster/soldier/expeller.mob`
+`monster/soldier/summon_expeller.mob`
+	`monster/soldier/expeller/expellerglow.equ`
+	`monster/soldier/expeller/expellerhead.equ`
+	`monster/soldier/expeller/expellerheadend.equ`
+	`monster/soldier/expeller/expellerleftarm.equ`
+	`monster/soldier/expeller/expellerleg.equ`
+	`monster/soldier/expeller/expellerrightarm.equ`
+`monster/soldier/axeexpeller.mob`
+	`monster/soldier/axeexpeller/axeexpellerglow.equ`
+	`monster/soldier/axeexpeller/axeexpellerhead.equ`
+	`monster/soldier/axeexpeller/axeexpellerheadend.equ`
+	`monster/soldier/axeexpeller/axeexpellerleftarm.equ`
+	`monster/soldier/axeexpeller/axeexpellerleg.equ`
+	`monster/soldier/axeexpeller/axeexpellerrightarm.equ`
+`monster/soldier/axionexpeller.mob`
+	`monster/soldier/axionexpeller/axionexpellerglow.equ`
+	`monster/soldier/axionexpeller/axionexpellerhead.equ`
+	`monster/soldier/axionexpeller/axionexpellerheadend.equ`
+	`monster/soldier/axionexpeller/axionexpellerleftarm.equ`
+	`monster/soldier/axionexpeller/axionexpellerleg.equ`
+	`monster/soldier/axionexpeller/axionexpellerrightarm.equ`
+	`monster/soldier/axionexpeller/axionexpellerleftarmhandle.equ`
+`monster/soldier/heavenexpeller.mob`
+	`monster/soldier/heavenexpeller/heavenexpellerglow.equ`
+	`monster/soldier/heavenexpeller/heavenexpellerhead.equ`
+	`monster/soldier/heavenexpeller/heavenexpellerheadend.equ`
+	`monster/soldier/heavenexpeller/heavenexpellerleftarm.equ`
+	`monster/soldier/heavenexpeller/heavenexpellerleg.equ`
+	`monster/soldier/heavenexpeller/heavenexpellerrightarm.equ`
+	`monster/soldier/heavenexpeller/heavenexpellerleftarmhandle.equ`
+`monster/soldier/legionexpeller.mob`
+	`monster/soldier/legionexpeller/legionexpellerglow.equ`
+	`monster/soldier/legionexpeller/legionexpellerhead.equ`
+	`monster/soldier/legionexpeller/legionexpellerheadend.equ`
+	`monster/soldier/legionexpeller/legionexpellerleftarm.equ`
+	`monster/soldier/legionexpeller/legionexpellerleg.equ`
+	`monster/soldier/legionexpeller/legionexpellerrightarm.equ`
+`monster/soldier/sandorexpeller.mob`
+	`monster/soldier/sandorexpeller/sandorexpellerglow.equ`
+	`monster/soldier/sandorexpeller/sandorexpellerhead.equ`
+	`monster/soldier/sandorexpeller/sandorexpellerheadend.equ`
+	`monster/soldier/sandorexpeller/sandorexpellerleftarm.equ`
+	`monster/soldier/sandorexpeller/sandorexpellerleg.equ`
+	`monster/soldier/sandorexpeller/sandorexpellerrightarm.equ`
+`monster/soldier/tinswordmanexpeller.mob`
+	`monster/soldier/tsmexpeller/tsmexpellerglow.equ`
+	`monster/soldier/tsmexpeller/tsmexpellerhead.equ`
+	`monster/soldier/tsmexpeller/tsmexpellerheadend.equ`
+	`monster/soldier/tsmexpeller/tsmexpellerleftarm.equ`
+	`monster/soldier/tsmexpeller/tsmexpellerleg.equ`
+	`monster/soldier/tsmexpeller/tsmexpellerrightarm.equ`
+`monster/soldier/guard_fire.mob`
+	`monster/soldier/guard/guardglow.equ`
+	`monster/soldier/guard/guardhandle.equ`
+	`monster/soldier/guard/guardhead.equ` 0 0
+	`monster/soldier/guard/guardhead2.equ` 0 0
+	`monster/soldier/guard/guardleg.equ` 0 0
+	`monster/soldier/guard/guardshield.equ` 0 0
+	`monster/soldier/guard/guardweapon.equ` 0 0
+`monster/soldier/guard_ice.mob`
+	`monster/soldier/guard/guardglow.equ`
+	`monster/soldier/guard/guardhandle.equ`
+	`monster/soldier/guard/guardhead.equ` 0 1
+	`monster/soldier/guard/guardhead2.equ` 0 1
+	`monster/soldier/guard/guardleg.equ` 0 1
+	`monster/soldier/guard/guardshield.equ` 0 1
+	`monster/soldier/guard/guardweapon.equ` 0 1
+`monster/soldier/guard_block.mob`
+`monster/soldier/summon_guard_block.mob`
+	`monster/soldier/guard/guardglow.equ`
+	`monster/soldier/guard/guardhandle.equ`
+	`monster/soldier/guard/guardhead.equ` 0 2
+	`monster/soldier/guard/guardhead2.equ` 0 2
+	`monster/soldier/guard/guardleg.equ` 0 2
+	`monster/soldier/guard/guardshield.equ` 0 2
+	`monster/soldier/guard/guardweapon.equ` 0 2
+`monster/soldier/guard_light.mob`
+	`monster/soldier/guard/guardglow.equ`
+	`monster/soldier/guard/guardhandle.equ`
+	`monster/soldier/guard/guardhead.equ` 0 3
+	`monster/soldier/guard/guardhead2.equ` 0 3
+	`monster/soldier/guard/guardleg.equ` 0 3
+	`monster/soldier/guard/guardshield.equ` 0 3
+	`monster/soldier/guard/guardweapon.equ` 0 3
+`monster/soldier/guard_wind.mob`
+	`monster/soldier/guard/guardglow.equ`
+	`monster/soldier/guard/guardhandle.equ`
+	`monster/soldier/guard/guardhead.equ` 0 4
+	`monster/soldier/guard/guardhead2.equ` 0 4
+	`monster/soldier/guard/guardleg.equ` 0 4
+	`monster/soldier/guard/guardshield.equ` 0 4
+	`monster/soldier/guard/guardweapon.equ` 0 4
+`monster/soldier/hammerking.mob`
+	`monster/soldier/hammerking/cloak1.equ`
+	`monster/soldier/hammerking/cloak2.equ`
+	`monster/soldier/hammerking/head1.equ`
+	`monster/soldier/hammerking/head2.equ`
+	`monster/soldier/hammerking/leg.equ`
+	`monster/soldier/hammerking/shield.equ`
+	`monster/soldier/hammerking/weapon.equ`
+`monster/spikeking/spikeking.mob`
+	`monster/spikeking/spikeking_acc.equ`
+	`monster/spikeking/spikeking_clothes.equ`
+	`monster/spikeking/spikeking_glow.equ`
+	`monster/spikeking/spikeking_hair.equ`
+`monster/goblin/bombkagel.mob`
+`monster/goblin/bombkagelland.mob`
+`monster/goblin/warroom_fastbombkagel.mob`
+	`monster/goblin/skycastle/bombkagel/belt.equ`
+	`monster/goblin/skycastle/bombkagel/face.equ`
+	`monster/goblin/skycastle/bombkagel/hair.equ`
+	`monster/goblin/skycastle/bombkagel/pants.equ`
+	`monster/goblin/skycastle/bombkagel/wrist.equ`
+`monster/goblin/surikenkagel.mob`
+`monster/goblin/surikenkagelland.mob`
+	`monster/goblin/skycastle/surikenkagel/belt.equ`
+	`monster/goblin/skycastle/surikenkagel/face.equ`
+	`monster/goblin/skycastle/surikenkagel/hair.equ`
+	`monster/goblin/skycastle/surikenkagel/pants.equ`
+	`monster/goblin/skycastle/surikenkagel/wrist.equ`
+`monster/goblin/bullseye.mob`
+	`monster/goblin/skycastle/bullseye/belt.equ`
+	`monster/goblin/skycastle/bullseye/face.equ`
+	`monster/goblin/skycastle/bullseye/hair.equ`
+	`monster/goblin/skycastle/bullseye/pants.equ`
+	`monster/goblin/skycastle/bullseye/wrist.equ`
+`monster/goblin/prag.mob`
+	`monster/goblin/acc2.equ`
+	`monster/goblin/gcc1.equ`
+	`monster/goblin/hcc3-3.equ`
+	`monster/goblin/tcc2-3.equ`
+`monster/goblin/goblinhodor.mob`
+	`monster/goblin/acc9.equ`
+	`monster/goblin/acc9-2.equ`
+	`monster/goblin/acc9-3.equ`
+	`monster/goblin/bcc9.equ`
+	`monster/goblin/hcc9.equ`
+	`monster/goblin/weapon9.equ`
+`monster/goblin/kinol.mob`
+`monster/goblin/tower_kinol.mob`
+`monster/goblin/warroom_boss_kinol.mob`
+	`monster/goblin/acc1.equ`
+	`monster/goblin/hcc1.equ`
+	`monster/goblin/lkinolpants.equ`
+	`monster/goblin/weapon03-2.equ`
+`monster/goblin/bunkerworker.mob`
+	`monster/goblin/acc1.equ`
+	`monster/goblin/gcc1.equ`
+	`monster/goblin/hcc1.equ`
+	`monster/goblin/weapon03.equ`
+`monster/goblin/flaghillgab.mob`
+	`monster/goblin/acc3-2.equ`
+	`monster/goblin/bcc1.equ`
+	`monster/goblin/gcc1-3.equ`
+	`monster/goblin/tcc1.equ`
+`monster/goblin/flagseagab.mob`
+`monster/goblin/snowmountain_flagseagab.mob`
+	`monster/goblin/acc3.equ`
+	`monster/goblin/bcc1.equ`
+	`monster/goblin/gcc1-3.equ`
+	`monster/goblin/tcc1.equ`
+`monster/goblin/goblintaskmaster.mob`
+`monster/goblin/transformgoblintaskmaster.mob`
+`monster/goblin/warroom_goblintaskmaster.mob`
+`monster/goblin/warroom_champion_goblintaskmaster.mob`
+`monster/goblin/warroom_super_champion_elitegoblin.mob`
+	`monster/goblin/acc1.equ`
+	`monster/goblin/gcc1-2.equ`
+	`monster/goblin/hcc1.equ`
+	`monster/goblin/weapon03.equ`
+`monster/goblin/goblinthrowertaskmaster.mob`
+`monster/goblin/warroom_goblinthrowertaskmaster.mob`
+`monster/goblin/warroom_champion_goblinthrowertaskmaster.mob`
+	`monster/goblin/acc2.equ`
+	`monster/goblin/gcc1-2.equ`
+	`monster/goblin/hcc3.equ`
+	`monster/goblin/tcc2.equ`
+`monster/goblin/goblinkrazyivan.mob`
+`monster/goblin/summon_goblinkrazyivan.mob`
+	`monster/goblin/krazyivan_coat1.equ` 0 0
+	`monster/goblin/krazyivan_coat2.equ` 1 0
+	`monster/goblin/krazyivan_bomb.equ` 2 0
+`monster/goblin/goblinkrazyivancaptain.mob`
+	`monster/goblin/krazyivan_coat1.equ` 0 1
+	`monster/goblin/krazyivan_coat2.equ` 1 1
+	`monster/goblin/krazyivan_bomb.equ` 2 1
+	`monster/goblin/krazyivan_bomb2.equ` 3 1
+`monster/goblin/warroom_boss_kinggalok.mob`
+	`monster/goblin/galokarmor.equ`
+	`monster/goblin/morningstar.equ`
+`monster/crimebuffalo/crimebuffaloartifacter.mob`
+	`monster/crimebuffalo/buffaloartifacterruneblack.equ`
+`monster/dollmaster/claymaster.mob`
+`monster/dollmaster/steelmaster.mob`
+`monster/dollmaster/stonemaster.mob`
+`monster/dollmaster/icedoll_sharedo.mob`
+`monster/dollmaster/golemmaster.mob`
+`monster/dollmaster/golemmaster2.mob`
+	`monster/dollmaster/dollmaster.equ`
+`monster/dollmaster/masterdogri.mob`
+	`monster/dollmaster/masterdogri.equ`
+`monster/lugaru/lugaru.mob`
+`monster/lugaru/kurogaru.mob`
+`monster/lugaru/sirogaru.mob`
+`monster/lugaru/penril.mob`
+`monster/lugaru/gardener_ral.mob`
+	`monster/lugaru/teeth.equ`
+`monster/lugaru/bloodlugaru.mob`
+	`monster/lugaru/bloodteeth.equ`
+`monster/lugaru/ciel.mob`
+	`monster/lugaru/tail.equ`
+	`monster/lugaru/teeth.equ`
+`monster/lugaru/heart.mob`
+	`monster/lugaru/heart_50up.equ`
+`monster/spirit/lightspirit.mob`
+`monster/spirit/summon_lightspirit.mob`
+`monster/spirit/tower_lightspirit.mob`
+	`monster/spirit/light1glow.equ`
+`monster/spirit/magelightspirit.mob`
+	`monster/spirit/magelightglow.equ`
+`monster/spirit/darkspirit.mob`
+`monster/spirit/darkspiritglaia.mob`
+`monster/spirit/magedarkspirit.mob`
+`monster/spirit/summon_darkspirit.mob`
+`monster/spirit/tower_darkspirit.mob`
+	`monster/spirit/magedarkglow.equ`
+`monster/spirit/firespirit.mob`
+`monster/spirit/firespiritofbraze.mob`
+`monster/spirit/magefirespirit.mob`
+`monster/spirit/summon_firespirit.mob`
+`monster/spirit/tower_firespirit.mob`
+	`monster/spirit/magefireglow.equ`
+`monster/spirit/waterspirit.mob`
+`monster/spirit/snowmountain-waterspirit.mob`
+`monster/spirit/magewaterspirit.mob`
+`monster/spirit/summon_waterspirit.mob`
+`monster/spirit/tower_waterspirit.mob`
+	`monster/spirit/magewaterglow.equ`
+`monster/spirit/lighthigherspirit.mob`
+`monster/spirit/magelighthigherspirit.mob`
+	`monster/spirit/magelighthigherglowdown.equ`
+	`monster/spirit/magelighthigherglowup.equ`
+`monster/spirit/darkhigherspirit.mob`
+`monster/spirit/magedarkhigherspirit.mob`
+	`monster/spirit/magedarkhigherglow.equ`
+	`monster/spirit/magedarkhigherweapon.equ`
+`monster/spirit/firehigherspirit.mob`
+`monster/spirit/magefirehigherspirit.mob`
+	`monster/spirit/magefirehigherglow.equ`
+`monster/spirit/waterhigherspirit.mob`
+`monster/spirit/magewaterhigherspirit.mob`
+	`monster/spirit/magewaterhigherglow.equ`
+`monster/statue/statue.mob`
+	`monster/statue/backlight.equ`
+`monster/tau/tauarmy.mob`
+	`monster/tau/hair01.equ`
+	`monster/tau/horn01.equ`
+	`monster/tau/weapon01.equ`
+`monster/tau/tauguard.mob`
+	`monster/tau/armlet01.equ`
+	`monster/tau/hair02.equ`
+	`monster/tau/horn01.equ`
+	`monster/tau/tattoo01.equ`
+	`monster/tau/wrap01.equ`
+	`monster/tau/weapon01.equ`
+`monster/tau/tauassaulter.mob`
+`monster/tau/tauassaulter_2.mob`
+	`monster/tau/armlet01.equ`
+	`monster/tau/hair02.equ`
+	`monster/tau/horn02.equ`
+	`monster/tau/tattoo01.equ`
+	`monster/tau/wrap01.equ`
+	`monster/tau/weapon03.equ`
+`monster/tau/taubeast.mob`
+`monster/tau/transformtaubeast.mob`
+	`monster/tau/hair-beast.equ`
+	`monster/tau/horn-beast.equ`
+	`monster/tau/tattoo02.equ`
+	`monster/tau/weapon02.equ`
+`monster/tau/rock_moud.mob`
+	`monster/tau/horn02.equ`
+	`monster/tau/wrap02.equ`
+`monster/tau/shauta.mob`
+	`monster/tau/tangasacc01.equ`
+	`monster/tau/tangashair01.equ`
+	`monster/tau/tattoo01.equ`
+	`monster/tau/wrap01.equ`
+	`monster/tau/weapon03.equ`
+`monster/tau/taucaptain.mob`
+	`monster/tau/captainarmlet.equ`
+	`monster/tau/captainhair.equ`
+	`monster/tau/captainhorn.equ`
+	`monster/tau/captaintatoo.equ`
+	`monster/tau/captainwrap.equ`
+	`monster/tau/captainweapon.equ`
+`monster/tau/taumetacow.mob`
+	`monster/tau/metacowaxe.equ`
+	`monster/tau/metacowlight.equ`
+[/gear]

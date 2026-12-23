@@ -2,24 +2,25 @@
 //! Menus and windows are GDScript scenes that use its methods and signals.
 
 mod quests;
+mod things;
 
 use crate::{
     assets::{Assets, BODY_ORDER, Costume, Ink},
-    effects::{Effects, Host, Mood, SPEECH_MS, Shot, Tie, Whose, paint_statuses, status_loop, status_particles, status_sound},
+    effects::{Effects, FACE_MS, FACE_WAITS_MS, FLOOR_SPEECH_MS, Host, Mood, SPEECH_MS, Shot, Tie, Whose, paint_statuses, status_loop, status_particles, status_sound},
     paint::{Band, Painter, Spot, material},
     pet::Pet,
     stage::{Stage, VIEW, band},
 };
 use dfo_data::{
-    Ani, Character, Effect, Element, Equipment, Goods, GraphicEffect, Powers, SkillPart, Stackable, Tab,
+    Ani, Character, Effect, Element, Emoticon, Equipment, Goods, GraphicEffect, Powers, SkillPart, Stackable, Tab,
 };
 use dfo_protocol::{
-    ActorCard, ActorFrame, Drop, Ending, Forging, FriendInfo, Item, Look, Loot, NX_SAFE_UPGRADE, NX_SET, NX_SKILL_RESET,
+    ActorCard, ActorFrame, Drop, Ending, Forging, FriendInfo, Guild, Item, Letter, Look, Loot, NX_SAFE_UPGRADE, NX_SKILL_RESET,
     NX_TOKEN_10, NX_TOKEN_30, NxPurchase, OnlinePlayer, PORT, PartyInfo, PartySummary, Place, PlaceKind, Prize,
     QuestBook, Repair, SAFE_LOAD, SAFES, STORAGE, Score, Sheet, ToClient, ToServer, connect, nx_item_price,
     nx_virtual_price, receive, send,
 };
-use dfo_sim::{Control, Event, Id, Motion, Press, Show, Spark, State, Status};
+use dfo_sim::{Control, Event, Id, Motion, Press, Show, Spark, State, Status, Strokes, Trigger};
 use godot::{
     classes::{AudioStreamPlayer, INode2D, Node2D, canvas_item::TextureFilter},
     prelude::*,
@@ -78,8 +79,25 @@ impl Fighter {
         }
     }
 
+    fn is_player(&self) -> bool {
+        matches!(self.card.look, Look::Player { .. } | Look::Npc { .. })
+    }
+
     fn is_monster(&self) -> bool {
         matches!(self.card.look, Look::Monster { .. })
+    }
+
+    /// A player character on whichever side, whoever plays it.
+    fn is_character(&self) -> bool {
+        matches!(self.card.look, Look::Player { .. } | Look::Fighter { .. })
+    }
+
+    /// The rank of an enemy.
+    fn rank(&self) -> Option<u8> {
+        match self.card.look {
+            Look::Monster { rank, .. } | Look::Fighter { rank, enemy: true, .. } => Some(rank),
+            _ => None,
+        }
     }
 
     fn voice(&self, when: &str) -> Option<String> {
@@ -119,15 +137,21 @@ pub struct DfoGame {
     effects: Effects,
     /// Sounds that go on until nothing asks for them any more.
     loops: BTreeMap<String, Gd<AudioStreamPlayer>>,
-    /// A dungeon's name in the middle of the screen, and when it starts.
-    title: Option<(Rc<Ani>, f64)>,
+    /// What is written across the screen, since when, and how far down.
+    title: Option<(Rc<Ani>, f64, f32)>,
+    /// Whose awakening skill slides in: class and skill, whether they look to the left, and since when.
+    cut_in: Option<((i32, u16), bool, f64)>,
+    /// When one was last told that something is missing for a skill.
+    warned: f64,
     target: Option<Id>,
     /// Blows one landed and the damage they did, in all.
     dealt: (i64, f64),
     /// How much health one pixel of an enemy's bar stands for.
     health_scale: f32,
     sheet: Sheet,
+    letters: Vec<Letter>,
     party: Option<PartyInfo>,
+    guild: Option<Guild>,
     friends_list: Vec<FriendInfo>,
     blocked_list: Vec<String>,
     quests: QuestBook,
@@ -135,7 +159,14 @@ pub struct DfoGame {
     quests_seen: BTreeSet<i32>,
     /// Skill and when it can be used again.
     cooldowns: BTreeMap<u16, (f64, f64)>,
+    /// When the sheet came, which says how long the creature still rests.
+    sheet_came: f64,
     held: Vec<Press>,
+    /// The command whose last key is still down.
+    typed: Option<Press>,
+    strokes: Strokes,
+    /// When the directions were looked at last.
+    stroked: f64,
     /// The same for items, by [`cooling`].
     cooling: BTreeMap<(bool, i32), (f64, f64)>,
     control: Control,
@@ -175,17 +206,25 @@ impl INode2D for DfoGame {
             effects: Effects::default(),
             loops: BTreeMap::new(),
             title: None,
+            cut_in: None,
+            warned: 0.0,
             target: None,
             health_scale: 1.0,
             dealt: (0, 0.0),
             sheet: Sheet::default(),
+            letters: Vec::new(),
             party: None,
+            guild: None,
             friends_list: Vec::new(),
             blocked_list: Vec::new(),
             quests: QuestBook::default(),
             quests_seen: BTreeSet::new(),
             cooldowns: BTreeMap::new(),
+            sheet_came: 0.0,
             held: Vec::new(),
+            typed: None,
+            strokes: Strokes::default(),
+            stroked: 0.0,
             cooling: BTreeMap::new(),
             control: Control::default(),
             voices: Vec::new(),
@@ -245,15 +284,26 @@ impl INode2D for DfoGame {
         let (Some(assets), Some(stage)) = (self.assets.clone(), &self.stage) else { return };
         let camera = self.camera + self.effects.quake(self.clock);
         let mut painter = Painter::default();
-        stage.paint(&assets, &mut painter, camera, self.clock, self.sheet.safe, self.show_shadows, self.hovered_npc);
+        stage.paint(&assets, &mut painter, camera, self.clock, self.which_safe(), self.show_shadows, self.hovered_npc);
         self.paint_fighters(&assets, &mut painter, camera);
         self.paint_drops(&assets, &mut painter, camera);
         let hosts = self.hosts();
         let host = |id| hosts.get(&id).copied();
         self.effects.paint(&assets, &mut painter, camera, self.clock, host, self.show_damage);
-        if let Some((ani, since)) = self.title.as_ref().filter(|(_, since)| (0.0..TITLE_MS).contains(&(self.clock - since))) {
-            let spot = Spot::new(Band::Over, 1.0, Vector2::new(VIEW.x / 2.0, 170.0));
-            painter.play(&assets, ani, (self.clock - since) as f32, true, &[], spot);
+        if let Some((ani, since, y)) = self.title.as_ref().filter(|(_, since, _)| self.clock >= *since) {
+            let ms = self.clock - since;
+            let spot = Spot::new(Band::Over, 1.0, Vector2::new(VIEW.x / 2.0, *y));
+            if !ani.looped || ms < TITLE_MS {
+                painter.play(&assets, ani, ms as f32, ani.looped, &[], spot);
+            }
+        }
+        if let Some((which, left, since)) = self.cut_in {
+            let ms = (self.clock - since) as f32;
+            let one = assets.cut_ins.get(&which).and_then(|c| Some((c.at(ms)?, assets.ani(&c.ani)?)));
+            if let Some(([x, y], ani)) = one {
+                let x = if left { VIEW.x - x } else { x };
+                painter.play(&assets, &ani, ms, true, &[], Spot { left, ..Spot::new(Band::Over, 2.0, Vector2::new(x, y)) });
+            }
         }
         painter.finish(&mut self.base_mut());
     }
@@ -352,23 +402,39 @@ fn effect_lines(item: &Stackable) -> Vec<String> {
                 let chance = numbers.first().copied().unwrap_or(100.0);
                 format!("Add a {chance}% chance of casting the {} effect on you.", title(status))
             }
-            Effect::Change { changes, ms } => {
+            Effect::Change { changes, ms, most } => {
                 let one = |(stat, percent, n): &(String, bool, f32)| {
                     format!("{} {n:+}{}", title(stat), if *percent { "%" } else { "" })
                 };
                 let changes: Vec<String> = changes.iter().map(one).collect();
-                format!("{} for {} seconds.", changes.join(", "), ms / 1000.0)
+                let time = if *ms >= 120_000.0 {
+                    format!("{} minutes", ms / 60_000.0)
+                } else {
+                    format!("{} seconds", ms / 1000.0)
+                };
+                let more = if *most > 1 { format!(" Works up to {most} times at once.") } else { String::new() };
+                format!("{} for {time}.{more}", changes.join(", "))
             }
+            // Their own descriptions say it all.
+            Effect::Gamble { .. } | Effect::Enchant { .. } | Effect::Blast { .. } => continue,
             Effect::SuperArmor { ms } => format!("Cast the Super Armor effect on you for {} seconds.", ms / 1000.0),
             Effect::Unbreakable { ms } => format!("Cast the Invincibility effect on you for {} seconds.", ms / 1000.0),
             Effect::Hide { ms } => format!("Cast the Invisibility effect on you for {} seconds.", ms / 1000.0),
-            Effect::Summon { .. } | Effect::Throw { .. } => continue,
+            Effect::Summon { .. } | Effect::Companion { .. } | Effect::Throw { .. } => continue,
         });
     }
     if !lines.is_empty() && item.effects.iter().all(|(_, party)| *party) {
         lines.push("This item's effect applies to your entire Party.".into());
     }
     lines
+}
+
+fn pet_info(pet: &dfo_protocol::Pet) -> VarDictionary {
+    let rest = |r: Option<f32>| r.unwrap_or(-1.0);
+    vdict! {
+        "name" => &GString::from(&pet.name), "level" => pet.level, "exp_from" => pet.exp[0], "exp" => pet.exp[1],
+        "exp_to" => pet.exp[2], "food" => pet.food, "rest" => rest(pet.rest[0]), "over_rest" => rest(pet.rest[1]),
+    }
 }
 
 /// Parts of the bag in the order of their tabs.
@@ -417,6 +483,24 @@ impl DfoGame {
         out
     }
 
+    /// Which of the original's safes one's own looks like.
+    fn which_safe(&self) -> u8 {
+        SAFES.iter().rposition(|s| s.0 <= self.sheet.safe).unwrap_or(0) as u8
+    }
+
+    /// Which class one plays, even while looking like somebody else; -1 outside the game.
+    fn my_job(&self) -> i32 {
+        if self.me().is_some() { self.sheet.job } else { -1 }
+    }
+
+    fn depth_of(&self, f: &Fighter) -> f32 {
+        self.position(f)[1]
+    }
+
+    fn on_screen_of(&self, f: &Fighter) -> Vector2 {
+        on_screen(self.position(f), self.camera)
+    }
+
     fn me(&self) -> Option<&Fighter> {
         self.fighters.get(&self.place.as_ref()?.you)
     }
@@ -440,6 +524,13 @@ impl DfoGame {
     fn lead_pets(&mut self, delta: f32) {
         let clock = self.clock;
         let part = ((clock - self.heard) / SNAPSHOT_MS).clamp(0.0, 1.0) as f32;
+        let performs = |f: &&Fighter| matches!(f.card.look, Look::Object { index } if index >= dfo_data::PERFORMERS);
+        let stands: BTreeMap<Id, ([f32; 2], bool)> = self
+            .fighters
+            .values()
+            .filter(performs)
+            .filter_map(|f| Some((f.card.id, ([f.now?.pos[0], f.now?.pos[1]], f.now?.left))))
+            .collect();
         for f in self.fighters.values_mut() {
             let Some((creature, now)) = f.costume.as_ref().and_then(|c| c.creature.clone()).zip(f.now) else {
                 f.pet = None;
@@ -447,7 +538,9 @@ impl DfoGame {
             };
             let owner = [0, 1, 2].map(|i| f.was[i] + (now.pos[i] - f.was[i]) * part);
             let pet = f.pet.get_or_insert_with(|| Pet::beside(owner, now.left, clock));
-            pet.step(&creature, owner, now.left, delta, clock);
+            if !pet.follow_performer(|by| stands.get(&by).copied()) {
+                pet.step(&creature, owner, now.left, delta, clock);
+            }
         }
     }
 
@@ -459,7 +552,7 @@ impl DfoGame {
             if now.hidden || gone {
                 continue;
             }
-            if let (Some(pet), Some(creature)) = (&f.pet, &costume.creature) {
+            if let (Some(pet), Some(creature)) = (f.pet.as_ref().filter(|p| !p.is_away()), &costume.creature) {
                 pet.paint(assets, painter, creature, camera, self.clock, self.show_shadows);
             }
             let pos = self.position(f);
@@ -485,8 +578,8 @@ impl DfoGame {
                 }
             }
             let parts = costume.parts(assets, now.motion);
-            let mut draw = |spot: Spot| {
-                for (i, p) in parts.iter().enumerate() {
+            let mut draw = |spot: Spot, weapon: bool| {
+                for (i, p) in parts.iter().enumerate().filter(|(_, p)| p.weapon || !weapon) {
                     let glows = |f: &dfo_data::AniFrame| matches!(f.effect, GraphicEffect::LinearDodge | GraphicEffect::Dodge);
                     if spot.ink == Some(Ink::Shape) && p.ani.frames.get(frame).is_some_and(glows) {
                         continue;
@@ -505,10 +598,29 @@ impl DfoGame {
             if let Some(tint) = f.mood.edge(now.statuses, self.clock) {
                 for (x, y) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
                     let at = spot.at + Vector2::new(x, y);
-                    draw(Spot { at, tint, ink: Some(Ink::Shape), depth: spot.depth - 0.05, ..spot });
+                    draw(Spot { at, tint, ink: Some(Ink::Shape), depth: spot.depth - 0.05, ..spot }, false);
                 }
             }
-            draw(spot);
+            // The light around the weapon comes and goes. How it spreads is ours: softly to all sides, and as bright
+            // over the weapon as the original's table says, so that one still sees what it is.
+            let shine = costume.shine.as_ref().filter(|s| s.ms > 0.0 && now.state != State::Dead);
+            for aura in shine.iter().flat_map(|s| &s.auras) {
+                let ms = shine.map_or(1.0, |s| f64::from(s.ms));
+                let wave = 0.5 - 0.5 * (self.clock / ms * std::f64::consts::TAU).cos() as f32;
+                let bright = (aura.glow[1] + (aura.glow[0] - aura.glow[1]) * wave) * 0.01;
+                // Their alpha is 0 throughout, so how bright it is must stand for it.
+                let [r, g, b, _] = aura.color.map(|c| c / 255.0);
+                let depth = spot.depth + if aura.over { 0.0005 } else { -0.0005 };
+                const AROUND: [(f32, f32); 8] =
+                    [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-0.7, -0.7), (0.7, -0.7), (-0.7, 0.7), (0.7, 0.7)];
+                let each = 1.0 - (1.0 - bright).powf(if aura.over { 1.0 / 8.0 } else { 1.0 / 3.0 });
+                for (x, y) in AROUND {
+                    let at = spot.at + Vector2::new(x, y) * aura.size;
+                    let spot = Spot { at, tint: Color::from_rgba(r, g, b, each), ink: Some(Ink::Shape), depth, ..spot };
+                    draw(spot, true);
+                }
+            }
+            draw(spot, false);
             for (file, order) in &costume.always {
                 let Some(ani) = assets.ani(file) else { continue };
                 let order = (*order - if *order >= BODY_ORDER { BODY_ORDER } else { 0 }) as f32;
@@ -518,6 +630,23 @@ impl DfoGame {
             let lying = matches!(now.state, State::Lying | State::Bound);
             paint_statuses(assets, painter, costume, (now.statuses, lying), spot, ground, self.clock);
             self.paint_casting(assets, painter, f, spot, costume.height(assets));
+            self.paint_face(assets, painter, f, spot.at - Vector2::new(0.0, costume.height(assets)));
+        }
+    }
+
+    /// The face that a line of theirs asked for, in its balloon beside the name.
+    fn paint_face(&self, assets: &Assets, painter: &mut Painter, f: &Fighter, head: Vector2) {
+        let Some((face, since)) = &f.mood.face else { return };
+        let ms = self.clock - since;
+        let balloon = assets.ani("common/emoticon/emoballoons.ani");
+        let (0.0..FACE_MS, Some(balloon), Some(face)) = (ms, balloon, assets.ani(face)) else { return };
+        // Beside the names, half of whose width can only be estimated here.
+        let guild = f.card.badge.as_ref().map_or(0, |b| b.guild.chars().count() + 3);
+        let half = guild.max(f.card.name.chars().count()) as f32 * 3.0;
+        let spot = Spot::new(Band::Over, 2.0, head + Vector2::new(half.max(16.0), -6.0));
+        painter.play_on(assets, &balloon, ms as f32, &[], spot);
+        if ms > FACE_WAITS_MS {
+            painter.play(assets, &face, (ms - FACE_WAITS_MS) as f32, true, &[], Spot { depth: 3.0, ..spot });
         }
     }
 
@@ -682,6 +811,7 @@ impl DfoGame {
             ToClient::Events(events) => events.into_iter().for_each(|e| self.event(e)),
             ToClient::Sheet(sheet) => {
                 self.sheet = sheet;
+                self.sheet_came = self.clock;
                 let info = self.sheet();
                 self.signals().sheet_changed().emit(&info);
             }
@@ -718,6 +848,7 @@ impl DfoGame {
                             "index" => c.index, "name" => &GString::from(&c.name), "level" => c.min_level,
                             "difficulty" => c.difficulty.map_or(-1, i32::from),
                             "cleared" => c.cleared.map_or(-1, i32::from),
+                            "hell" => c.hell.map_or(-1, i32::from),
                         }
                     })
                     .collect();
@@ -756,14 +887,91 @@ impl DfoGame {
             }
             ToClient::Said { from, text } => {
                 let clock = self.clock;
-                for f in self.fighters.values_mut() {
-                    if matches!(f.card.look, Look::Player { .. }) && f.card.name == from {
-                        f.mood.says = Some((text.clone(), clock));
-                    }
+                let face = self.face_in(&text);
+                for f in self.fighters.values_mut().filter(|f| f.is_player() && f.card.name == from) {
+                    // A face alone needs no words.
+                    let words = face.is_none() || text.contains(' ');
+                    f.mood.says = words.then(|| (text.clone(), clock));
+                    f.mood.face = face.clone().map(|face| (face, clock));
                 }
                 self.signals().said().emit(&GString::from(&from), &GString::from(&text));
             }
+            ToClient::Opened { item, got } => {
+                let got = got.iter().map(things::item_info).collect::<Array<VarDictionary>>();
+                self.signals().opened().emit(item, &got);
+            }
+            ToClient::Shouted { from, text } => {
+                self.signals().shouted().emit(&GString::from(&from), &GString::from(&text));
+            }
+            ToClient::SafeHere => self.signals().safe_here().emit(),
+            ToClient::Whispered { from, to, text } => {
+                self.signals().whispered().emit(&GString::from(&from), &GString::from(&to), &GString::from(&text));
+            }
+            ToClient::Trade(trade) => self.signals().trading().emit(&things::trade_info(trade.as_ref())),
+            ToClient::Challenged { from } => self.signals().challenged().emit(&GString::from(&from)),
+            ToClient::DuelOver(end) => {
+                let you = self.place.as_ref().map(|p| p.you);
+                let mine = match self.place.as_ref().map(|p| &p.kind) {
+                    Some(PlaceKind::Duel { sides, .. }) => sides.iter().find(|(id, _)| Some(*id) == you).map(|(_, s)| *s),
+                    _ => None,
+                };
+                let info = vdict! {
+                    "draw" => end.winner.is_none(), "won" => end.winner.is_some() && end.winner == mine,
+                    "points" => end.points, "medals" => end.medals,
+                    "before" => end.ranks[0], "rank" => end.ranks[1],
+                };
+                self.signals().duel_over().emit(&info);
+            }
+            ToClient::TradeAsked { from } => self.signals().trade_asked().emit(&GString::from(&from)),
+            ToClient::Mail(letters) => {
+                self.letters = letters;
+                self.signals().mail_changed().emit();
+            }
+            ToClient::CreatureSays { id, text, cries } => {
+                let clock = self.clock;
+                let Some(f) = self.fighters.get_mut(&id) else { return };
+                let sound = f.costume.as_ref().and_then(|c| c.creature.as_ref()?.response_sound.clone());
+                let Some(pet) = f.pet.as_mut() else { return };
+                if !text.is_empty() {
+                    pet.says = Some((text, clock));
+                }
+                if cries {
+                    pet.cry(clock);
+                    sound.iter().for_each(|s| self.play_sound(s.into()));
+                }
+            }
+            ToClient::CreatureActs { id, by } => {
+                if let Some(pet) = self.fighters.get_mut(&id).and_then(|f| f.pet.as_mut()) {
+                    pet.act(by);
+                }
+            }
+            ToClient::CreatureGoes { id, to } => {
+                if let Some(pet) = self.fighters.get_mut(&id).and_then(|f| f.pet.as_mut()) {
+                    pet.go(to);
+                }
+            }
+            ToClient::Fireworks { pos, ani, sound } => self.fireworks(pos, &ani, &sound),
+            ToClient::FloorSays { by, text } => {
+                let line = Some((text, self.clock));
+                if let Some(f) = by.and_then(|by| self.fighters.get_mut(&by)) {
+                    f.mood.says = line;
+                } else if let Some(p) = self.stage.as_mut().and_then(|s| s.people.first_mut()) {
+                    p.says = line;
+                }
+            }
+            ToClient::Guild(guild) => {
+                self.guild = guild;
+                self.signals().guild_changed().emit();
+            }
+            ToClient::GuildInvite { from, guild } => {
+                self.signals().guild_invited().emit(&GString::from(&from), &GString::from(&guild));
+            }
+            ToClient::GuildSaid { from, text } => {
+                self.show_face(&from, &text);
+                self.signals().guild_said().emit(&GString::from(&from), &GString::from(&text));
+            }
             ToClient::PartySaid { from, text } => {
+                self.show_face(&from, &text);
                 self.signals().party_said().emit(&GString::from(&from), &GString::from(&text));
             }
             ToClient::OnlinePlayers { players, parties } => {
@@ -815,16 +1023,29 @@ impl DfoGame {
                 info.set("town", town);
                 info.set("area", area);
             }
-            PlaceKind::Dungeon { dungeon, difficulty, maze, cell, doors, boss, .. } => {
+            PlaceKind::Duel { ref sides, wait_ms, ms } => {
+                let sides: VarDictionary = sides.iter().map(|(id, side)| (id.to_variant(), side.to_variant())).collect();
+                info.set("duel", &sides);
+                info.set("wait", wait_ms);
+                info.set("time", ms);
+            }
+            PlaceKind::Dungeon { dungeon, difficulty, maze, cell, doors, boss, hell, .. } => {
                 // An ordinary monster's bar is 160 pixels long, and others' in proportion.
                 let usual = assets.dungeon(dungeon).and_then(|d| assets.usual_health(d.basis_level));
                 self.health_scale = usual.map_or(1.0, |hp| hp as f32 / 160.0);
                 info.set("dungeon", dungeon);
                 info.set("difficulty", difficulty);
                 info.set("maze", maze);
+                info.set("hell", hell);
                 info.set("cell", Vector2i::new(cell[0].into(), cell[1].into()));
                 info.set("doors", doors);
                 info.set("boss", Vector2i::new(boss[0].into(), boss[1].into()));
+                if assets.dungeon(dungeon).is_some_and(|d| d.tower.is_some()) {
+                    info.set("floor", i32::from(cell[0]) + 1);
+                    if let Some(story) = stage.as_ref().and_then(|s| s.map.story.as_ref()) {
+                        info.set("story", &GString::from(story));
+                    }
+                }
             }
         }
         for tag in stage.iter().flat_map(|s| &s.map.sounds) {
@@ -832,6 +1053,27 @@ impl DfoGame {
         }
         (self.stage, self.place, self.camera) = (stage, Some(place), Stage::CORNER);
         self.signals().placed().emit(&info);
+    }
+
+    fn face_in(&self, text: &str) -> Option<String> {
+        let all = &self.assets.as_ref()?.emoticons;
+        Emoticon::in_text(all, text).map(|e| e.ani.clone())
+    }
+
+    /// What somebody says elsewhere shows only as a face, if at all.
+    fn show_face(&mut self, from: &str, text: &str) {
+        let Some(face) = self.face_in(text) else { return };
+        let clock = self.clock;
+        for f in self.fighters.values_mut().filter(|f| f.is_player() && f.card.name == from) {
+            f.mood.face = Some((face.clone(), clock));
+        }
+    }
+
+    /// Those on the other side of a duel.
+    fn rivals(&self) -> BTreeSet<u32> {
+        let Some(Place { you, kind: PlaceKind::Duel { sides, .. }, .. }) = &self.place else { return BTreeSet::new() };
+        let mine = sides.iter().find(|(id, _)| id == you).map(|(_, side)| *side);
+        sides.iter().filter(|(_, side)| Some(*side) != mine).map(|(id, _)| *id).collect()
     }
 
     fn snapshot(&mut self, actors: Vec<ActorFrame>) {
@@ -894,7 +1136,7 @@ impl DfoGame {
         f.dash_landed = false;
         let mut sounds: Vec<String> = Vec::new();
         match (state, &f.card.look) {
-            (State::Attack(_) | State::DashAttack | State::JumpAttack, Look::Player { .. }) => {
+            (State::Attack(_) | State::DashAttack | State::JumpAttack, Look::Player { .. } | Look::Fighter { .. }) => {
                 sounds.extend(f.costume.as_ref().and_then(|c| c.weapon_sounds.first().cloned()));
                 sounds.extend(f.voice(match state {
                     State::DashAttack => "dash attack",
@@ -908,7 +1150,7 @@ impl DfoGame {
                 sounds.extend(f.voice("jump"));
             }
             (State::Land, _) => sounds.push("JUMP_END".into()),
-            (State::Custom(_), Look::Player { .. }) if before == Some(State::DashAttack) => {
+            (State::Custom(_), Look::Player { .. } | Look::Fighter { .. }) if before == Some(State::DashAttack) => {
                 sounds.extend(f.voice("dash attack missed"));
             }
             (State::Lying, _) if before == Some(State::Thrown) => {
@@ -939,10 +1181,11 @@ impl DfoGame {
                         "overkill" => feats.overkill,
                     });
                 }
+                let rivals = self.rivals();
                 let mut sounds = Vec::new();
                 if let Some(f) = self.fighters.get_mut(&to) {
                     f.struck = spark;
-                    if Some(by) == you && f.is_monster() {
+                    if Some(by) == you && (f.rank().is_some() || rivals.contains(&to)) {
                         self.target = Some(to);
                         self.dealt = (self.dealt.0 + 1, self.dealt.1 + f64::from(amount));
                     }
@@ -996,6 +1239,15 @@ impl DfoGame {
             // Snapshots say who has what, and cards who comes and goes.
             Event::Status { .. } | Event::Arrived { .. } | Event::Opened { .. } | Event::Gone { .. } | Event::Spent { .. } => {}
             Event::Cooling { id, skill, ms } => {
+                let user = self.fighters.get(&id).and_then(|f| match f.card.look {
+                    Look::Player { job, .. } | Look::Fighter { job, .. } => Some((job, f.now.is_some_and(|n| n.left))),
+                    _ => None,
+                });
+                if let (Some((job, left)), Some(assets)) = (user, &self.assets)
+                    && let Some(one) = assets.cut_ins.get(&(job, skill))
+                {
+                    self.cut_in = Some(((job, skill), left && one.turns, self.clock));
+                }
                 if self.place.as_ref().is_some_and(|p| p.you == id) {
                     let ms = f64::from(ms);
                     self.cooldowns.insert(skill, (self.clock + ms, ms));
@@ -1173,8 +1425,34 @@ impl DfoGame {
     fn card_turned(card: VarDictionary);
     #[signal]
     fn said(from: GString, text: GString);
+    /// What came out of a pot, box or recipe.
+    #[signal]
+    fn opened(item: i32, got: Array<VarDictionary>);
+    #[signal]
+    fn shouted(from: GString, text: GString);
+    #[signal]
+    fn safe_here();
+    #[signal]
+    fn whispered(from: GString, to: GString, text: GString);
+    /// Both sides of the table, or nothing once the trade is over.
+    #[signal]
+    fn trading(trade: VarDictionary);
+    #[signal]
+    fn trade_asked(from: GString);
+    #[signal]
+    fn challenged(from: GString);
+    #[signal]
+    fn duel_over(end: VarDictionary);
+    #[signal]
+    fn mail_changed();
     #[signal]
     fn party_said(from: GString, text: GString);
+    #[signal]
+    fn guild_said(from: GString, text: GString);
+    #[signal]
+    fn guild_invited(from: GString, guild: GString);
+    #[signal]
+    fn guild_changed();
     #[signal]
     fn online_players(info: VarDictionary);
     #[signal]
@@ -1280,17 +1558,25 @@ impl DfoGame {
         self.tell(&ToServer::Play { id });
     }
 
-    /// Which of the other keys are down. `steer` passes it on.
+    /// Which of the other keys are down; `typing` has those that end commands: attack, jump, skill and buff.
+    /// `steer` passes it on.
     #[func]
-    fn hold(&mut self, attack: bool, jump: bool, skills: PackedInt32Array) {
+    fn hold(&mut self, typing: PackedByteArray, skills: PackedInt32Array) {
+        let down = |key: Trigger| typing.get(key as usize).is_some_and(|n| n != 0);
         self.held = skills.as_slice().iter().map(|s| Press::Skill(*s as u16)).collect();
-        self.held.extend(attack.then_some(Press::Attack));
-        self.held.extend(jump.then_some(Press::Jump));
+        self.held.extend(down(Trigger::Attack).then_some(Press::Attack));
+        self.held.extend(down(Trigger::Jump).then_some(Press::Jump));
+        self.typed = self.typed.filter(|p| matches!(p, Press::Typed { key, .. } if down(*key)));
+        self.held.extend(self.typed);
     }
 
     /// What is held down: -1, 0 or 1 each way.
     #[func]
     fn steer(&mut self, x: i32, y: i32, run: bool) {
+        let left = self.me().and_then(|f| f.now).is_some_and(|n| n.left);
+        self.strokes.pass((self.clock - self.stroked) as f32);
+        self.stroked = self.clock;
+        self.strokes.hold(x.signum() as i8, y.signum() as i8, left);
         let held = self.held.clone();
         let control = Control { x: x.signum() as i8, y: y.signum() as i8, run, held, ..Control::default() };
         if control != self.control {
@@ -1304,20 +1590,53 @@ impl DfoGame {
         self.tell(&ToServer::Control(control));
     }
 
+    /// The skill that the directions before this key ask for, if they do.
+    fn type_command(&mut self, key: Trigger) -> bool {
+        let fighting = self.place.as_ref().is_some_and(|p| !matches!(p.kind, PlaceKind::Town { .. }));
+        let Some(assets) = self.assets.clone().filter(|_| fighting) else { return false };
+        let left = self.me().and_then(|f| f.now).is_some_and(|n| n.left);
+        let known = self.sheet.skills.iter().filter(|(_, level)| *level > 0);
+        let known: Vec<_> = known.filter_map(|(s, _)| assets.skill(self.sheet.job, *s).filter(|i| i.active).map(|i| (*s, i))).collect();
+        let commands = known.iter().map(|(s, info)| (*s, info.command.as_slice()));
+        let Some(skills) = self.strokes.skills(commands, key, left) else { return false };
+        self.strokes.clear();
+        self.complain(skills[0]);
+        let press = Press::Typed { skills, key };
+        self.typed = Some(press);
+        self.press(press);
+        true
+    }
+
     #[func]
     fn attack(&mut self) {
-        self.press(Press::Attack);
+        if !self.type_command(Trigger::Attack) {
+            self.press(Press::Attack);
+        }
     }
 
     #[func]
     fn jump(&mut self) {
-        self.press(Press::Jump);
+        if !self.type_command(Trigger::Jump) {
+            self.press(Press::Jump);
+        }
+    }
+
+    /// The key for skills, or the one for buffs, that ends a command.
+    #[func]
+    fn command(&mut self, buff: bool) {
+        self.type_command(if buff { Trigger::Buff } else { Trigger::Skill });
     }
 
     #[func]
     fn use_skill(&mut self, skill: u16) {
+        self.complain(skill);
+        self.press(Press::Skill(skill));
+    }
+
+    /// Say so if a skill cannot be used yet.
+    fn complain(&mut self, skill: u16) {
         if let Some(f) = self.me()
-            && let (Some(assets), Look::Player { job, .. }, Some(now)) = (&self.assets, &f.card.look, f.now)
+            && let (Some(assets), job, Some(now)) = (&self.assets, &self.sheet.job, f.now)
             && let Some(info) = assets.skill(*job, skill)
         {
             let voice = if self.cooldown(skill) > 0.0 {
@@ -1327,14 +1646,23 @@ impl DfoGame {
             } else {
                 None
             };
+            let missing = info.dungeon.item.filter(|_| self.cooldown(skill) <= 0.0).and_then(|(item, first, _)| {
+                let have: u32 = self.sheet.bag.iter().filter(|(_, i)| i.index == item).map(|(_, i)| i.count).sum();
+                (have < first).then(|| (first, assets.item(item).map(|i| i.name().to_string())))
+            });
             voice.iter().for_each(|v| self.play_sound(v.into()));
+            if let Some((count, Some(name))) = missing
+                && self.clock > self.warned + 2000.0
+            {
+                self.warned = self.clock;
+                self.signals().notice().emit(&GString::from(&format!("This skill needs {count} {name}.")));
+            }
         }
-        self.press(Press::Skill(skill));
     }
 
     #[func]
-    fn enter_dungeon(&mut self, dungeon: i32, difficulty: u8) {
-        self.tell(&ToServer::EnterDungeon { dungeon, difficulty });
+    fn enter_dungeon(&mut self, dungeon: i32, difficulty: u8, hell: bool) {
+        self.tell(&ToServer::EnterDungeon { dungeon, difficulty, hell });
     }
 
     #[func]
@@ -1394,7 +1722,8 @@ impl DfoGame {
             let item = entry.get("item").and_then(|v| v.try_to::<i32>().ok()).unwrap_or(0);
             let count = entry.get("count").and_then(|v| v.try_to::<u32>().ok()).unwrap_or(1);
             if item != 0 && count > 0 {
-                items.push(NxPurchase { item, count });
+                let one = |key: &str| entry.get(key).and_then(|v| v.try_to::<u8>().ok()).unwrap_or(0);
+                items.push(NxPurchase { item, count, plan: one("plan"), option: one("option") });
             }
         }
         if !items.is_empty() {
@@ -1516,12 +1845,16 @@ impl DfoGame {
     /// The places of the safe one has, and what the next one has and costs.
     #[func]
     fn safe(&self) -> VarDictionary {
-        let which = usize::from(self.sheet.safe).min(SAFES.len() - 1);
-        let next = SAFES.get(which + 1).map_or(0, |s| s.0);
+        // Kits also make sizes in between.
+        let size = self.sheet.safe.max(SAFES[0].0);
+        let next = SAFES.iter().position(|s| s.0 > size);
+        let which = next.map_or(SAFES.len(), |n| n) - 1;
+        let price = SAFES[which].1;
+        let next = next.map_or(0, |n| SAFES[n].0);
         let stored = self.sheet.bag.iter().filter(|(place, _)| STORAGE.contains(place));
         let weigh = |i: &Item| Some(self.assets.as_ref()?.item(i.index)?.weight() * f64::from(i.count));
         vdict! {
-            "which" => which as i32, "places" => SAFES[which].0, "next" => next, "price" => SAFES[which].1,
+            "which" => which as i32, "places" => size, "next" => next, "price" => price,
             // Adding nothing up gives minus zero.
             "first" => STORAGE.start, "weight" => stored.filter_map(|(_, i)| weigh(i)).sum::<f64>() + 0.0,
             "most" => if which == 0 { SAFE_LOAD } else { 0.0 },
@@ -1609,16 +1942,13 @@ impl DfoGame {
     #[func]
     fn sheet(&self) -> VarDictionary {
         let s = &self.sheet;
-        let one = |i: &Item| vdict! { "index" => i.index, "count" => i.count, "wear" => i.wear, "upgrade" => i.upgrade };
+        let one = things::item_info;
         let (mut bag, mut worn, mut skills) = (VarDictionary::new(), VarDictionary::new(), VarDictionary::new());
         s.bag.iter().for_each(|(place, item)| bag.set(i64::from(*place), &one(item)));
         s.worn.iter().for_each(|(slot, item)| worn.set(&GString::from(slot), &one(item)));
         let outfit: PackedInt32Array = s.worn.iter().map(|(_, i)| i.index).collect();
         s.skills.iter().for_each(|(skill, level)| skills.set(*skill, *level));
-        let job = match self.me().map(|f| &f.card.look) {
-            Some(Look::Player { job, .. }) => *job,
-            _ => -1,
-        };
+        let job = self.my_job();
         let st = &s.stats;
         let stats = vdict! {
             "strength" => st.strength, "intelligence" => st.intelligence,
@@ -1639,7 +1969,11 @@ impl DfoGame {
             "hp_max" => s.hp_max, "mp_max" => s.mp_max, "stats" => &stats,
             "bag" => &bag, "worn" => &worn, "outfit" => &outfit, "skills" => &skills,
             "skill_points" => s.skill_points, "waiting" => s.waiting, "tokens" => s.tokens, "nx" => s.nx, "medals" => s.medals,
+            "rank" => s.standing.rank, "duel_points" => s.standing.points, "duel_from" => s.standing.span[0],
+            "duel_to" => s.standing.span[1], "duels_won" => s.standing.won, "duels_lost" => s.standing.lost,
             "weight" => Vector2::new(s.weight[0] as f32, s.weight[1] as f32),
+            "weak" => s.weak.0, "cure" => s.weak.1, "creature" => &s.creature.as_ref().map(pet_info).unwrap_or_default(),
+            "fatigue" => s.fatigue.map_or(Vector2i::new(-1, 0), |[left, most]| Vector2i::new(left as i32, most as i32)),
         }
     }
 
@@ -1654,30 +1988,51 @@ impl DfoGame {
         }
     }
 
+    /// Whether one stands, walks or runs: 0 to 2.
+    #[func]
+    fn pace(&self) -> i32 {
+        match self.me().and_then(|f| f.now).map(|n| n.state) {
+            Some(State::Walk) => 1,
+            Some(State::Run) => 2,
+            _ => 0,
+        }
+    }
+
     /// The enemy last hit, for its health bar; empty when there is none.
     /// `long` and `now` are its whole and present health in pixels.
     #[func]
     fn target(&self) -> VarDictionary {
         let Some(f) = self.target.and_then(|id| self.fighters.get(&id)) else { return VarDictionary::new() };
-        let Look::Monster { rank, .. } = f.card.look else { return VarDictionary::new() };
+        let rival = self.rivals().contains(&f.card.id);
+        let Some(rank) = f.rank().or(rival.then_some(1)) else { return VarDictionary::new() };
+        // The bar of another player is as long as it gets.
+        let scale = if rival { f.card.hp_max / 475.0 } else { self.health_scale };
         let kinds = f.costume.iter().flat_map(|c| &c.kinds).map(|k| i64::from(*k)).collect::<PackedInt64Array>();
         let hp = f.now.map_or(0.0, |n| n.hp.max(0.0));
+        // Players show the face of their class.
+        let own = match &f.card.look {
+            Look::Player { job, .. } | Look::Fighter { job, .. } => {
+                u32::try_from(*job).ok().map(|job| ("character/defaultfaces.img".to_string(), job))
+            }
+            _ => None,
+        };
         vdict! {
             "id" => f.card.id, "name" => &GString::from(&f.card.name), "level" => f.card.level,
             "hp_max" => f.card.hp_max, "hp" => hp, "rank" => rank, "kinds" => &kinds,
-            "long" => (f.card.hp_max / self.health_scale).floor(), "now" => (hp / self.health_scale).ceil(),
-            "face" => &self.icon(f.costume.as_ref().and_then(|c| c.face.as_ref())),
+            "long" => (f.card.hp_max / scale).round(), "now" => (hp / scale).ceil(),
+            "face" => &self.icon(f.costume.as_ref().and_then(|c| c.face.as_ref()).or(own.as_ref())),
         }
     }
 
     /// Everyone's place, for tests and the minimap: id, name, x, y, hp and whether an enemy.
     #[func]
     fn fighters(&self) -> Array<VarDictionary> {
+        let rivals = self.rivals();
         let one = |f: &Fighter| {
             let now = f.now?;
             Some(vdict! {
                 "id" => f.card.id, "name" => &GString::from(&f.card.name), "x" => now.pos[0], "y" => now.pos[1],
-                "hp" => now.hp, "enemy" => matches!(f.card.look, Look::Monster { .. }),
+                "hp" => now.hp, "enemy" => f.rank().is_some() || rivals.contains(&f.card.id),
                 "alive" => now.state != State::Dead,
             })
         };
@@ -1695,20 +2050,39 @@ impl DfoGame {
         let mut add = |text: &str, at: Vector2, kind: &str| {
             out.push(&vdict! { "text" => &GString::from(text), "at" => at, "kind" => &GString::from(kind) });
         };
+        let mut guilds = Vec::new();
+        let rivals = self.rivals();
         for f in self.fighters.values() {
             let Some(costume) = f.costume.as_ref().filter(|_| f.now.is_some_and(|n| !n.hidden)) else { continue };
             let mut at = on_screen(self.position(f), camera) - Vector2::new(0.0, costume.height(assets) + 4.0);
-            if matches!(f.card.look, Look::Player { .. }) {
-                add(&f.card.name, at, "player");
+            if f.is_player() || f.is_character() {
+                let enemy = f.rank().is_some() || rivals.contains(&f.card.id);
+                add(&f.card.name, at, if enemy { "enemy" } else { "player" });
+                at.y -= 14.0;
+            }
+            if let Some(badge) = f.card.badge.as_ref().filter(|_| f.is_player()) {
+                guilds.push((badge.clone(), at));
                 at.y -= 14.0;
             }
             if let Some((line, _)) = f.mood.says.as_ref().filter(|(_, since)| self.clock - since < SPEECH_MS) {
                 add(line, at, "speech");
             }
+            if let (Some(pet), Some(creature)) = (&f.pet, &costume.creature)
+                && let Some((line, _)) = pet.says.as_ref().filter(|(_, since)| self.clock - since < SPEECH_MS)
+            {
+                add(line, pet.above(assets, creature) - camera, "speech");
+            }
         }
         for p in &stage.people {
             let at = Vector2::new(p.pos[0], p.pos[1]) - camera - Vector2::new(0.0, p.height(assets) + 4.0);
             add(p.label(), at, "person");
+            if let Some((line, _)) = p.says.as_ref().filter(|(_, since)| self.clock - since < FLOOR_SPEECH_MS) {
+                add(line, at - Vector2::new(0.0, 14.0), "speech");
+            }
+        }
+        for (badge, at) in guilds {
+            let (text, kind) = (GString::from(&badge.guild), GString::from("guild"));
+            out.push(&vdict! { "text" => &text, "at" => at, "kind" => &kind, "mark" => badge.mark });
         }
         out
     }
@@ -1815,7 +2189,7 @@ impl DfoGame {
     /// The file and frame of somebody's large portrait, or nothing; 0 is the player.
     #[func]
     fn portrait(&self, person: i32) -> VarArray {
-        const YOU: [u32; 5] = [38, 40, 42, 39, 41];
+        const YOU: [u32; 6] = [38, 40, 42, 39, 41, 49];
         let Some(assets) = &self.assets else { return VarArray::new() };
         let job = match self.me().map(|f| &f.card.look) {
             Some(Look::Player { job, .. }) => usize::try_from(*job).ok(),
@@ -1869,6 +2243,65 @@ impl DfoGame {
         regions.find_map(|r| r.teachers.get(&person).copied()).unwrap_or(-1)
     }
 
+    /// What somebody says, with their name and pictures.
+    fn line(&self, said: &(i32, String)) -> VarDictionary {
+        let (who, text) = said;
+        let npc = self.assets.as_ref().and_then(|a| a.npc(*who));
+        let you = self.me().map_or("", |f| f.card.name.as_str());
+        let name = npc.as_ref().map_or(you, |n| n.name.as_str());
+        let face = self.icon(npc.as_ref().and_then(|n| n.big_face.as_ref()));
+        let portrait = self.portrait(if npc.is_some() { *who } else { 0 });
+        vdict! {
+            "name" => &GString::from(name), "face" => &face, "text" => &GString::from(text), "portrait" => &portrait,
+        }
+    }
+
+    /// One step of the tutorial or a piece of advice: title, whether it stands low, and what is said.
+    #[func]
+    fn lesson(&self, step: i32) -> VarDictionary {
+        let Some(lesson) = self.assets.as_ref().and_then(|a| a.lessons.steps.get(&step)) else { return VarDictionary::new() };
+        let lines: Array<VarDictionary> = lesson.lines(self.sheet.job.max(0) as usize).iter().map(|l| self.line(l)).collect();
+        vdict! { "title" => &GString::from(&lesson.title), "low" => lesson.low, "lines" => &lines }
+    }
+
+    /// The book for beginners: titles and explanations.
+    #[func]
+    fn guide_book(&self) -> Array<VarDictionary> {
+        let pages = self.assets.iter().flat_map(|a| &a.lessons.book);
+        pages.map(|(title, text)| vdict! { "title" => &GString::from(title), "text" => &GString::from(text) }).collect()
+    }
+
+    /// What may be told while a dungeon loads.
+    #[func]
+    fn loading_tips(&self) -> PackedStringArray {
+        let all = self.assets.iter().flat_map(|a| &a.lessons.loading).filter(|(level, ..)| *level <= self.sheet.level.max(1));
+        all.map(|(_, title, text)| GString::from(&format!("[{}] {text}", title.trim_end_matches(':')))).collect()
+    }
+
+    /// A tip for this dungeon and how many milliseconds it stays, or nothing: only beginners get some, now and then.
+    #[func]
+    fn dungeon_tip(&self, dice: u32) -> VarDictionary {
+        let Some(lessons) = self.assets.as_ref().map(|a| &a.lessons) else { return VarDictionary::new() };
+        let which = dice / lessons.rate.max(1);
+        let wanted = self.sheet.level <= lessons.most_level && dice.is_multiple_of(lessons.rate.max(1));
+        match lessons.tips.get(which as usize % lessons.tips.len().max(1)).filter(|_| wanted) {
+            Some(tip) => vdict! { "text" => &GString::from(tip), "ms" => lessons.ms },
+            None => VarDictionary::new(),
+        }
+    }
+
+    /// Learn to fight in the clearing where goblins have caught Seria.
+    #[func]
+    fn tutorial(&mut self) {
+        self.tell(&ToServer::Tutorial);
+    }
+
+    /// The goblins there wake up.
+    #[func]
+    fn wake(&mut self) {
+        self.tell(&ToServer::Wake);
+    }
+
     fn person_dict(&self, p: &crate::stage::Person) -> VarDictionary {
         let level = self.sheet.level as i32;
         let speeches: Array<VarDictionary> = p
@@ -1883,16 +2316,7 @@ impl DfoGame {
         let fits = |d: &&dfo_data::Dialog| {
             !d.tired && (d.levels.0..=d.levels.1).contains(&level) && d.quests.iter().all(|q| self.quests.done.contains(q))
         };
-        let line = |(who, text): &(i32, String)| {
-            let npc = self.assets.as_ref().and_then(|a| a.npc(*who));
-            let you = self.me().map_or("", |f| f.card.name.as_str());
-            let name = npc.as_ref().map_or(you, |n| n.name.as_str());
-            let face = self.icon(npc.as_ref().and_then(|n| n.big_face.as_ref()));
-            let portrait = self.portrait(if npc.is_some() { *who } else { 0 });
-            vdict! {
-                "name" => &GString::from(name), "face" => &face, "text" => &GString::from(text), "portrait" => &portrait,
-            }
-        };
+        let line = |said: &(i32, String)| self.line(said);
         let dialogs: VarArray = p
             .npc
             .dialogs
@@ -1900,6 +2324,10 @@ impl DfoGame {
             .filter(fits)
             .map(|d| d.lines.iter().map(line).collect::<Array<VarDictionary>>().to_variant())
             .collect();
+        let role = |wanted: &'static str| p.npc.roles.iter().filter(move |(r, _)| r.replace(' ', "") == wanted).map(|r| r.1);
+        let makes: PackedInt32Array = role("productitem").collect();
+        let town = role("movetown").next().unwrap_or(-1);
+        let town_name = self.assets.as_ref().filter(|_| town >= 0).map(|a| a.town_name(town)).unwrap_or_default();
         let screen_at = Vector2::new(p.pos[0], p.pos[1]) - self.camera;
         let height = self.assets.as_ref().map_or(100.0, |a| p.height(a));
         vdict! {
@@ -1911,6 +2339,7 @@ impl DfoGame {
             "greeting" => &GString::from(&p.npc.greeting), "dialogs" => &dialogs,
             "voice" => &GString::from(p.npc.voice.first().map_or("", |v| v.as_str())),
             "screen_at" => screen_at, "height" => height,
+            "makes" => &makes, "town" => town, "town_name" => &GString::from(&town_name),
         }
     }
 
@@ -1971,14 +2400,13 @@ impl DfoGame {
                     "explain" => &GString::from(explain), "count" => 1u32, "virtual" => true,
                 });
             }
-            for id in assets.nx_cash_items() {
+            for dfo_data::Sale { item: id, count, price } in assets.cash.sales.iter().copied() {
                 let Some(goods) = assets.item(id) else { continue };
-                let price = nx_item_price(goods.tab(), goods.rarity()) * NX_SET;
-                let name = format!("{} x{NX_SET}", goods.name());
+                let name = if count > 1 { format!("{} x{count}", goods.name()) } else { goods.name().to_owned() };
                 out.push(&vdict! {
                     "index" => id, "name" => &GString::from(&name), "price" => price, "slot" => "use",
                     "rarity" => goods.rarity() as i32, "icon" => &self.icon(goods.icon()),
-                    "explain" => &GString::from(goods.explain()), "count" => NX_SET, "virtual" => false,
+                    "explain" => &GString::from(goods.explain()), "count" => count, "virtual" => false,
                 });
             }
             return out;
@@ -2035,10 +2463,7 @@ impl DfoGame {
         let Some(goods) = assets.item(index) else { return VarDictionary::new() };
         let mut needs = VarDictionary::new();
         goods.needs().iter().for_each(|(item, count)| needs.set(*item, *count));
-        let class = match self.me().map(|f| &f.card.look) {
-            Some(Look::Player { job, .. }) => assets.class(*job),
-            _ => None,
-        };
+        let class = assets.class(self.my_job());
         let mut jobs = PackedStringArray::new();
         for class in assets.jobs().filter_map(|job| assets.class(job)).filter(|c| goods.suits(&c.job)) {
             jobs.push(&class_name(&class));
@@ -2075,13 +2500,19 @@ impl DfoGame {
                 };
                 info.set("element", element);
                 info.set("gives", &power_lines(assets, &e.powers));
+                if let Some(creature) = assets.creature(index) {
+                    info.set("egg", e.sub_type == 1);
+                    info.set("species", e.species.unwrap_or(0));
+                    info.set("artifacts", &creature.artifacts.iter().copied().collect::<Array<bool>>());
+                }
                 info.set("set_name", &GString::from(&e.set_name));
                 info.set("sets", &self.set_info(assets, e));
             }
             Goods::Stackable(s) => {
                 info.set("kind", &GString::from(&s.kind));
                 info.set("cooldown", s.cooldown_ms / 1000.0);
-                info.set("usable", !s.effects.is_empty());
+                info.set("usable", !s.effects.is_empty() || s.service.is_some());
+                info.set("days", s.days);
                 let does: PackedStringArray = effect_lines(s).iter().map(GString::from).collect();
                 info.set("does", &does);
             }
@@ -2114,10 +2545,9 @@ impl DfoGame {
 
     /// What it takes to bring it one level up, or nothing if that cannot be done.
     #[func]
-    fn attempt(&self, index: i32, upgrade: u8) -> VarDictionary {
-        let found = self.assets.as_ref().and_then(|a| match &*a.item(index)? {
-            Goods::Equipment(e) => a.upgrades.next(e, upgrade),
-            Goods::Stackable(_) => None,
+    fn attempt(&self, index: i32, upgrade: u8, amplified: bool) -> VarDictionary {
+        let found = self.gear(index).and_then(|(assets, e)| {
+            if amplified { assets.amplify.next(&e, upgrade) } else { assets.upgrades.next(&e, upgrade) }
         });
         let Some(next) = found else { return VarDictionary::new() };
         vdict! { "gold" => next.gold, "material" => next.material, "count" => next.count }
@@ -2125,11 +2555,11 @@ impl DfoGame {
 
     /// What so many levels add to it, by stat.
     #[func]
-    fn raise(&self, index: i32, upgrade: u8) -> VarDictionary {
+    fn raise(&self, index: i32, upgrade: u8, amplified: bool) -> VarDictionary {
         let mut out = VarDictionary::new();
-        let Some(goods) = self.assets.as_ref().and_then(|a| a.item(index)) else { return out };
-        let (Goods::Equipment(e), Some(assets)) = (&*goods, &self.assets) else { return out };
-        let r = assets.upgrades.raise(e, upgrade);
+        let Some((assets, e)) = self.gear(index) else { return out };
+        let table = if amplified { &assets.amplify.upgrades } else { &assets.upgrades };
+        let r = table.raise(&e, upgrade);
         for (stat, more) in [
             ("equipment physical attack", r.physical_attack),
             ("equipment magical attack", r.magical_attack),
@@ -2221,7 +2651,7 @@ impl DfoGame {
             "cutscene" => &self.icon(d.cutscene.as_ref()), "sign" => &GString::from(&sign),
             "corner" => Vector2::new(corner[0] as f32, corner[1] as f32),
             "region" => &GString::from(map.as_ref().map_or("", |m| m.name.as_str())),
-            "map" => &self.icon(map.as_ref().and_then(|m| m.image.as_ref())),
+            "map" => &self.icon(map.as_ref().and_then(|m| m.image.as_ref())), "tower" => d.tower.is_some(),
         }
     }
 
@@ -2230,7 +2660,16 @@ impl DfoGame {
     fn show_title(&mut self, index: i32, delay: f64) {
         let Some(assets) = self.assets.clone() else { return };
         let ani = assets.dungeon(index).and_then(|d| d.title).and_then(|t| assets.ani(&t));
-        self.title = ani.map(|ani| (ani, self.clock + delay));
+        // They go on until their time is up.
+        let ani = ani.map(|ani| Rc::new(Ani { looped: true, ..Ani::clone(&ani) }));
+        self.title = ani.map(|ani| (ani, self.clock + delay, 170.0));
+    }
+
+    /// The numbers before a duel.
+    #[func]
+    fn show_countdown(&mut self, delay: f64) {
+        let ani = self.assets.as_ref().and_then(|a| a.ani("common/etc/animation/pvpstartcount.ani"));
+        self.title = ani.map(|ani| (ani, self.clock + delay, 200.0));
     }
 
     /// The dungeon's rooms for its map: size, and door masks row by row.

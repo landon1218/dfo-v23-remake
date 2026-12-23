@@ -8,7 +8,7 @@ fn start(me) {
         return;
     }
     this.eb_mark(me, 2);
-    this.cool(me, "blackhole");
+    this.cool_spell(me, "blackhole");
     me.make(23025, me.tuned("bh x offset"), 0, me.tuned("bh z offset"), #{
         percent: this.mastered(me, "blackhole", 2, this.by_charge(me, 6, 7)),
         blow: this.mastered(me, "blackhole", 2, this.by_charge(me, 8, 9)),

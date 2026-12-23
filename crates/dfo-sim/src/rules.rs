@@ -1,7 +1,7 @@
 //! The original's combat arithmetic. Sources are in `docs/PARITY.md`.
 
 use crate::status::Status;
-use dfo_data::{AttackInfo, Element, HitKind, Reaction};
+use dfo_data::{AttackInfo, Element, Evening, HitKind, Reaction};
 
 pub const GRAVITY: f32 = 1500.0;
 /// Percent chance every attack starts with.
@@ -111,9 +111,40 @@ pub struct Stats {
     pub weight: f32,
     /// How much one can carry, in grams.
     pub carries: f32,
+    /// The attack of a creature, which its blows have so many percent of. 0 for everybody else.
+    pub creature: f32,
+    /// What a tower multiplies the damage by that one does.
+    pub evened: Option<Evened>,
+}
+
+/// The part of a tower's table that is about damage.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Evened {
+    /// What the blow and the weapon do, before strength counts.
+    pub base: f32,
+    /// Fixed damage, physical and magical.
+    pub fixed: [f32; 2],
+    /// Everything together, physical and magical.
+    pub all: [f32; 2],
+    /// Poison, fire and the like.
+    pub status: f32,
 }
 
 impl Stats {
+    /// Make one the equal of everybody else in a tower.
+    pub fn even_out(&mut self, table: &Evening) {
+        let [base, defense, health, strength, vitality, intelligence, spirit, p_fixed, p_all, m_fixed, m_all, status] =
+            *table;
+        self.physical_defense *= defense;
+        self.magical_defense *= defense;
+        self.hp_max = (self.hp_max * health).round();
+        self.strength *= strength;
+        self.vitality *= vitality;
+        self.intelligence *= intelligence;
+        self.spirit *= spirit;
+        self.evened = Some(Evened { base, fixed: [p_fixed, m_fixed], all: [p_all, m_all], status });
+    }
+
     /// Raise or lower a stat, by its name in the scripts.
     pub fn change(&mut self, stat: &str, percent: bool, amount: f32) {
         let on = |v: &mut f32| *v = if percent { *v * (1.0 + amount / 100.0) } else { *v + amount };
@@ -222,12 +253,14 @@ pub fn damage(info: &AttackInfo, boost: Boost, from: &Stats, to: &Stats, rng: &m
         HitKind::Magical => (from.intelligence, from.magical_attack, from.magical_critical),
         HitKind::IgnoreDefense => (0.0, from.physical_attack, 0.0),
     };
-    let mut amount = info.damage;
+    let mut amount = if from.creature > 0.0 { info.damage * 0.01 * from.creature } else { info.damage };
     if info.weapon_damage {
         amount += rng.between(low, high);
     }
     let bonus = (1.0 + info.damage_bonus * 0.01) * boost.rate;
-    amount *= bonus * (1.0 + power / 250.0);
+    let magical = usize::from(info.kind == HitKind::Magical);
+    let (base, fixed, all) = from.evened.map_or((1.0, 1.0, 1.0), |e| (e.base, e.fixed[magical], e.all[magical]));
+    amount *= base * bonus * (1.0 + power / 250.0);
     let element = match info.element {
         Element::None => None,
         Element::Fire => Some(0),
@@ -255,8 +288,8 @@ pub fn damage(info: &AttackInfo, boost: Boost, from: &Stats, to: &Stats, rng: &m
         };
         amount = amount * (1.0 - reduced - cut * 0.01) - toughness / 5.0;
     }
-    amount += power / 3.0 + info.absolute_damage * bonus + boost.add;
-    amount = amount.max(0.0);
+    amount += power / 3.0 + (info.absolute_damage * bonus + boost.add) * fixed;
+    amount = amount.max(0.0) * all;
     let critical = rng.percent(BASE_CRITICAL + info.critical + crit);
     if critical {
         amount *= CRITICAL_RATE;

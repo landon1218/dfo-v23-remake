@@ -8,7 +8,6 @@ const GREEN = Color(0.28, 1.0, 0.35)
 const LIME = Color(0.41, 0.93, 0.63)
 const BLUE = Color(0.40, 0.76, 1.0)
 const CYAN = Color(0.32, 0.92, 1.0)
-const GRADES = ["Inferior", "Weak", "Ordinary", "Superior", "Master"]
 
 const SLOTS = {
 	"weapon": "Weapon", "title name": "Title", "coat": "Top", "shoulder": "Head/Shoulder", "pants": "Bottom",
@@ -199,13 +198,22 @@ static func card(item: Dictionary, more := []) -> Control:
 		row(box, "%s Only" % ", ".join(info.jobs), "", Color.WHITE if info.suits else RED)
 	if info.value > 0:
 		row(box, "Sell Value:", "%d Gold" % Art.game.offer(item.index, item.get("wear", 0)), Art.DIM, Art.GOLD)
+	var piece := Art.game.piece(item) if info.has("slot") else {}
 	if info.has("stats") and (not info.stats.is_empty() or upgrade > 0 or info.element or not info.gives.is_empty()):
 		divider(box)
-		stats(box, info.stats, Art.game.raise(item.index, upgrade))
+		stats(box, piece.get("stats", info.stats), Art.game.raise(item.index, upgrade, item.get("ability", 0) > 0))
 		if info.element:
 			row(box, "%s Elemental Attack" % info.element, "", LIME)
 		for line in info.gives:
 			words(box, line, LIME)
+	if piece.get("ability"):
+		row(box, bonus(piece.ability), "", Art.RARITY[3])
+	for line in piece.get("lines", []):
+		words(box, bonus(line), LIME)
+	for socket: Dictionary in piece.get("sockets", []):
+		row(box, socket.name if socket.index else "Empty Emblem Socket", "", Art.RARITY[2] if socket.index else Art.DIM)
+	if info.has("species"):
+		creature(box, info, item)
 	if info.get("does", []):
 		divider(box)
 		row(box, "< Effect >", "", BLUE)
@@ -217,6 +225,14 @@ static func card(item: Dictionary, more := []) -> Control:
 			words(box, text[0], text[1])
 	if info.get("sets", []):
 		sets(box, info)
+	var until: int = item.get("until", 0)
+	if until or info.get("days", 0):
+		divider(box)
+		var left := until - int(Time.get_unix_time_from_system())
+		if until:
+			row(box, "Expires in %s" % Art.span(maxi(left, 0)), "", Art.BAD if left < 86400 else Art.GOLD)
+		else:
+			row(box, "Lasts %d days" % info.days, "", Art.GOLD)
 	if more:
 		divider(box)
 		for line in more:
@@ -239,15 +255,34 @@ static func equipment(box: Control, info: Dictionary, item: Dictionary) -> void:
 		row(box, slot, "", Art.GOLD)
 	if info.slot == "weapon":
 		row(box, "Attack Speed: %s" % pace(info.stats.get("attack speed", 0.0)))
-	var bound: String = {"trade": "Untradeable", "trade delete": "Cannot be Deleted", "sealing": "Sealed"}.get(info.attach, "")
-	var grade_txt: String = GRADES[clampi(int(info.get("rarity", 0)) + 1, 0, GRADES.size() - 1)]
+	var piece := Art.game.piece(item)
+	var bound: String = {"trade": "Untradeable", "trade delete": "Cannot be Deleted"}.get(info.attach, "")
+	if piece.get("seals", false):
+		bound = "Sealed" if piece.sealed else "Untradeable"
+	var grade_txt: String = piece.get("grade", "")
 	if info.durability:
 		var left: int = maxi(info.durability - item.get("wear", 0), 0)
 		row(box, "Durability: %d/%d" % [left, info.durability], bound if bound else grade_txt, RED if left == 0 else Color.WHITE, RED if bound else Art.GOLD)
-		if bound:
+		if bound and grade_txt:
 			row(box, "", grade_txt, Color.WHITE, Art.GOLD)
-	elif bound:
-		row(box, "", bound, Color.WHITE, RED)
+	elif bound or grade_txt:
+		row(box, "", bound if bound else grade_txt, Color.WHITE, RED if bound else Art.GOLD)
+	if piece.get("seals", false) and not piece.sealed:
+		row(box, "Resealing: %d x %s" % [piece.candles, Art.game.item(14).name], "", Art.DIM)
+
+
+## What kind of creature it is and will be.
+static func creature(box: Control, info: Dictionary, item: Dictionary) -> void:
+	var skills := Art.game.creature_skills(item)
+	divider(box)
+	if info.egg:
+		row(box, "It hatches when you equip it.", "", Art.GOLD)
+	elif skills:
+		row(box, "Creature Level: %d" % skills[0].level, "Hunger: %d/100" % item.get("food", 100), Color.WHITE, RED if item.get("food", 100) == 0 else Color.WHITE)
+	for skill: Dictionary in skills:
+		var kind := "Passive" if skill.passive else "Cooldown: %ss" % String.num(skill.rest, 1)
+		row(box, skill.name, kind if skill.knows else "From level %d" % skill.from, Art.GOLD if skill.knows else Art.DIM, Art.DIM)
+		words(box, skill.text, BLUE if skill.knows else Art.DIM)
 
 
 static func stackable(box: Control, info: Dictionary) -> void:
@@ -300,6 +335,17 @@ static func stats(box: Control, values: Dictionary, raised := {}, colour := LIME
 		if more != 0:
 			var pier_name: String = "Piercing " + (String(stat[1]) % ("+%d" % more))
 			row(box, pier_name, "", CYAN)
+
+
+## A line in words, or a stat and what is added to it.
+static func bonus(line: Variant) -> String:
+	if line is String:
+		return line
+	for stat: Array in STATS:
+		if stat[0] == line[0]:
+			var number: float = line[1] / stat[2]
+			return stat[1] % (("+" if number >= 0 else "") + plain(number))
+	return "%s %+d" % [String(line[0]).capitalize(), line[1]]
 
 
 static func plain(number: float) -> String:

@@ -1,7 +1,7 @@
 // G-18C Freeze Grenade (22221): arcs forward and explodes with water damage and Freeze.
 fn start(me) {
     me.move_at(260, 0, 180);
-    me.gravity(-1300);
+    me.gravity(1300);
     me.last(this.fuse);
     this.blown = false;
 }

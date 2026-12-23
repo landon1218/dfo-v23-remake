@@ -86,6 +86,11 @@ pub(crate) fn motion_name(tag: &str) -> Option<String> {
 }
 
 impl Character {
+    /// The numbers of all skills that come with an awakening.
+    pub fn awakening(&self) -> Vec<u16> {
+        self.awakening_skills.iter().flatten().map(|(skill, _)| *skill as u16).collect()
+    }
+
     pub fn load(content: &Content, file: &str) -> Result<Self> {
         let s = content.script(file)?;
         // Stat sections have no closing tag: each runs until the next one starts.

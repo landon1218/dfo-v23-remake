@@ -3,7 +3,7 @@ fn start(me) {
     me.strike(0);
     me.power(this.power);
     me.move_at(this.vx, this.vy, this.vz);
-    me.gravity(-1400);
+    me.gravity(1400);
     this.landed = false;
 }
 

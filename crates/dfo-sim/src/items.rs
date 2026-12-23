@@ -4,10 +4,11 @@ use crate::{
     actor::{Act, ActStep, Actor, Id, State},
     body::{Motion, Sort},
     room::{Event, Room},
-    script::Arrival,
+    rules::{Boost, damage},
+    script::{Arrival, NO_SIDE},
     status::Status,
 };
-use dfo_data::{DamageType, Effect};
+use dfo_data::{AttackInfo, DamageType, Effect, Element, HitKind};
 use std::sync::Arc;
 
 /// Health or mana coming back bit by bit.
@@ -94,20 +95,45 @@ impl Room {
                 a.cure(cured, *level);
             }
             Effect::Afflict { status, numbers } => self.afflict(None, id, status, numbers),
-            Effect::Change { changes, ms } => {
-                // Another of the same starts the time anew.
-                a.boosts.retain(|(_, old)| old != changes);
-                a.boosts.push((*ms, changes.clone()));
+            Effect::Change { changes, ms, most } => {
+                // Another of the same starts the time anew, for all that work together.
+                let mut same = 0;
+                a.boosts.iter_mut().filter(|(_, old)| old == changes).for_each(|(left, _)| {
+                    *left = *ms;
+                    same += 1;
+                });
+                if same < (*most).max(1) {
+                    a.boosts.push((*ms, changes.clone()));
+                }
                 a.refresh_stats();
             }
+            Effect::Gamble { percent } => {
+                let amount = (a.stats.hp_max * percent / 100.0).floor();
+                if self.rng.percent(50.0) {
+                    a.mending.push(Mending { mana: false, left: amount, ms: 1.0 });
+                    self.events.push(Event::Recovered { id, mana: false, amount });
+                } else {
+                    // Bad luck hurts, but does not kill.
+                    let amount = amount.min(a.hp - 1.0).max(0.0);
+                    a.hp -= amount;
+                    self.events.push(Event::Hurt { to: id, amount });
+                }
+            }
+            Effect::Enchant { ms } => {
+                let element = 1 + self.rng.below(4);
+                a.named.insert("enchant".into(), (*ms, vec![("weapon element".into(), false, element as f32)]));
+                a.refresh_stats();
+            }
+            Effect::Blast { radius, damage, element, flying } => self.blast(id, *radius, *damage, *element, *flying),
             Effect::SuperArmor { ms } => a.shields.push((DamageType::SuperArmor, *ms)),
             Effect::Unbreakable { ms } => a.shields.push((DamageType::Unbreakable, *ms)),
             Effect::Hide { ms } => a.hidden_ms = a.hidden_ms.max(*ms),
-            Effect::Summon { index, level, ms, count } => {
+            Effect::Summon { index, level, ms, count } | Effect::Companion { index, level, ms, count } => {
+                let played = matches!(effect, Effect::Companion { .. });
                 let first = Arrival {
                     given: None,
                     ms: 0.0,
-                    sort: Sort::Monster,
+                    sort: if played { Sort::Player } else { Sort::Monster },
                     index: *index,
                     level: if *level < 0 { a.stats.level } else { (*level).max(1) as u32 },
                     team: a.team,
@@ -126,6 +152,32 @@ impl Room {
                 }
             }
             Effect::Throw { object, particle, motion } => a.begin_throw(*object, particle, *motion),
+        }
+    }
+
+    /// Everything around that is against this one is thrown away from it.
+    fn blast(&mut self, by: Id, radius: f32, strength: f32, element: Element, flying: bool) {
+        let Some(me) = self.actors.get(&by) else { return };
+        let (pos, team, stats) = (me.pos, me.team, me.stats.clone());
+        let caught = |a: &&Actor| {
+            let near = (a.pos[0] - pos[0]).hypot(a.pos[1] - pos[1]) <= radius;
+            let foe = a.team != team && a.team != NO_SIDE && a.sort() != Sort::Object;
+            near && foe && a.alive() && !a.untouchable() && (!flying || a.pos[2] >= 1.0)
+        };
+        let targets: Vec<Id> = self.actors.values().filter(caught).map(|a| a.id).collect();
+        for to in targets {
+            let Some(a) = self.actors.get_mut(&to) else { continue };
+            let away = if a.pos[0] < pos[0] { -1.0 } else { 1.0 };
+            if a.armor() != DamageType::SuperArmor && !a.pinned() {
+                a.left = away > 0.0;
+                a.throw(250.0 * away, 250.0);
+            }
+            if strength > 0.0 {
+                let mut info = AttackInfo::parse(&Default::default());
+                (info.kind, info.element, info.damage) = (HitKind::Magical, element, strength);
+                let amount = damage(&info, Boost::default(), &stats, &a.stats, &mut self.rng).amount;
+                self.give_back(to, by, amount);
+            }
         }
     }
 
@@ -150,6 +202,10 @@ impl Room {
                 by: Some(id),
                 shot: None,
             };
+            if particle.is_empty() {
+                self.arrivals.push(Arrival { pos: [first.pos[0], a.pos[1], 0.0], ..first });
+                continue;
+            }
             // Double Throw: a second one follows the first, a little higher.
             if a.named.contains_key("double throw") {
                 let mut second = first.clone();

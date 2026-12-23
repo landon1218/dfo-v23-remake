@@ -48,20 +48,25 @@ pub struct Dialog {
     pub lines: Vec<(i32, String)>,
 }
 
+/// `<npc::2>` stands before whatever this person says.
+pub(crate) fn who_says(words: &str, own: i32) -> Vec<(i32, String)> {
+    let mut lines: Vec<(i32, String)> = Vec::new();
+    for (i, part) in words.replace("<npc::", "<npc:").split("<npc:").enumerate() {
+        let found = part.split_once('>').filter(|_| i > 0).and_then(|(n, rest)| Some((n.trim().parse().ok()?, rest)));
+        let (who, said): (i32, &str) = found.unwrap_or((own, part));
+        if !said.trim().is_empty() {
+            lines.push((who, said.trim().to_owned()));
+        }
+    }
+    lines
+}
+
 impl Dialog {
     fn read(tokens: &[Token], own: i32, text: &dyn Fn(Option<&Token>) -> String) -> Option<Self> {
         let number = |i: usize| tokens.get(i).and_then(Token::as_i64).map(|v| v as i32);
         let at = tokens.iter().position(|t| t.as_i64().is_none())?;
         let words = text(tokens.get(at));
-        let mut lines: Vec<(i32, String)> = Vec::new();
-        // `<npc::2>` before whatever this person says.
-        for (i, part) in words.replace("<npc::", "<npc:").split("<npc:").enumerate() {
-            let found = part.split_once('>').filter(|_| i > 0).and_then(|(n, rest)| Some((n.trim().parse().ok()?, rest)));
-            let (who, said): (i32, &str) = found.unwrap_or((own, part));
-            if !said.trim().is_empty() {
-                lines.push((who, said.trim().to_owned()));
-            }
-        }
+        let lines = who_says(&words, own);
         // A few have no words.
         (!lines.is_empty()).then_some(())?;
         Some(Self {
@@ -290,7 +295,11 @@ impl Object {
     }
 
     pub fn load(content: &Content, file: &str) -> Result<Self> {
-        let s = content.script(file)?;
+        // Those that play what a creature does are made from its own file: see `add_performers`.
+        let (file, s) = match file.split_once('#') {
+            Some((file, skill)) => (file, crate::creature::performer(content, file, skill)?),
+            None => (file, content.script(file)?),
+        };
         let act = |f: String| content.exists(&f).then(|| Action::load(content, &f).ok().map(Arc::new)).flatten();
         let one = |tag: &str| path(&s, file, tag).and_then(act);
         let number = |tag: &str| s.f64(tag).map(|v| v as f32);

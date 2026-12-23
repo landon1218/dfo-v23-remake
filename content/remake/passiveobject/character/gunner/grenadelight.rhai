@@ -1,7 +1,7 @@
 // G-35L Flash Bang grenade (22220): arcs forward and explodes with light damage and Electrocution.
 fn start(me) {
     me.move_at(260, 0, 180);
-    me.gravity(-1300);
+    me.gravity(1300);
     me.last(this.fuse);
     this.blown = false;
 }

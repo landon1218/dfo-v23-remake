@@ -18,15 +18,18 @@ to do with Neople, Nexon or anyone else who made or ran the game.
 
 You can also run `play.bat` as a one-click shortcut (it connects to an existing local server if one is running, or starts a temporary one for you). To prefill a remote server IP from the command line, run `client.bat -Server ADDRESS`. To update, download the new version over the old one and run `setup.bat` again. Accounts and game files stay.
 
-Keys: arrows move (twice to run), X attack, C jump, A S D F G H skills, 1 to 6 quick items,
-Space talk, I bag, M character info, K skills, Q quests, P party/multiplayer, Enter chat (`/p` for party chat), Esc menu (Display settings 800x600–1920x1080), Alt+Enter fullscreen.
+Keys: arrows move (twice to run), X attack, C jump, Z after arrows does a skill by its command, A S D F G H and
+Q W E R T Y skills, 1 to 6 quick items, V and B the creature's skills, Space talk, I bag, M character info, K skills, F2 quests,
+N minimap, P party, L friends, J guild, Ctrl names of what lies on the ground, Enter chat (`/p` to the party, `/g` to the guild,
+`/hi`, `/lol` and others show a face), Esc menu, Alt+Enter fullscreen. All of them can be changed in the settings.
 
 ## How far it is
 Working: accounts, standalone server & multiplayer (shared towns, parties up to 4 players, co-op dungeons, party chat, online player & party browser), all six classes' basic fighting, the towns, dungeons with the original's
-monsters, scoring, reward cards, shops, items, equipment, reinforcing, the safe and about 1,000 quests. One dungeon,
-Lorien Forest, has been tested from start to end; the others load but have not been played through.
+monsters, scoring, reward cards, shops, items, equipment, reinforcing, the safe, mail, trade and about 1,000 quests; the
+tutorial, creatures, avatars and the cash shop, guilds, duels, the Tower of Illusion and Hell Mode. A few dungeons have been
+tested from start to end; the others load, and every room can be walked through, but nobody has played them all.
 
-All six classes' active skills, passives, passive objects (Slayer, Fighter, Male Gunner, Mage, Priest, and Female Gunner), sub-class advancement/awakening skill grants, character info/status window (`M`), and display resolution settings (800x600 to 1920x1080) are implemented. Still to come: guilds, PvP.
+All six classes' active skills, passives, passive objects (Slayer, Fighter, Male Gunner, Mage, Priest, and Female Gunner), sub-class advancement/awakening skill grants, character info/status window (`M`), and display resolution settings (800x600 to 1920x1080) are implemented. Not there: duel rooms and tournaments, wars between guilds, and whatever `docs/PARITY.md` lists as not recovered.
 
 `docs/PARITY.md` lists every rule taken from the original, with its source, and every guess. `docs/TESTING.md` documents the custom testing tool (`test.ps1` / `crates/dfo-tester`) and in-game Godot Test Bench (`F10`), and `docs/SKILL_REPORT.md` records the automated verification results across all six classes.
 

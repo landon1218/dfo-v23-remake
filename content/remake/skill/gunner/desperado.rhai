@@ -24,13 +24,13 @@ fn start(me) {
     if me.stage == 2 {
         me.play("etc", 56);
         me.leap(380);
-        me.gravity(-400);
+        me.gravity(400);
         this.fired = 0;
         this.next = 0.0;
         return;
     }
     me.play("etc", 57);
-    me.gravity(-1500);
+    me.gravity(1500);
     me.strike(8);
     me.power(me.info(8));
     me.shake(10, 350);

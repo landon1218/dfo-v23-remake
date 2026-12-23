@@ -63,6 +63,7 @@ fn two_players_town_party_and_coop_dungeon() {
         client,
         content: vec![content],
         database: db.clone(),
+        fatigue: false,
     })
     .expect("start standalone server");
     let addr = server.address;
@@ -148,14 +149,14 @@ fn two_players_town_party_and_coop_dungeon() {
     let dungeon = choices.iter().find(|c| c.difficulty.is_some()).expect("an open dungeon").index;
 
     // Non-leader Bob trying to enter is refused.
-    send(&mut bob, &ToServer::EnterDungeon { dungeon, difficulty: 0 }).unwrap();
+    send(&mut bob, &ToServer::EnterDungeon { dungeon, difficulty: 0, hell: false }).unwrap();
     wait_for(&mut bob, Duration::from_secs(5), |m| match m {
         ToClient::Refused { reason } if reason.contains("leader") => Some(()),
         _ => None,
     });
 
     // Leader Alice enters the dungeon -> BOTH Alice and Bob arrive in the dungeon together!
-    send(&mut alice, &ToServer::EnterDungeon { dungeon, difficulty: 0 }).unwrap();
+    send(&mut alice, &ToServer::EnterDungeon { dungeon, difficulty: 0, hell: false }).unwrap();
     let alice_map = wait_for(&mut alice, Duration::from_secs(5), |m| match m {
         ToClient::Place(p) if matches!(p.kind, PlaceKind::Dungeon { .. }) => Some(p.map.clone()),
         _ => None,
@@ -204,6 +205,7 @@ fn nx_shop_friends_block_and_skill_reset() {
         client,
         content: vec![content],
         database: db.clone(),
+        fatigue: false,
     })
     .expect("start standalone server");
     let addr = server.address;
@@ -220,7 +222,7 @@ fn nx_shop_friends_block_and_skill_reset() {
     let start_tokens = sheet.tokens;
 
     // 2. Alice buys a 10-Life-Token pack for 150 NX.
-    send(&mut alice, &ToServer::BuyNx { items: vec![NxPurchase { item: NX_TOKEN_10, count: 1 }] }).unwrap();
+    send(&mut alice, &ToServer::BuyNx { items: vec![NxPurchase { item: NX_TOKEN_10, count: 1, plan: 0, option: 0 }] }).unwrap();
     let after_buy = wait_for(&mut alice, Duration::from_secs(5), |m| match m {
         ToClient::Sheet(s) if s.nx == STARTING_NX - 150 => Some(s.clone()),
         _ => None,

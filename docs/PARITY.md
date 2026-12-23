@@ -143,8 +143,7 @@ When it is hit, the Event tree answers with an attack (00534130). Any answer ski
   10 weapon break, 11 bleeding, 12 haste, 13 bless, 14 element, 15 confuse, 16 hold, 17 armor break.
 - Outlines pulse with a period of 700 ms: magenta for poison, red for burning and bleeding.
 
-Not done: resistance lowering the chance, `[weakness]`, half damage between players, confused monsters
-walking the wrong way.
+Not done: resistance lowering the chance, `[weakness]`, confused monsters walking the wrong way.
 
 ## Guns (code 006be940, 006c3fb0, 006cfc30; data `etc/gunnerdefaultguninfo.etc`)
 - A string of shots: draw, shoot up to the gun's count, then one shot with the other hand and a reload.
@@ -379,7 +378,10 @@ four lit; 120 is an unknown room. Gate picture names end in `%d%d`, the tens and
 beside them in `[int data]`.
 
 ## Drawing
-- A negative `[IMAGE RATE]` mirrors the picture about the animation's origin, its place included.
+- `[IMAGE RATE]` scales the picture about the animation's origin, its place (`[IMAGE POS]`) included, and a negative
+  one mirrors it there. Checked on the 61 standing pictures of monsters drawn at another size (`re/image_rate.py`):
+  so their lowest edge is 8 px below the ground (median), as for all others (9 px); scaled about the picture's own
+  corner it would be 40 px.
 - Worn things have orders: hair back 400, weapon back 650, shoes 1200/1400, trousers 1300/1500,
   coat 500/900/1800, hair 2000, weapon front 2600 (data). The bare body goes at 1000: a guess from
   the gap between "back" and "front" parts, checked only by eye.
@@ -403,6 +405,70 @@ A sign is a file: 0 chosen, 1 its glow, 2 not chosen, 3 pointed at, 4 locked, 5 
 higher difficulty. The arrows 10 to 15 go in the plate at its lower edge, at (61, 65) and (84, 65) from its corner:
 measured on all 56 signs.
 
+## Creatures (data `creature/`, `etc/creature*.etc`)
+Growth, hunger, food, cries and what each creature's skills do come from its files; the scripts of the skills
+(`content/remake/creature/`, `content/remake/passiveobject/creature/`) follow the animations and numbers there. The
+distances and speeds they fly at, and how often they strike, are ours.
+
+## Players of the computer (data `aicharacter/`; code 004c1980)
+An `.aic` names class, level, gear, skills, how strong and how warlike it is; its `.ai` trees choose a `.key` file, and
+that is a list of keys to press, so these fighters play by the same rules as players. The original's own notes in some
+of those files explain the format. `number of in attack area()` counts as true even for 0: Tispone's tree asks for
+`last result == 0` under it. Gear that is missing in the American list is taken from the list of all countries.
+
+## Typed commands (data `[command]` of `.skl`)
+A skill can be done by its arrows and the skill key (Z). What is typed is compared with each `[command]` from its end.
+
+## The Tower of Illusion (data `dungeon/`, `etc/deathtower.etc`)
+Floors are the `[death tower map indexes]`. `[tower pc equalization]` and its sisters give everyone's level, damage,
+defence, health and stats by level, so that all climb as equals; `[tower defense bonus]` weakens blows in the air and at
+low health. Prizes, their weights by floor and the cards at the end are those of `etc/deathtower.etc`.
+
+## Duels (data `etc/pvp_ref.etc`, `etc/pvpmapbasicdata.etc`, `etc/etcparameter.etc`)
+Arenas 50036 to 50040, who begins where (`[pvp start area]`: everywhere, red, blue), 180 seconds, the points of all 30
+ranks, and `[PVP equalization]`, which works like that of the tower. What one summons has 0.3 of the health
+(`[PVP slave hp equalization]`), and poison, burns, bleeding and stone are half as strong between players. Skills of the
+kinds in `[PVP high skill initial cool time rate]` begin with 0.7 of their cooldown. The countdown is
+`common/etc/animation/pvpstartcount.ani`.
+
+## Guilds (data `etc/guild.etc`, `skill/*/statusup.skl`, `experienceup.skl`; pictures `interface/guild/`)
+Founding costs 300,000 Gold, at Bucken (`[role] [guild]`). `[guild levelup cost]` has experience and gold for ten
+levels; `[guild exp prob] 5` and `[guild exp weight]` say how members earn it; a letter to everyone costs 50,000. Stat
+Boost and Experience Boost cost one GSP and 100,000 Gold a level, at guild levels 2, 4, 6... and 1, 3, 5..., up to 5
+each, and "apply to all ranks except Recruits".
+
+## Weight, glow and other rules of combat
+- What one wears makes one slower by its weight (`[equipment weight constant]` in `etc/etcparameter.etc`).
+- A summoner's intelligence makes what is summoned stronger (`[summoned monster status up rate]`). Whoever is confused enough turns on its own side.
+- `[upgrade effect]` of `etc/upgrade.etc`: colours, size and rhythm of the light around reinforced weapons.
+
+## Emoticons (data `etc/emoticontypetags.etc`, `common/emoticon/`)
+Writing `/hi`, `/lol`, `/sob` and so on shows a face in a balloon.
+
+## Hell Mode (data `[hell dungeon]` of `dungeon/`, `etc/itemdropinfo_monster_hell.etc`, `quest/`, `monster/cosmofiend/`)
+Which dungeons have a sealed room, which room it is, the gate, its keepers, the fiend behind it, the number of Tokens,
+the three quests that open it, the stones it costs and what fiends leave behind are the original's. The fiends' own
+attacks are in `content/remake/monster/cosmofiend`, after their animations and numbers. Dark Steel (1053) has no
+pictures in this version and does not come.
+
+## Beginners (data `etc/tutorialinfo.etc`, `tutorialbook.etc`, `tutorialtip.etc`, `tutorialdungeontip.etc`)
+Steps, words and pictures of the tutorial, the book of advice, the tips while loading and in dungeons. When each step
+begins was in the original's program.
+
+## Awakening pictures (data `etc/ultimateskillcutscene.etc`)
+Rows say where a picture goes and how many pixels it covers in a tenth of a second; where it already is, that number is
+how long it stays.
+
+## Names and chat (data `etc/slangname.etc`, `etc/slanglist.etc`)
+Words nobody may be called, and words that the chat blots out; `*` in them is anything.
+
+## Monsters' gear and coded attacks (data `monster/`, `passiveobject/`)
+- Most monsters name their gear in `[equipment]`. The original's code dressed the others: `content/remake/monster/gear.etc`.
+- Many older monsters have attacks that only code began. Animations, attack boxes, `[etc motion]`, `[int data]` and the
+  objects they throw are the original's; `content/remake/monster` and `content/remake/passiveobject` say what happens.
+- What a thing's maker threw does not strike the maker, unless its attack says `[attack myself]`.
+- Stackables of type `[set]` (goblin mines, seeds) are laid at the feet.
+
 ## Guesses in use
 These work but did not come from the original. Replace them when the real rule is found.
 
@@ -423,7 +489,6 @@ These work but did not come from the original. Replace them when the real rule i
 | Loot | Potions and the like have no `[creation rate]`: those with a price weigh 1000. A recipe's level is its grade |
 | Throwing by hand | Things leave the hand 20 px ahead and 60 px up, as with goblins |
 | Limits | 30 skill points a level, level 70, 12 characters |
-| Difficulty | Opens by clearing the one before |
 | Quest items | What monsters have for a quest falls like other loot, but only its owner sees it |
 | Dungeons | One whose quest has been withdrawn is shown to everyone |
 | Doors, pickup | How close one must stand; the attack key picks things up |
@@ -433,19 +498,47 @@ These work but did not come from the original. Replace them when the real rule i
 | Champions | No stronger than ordinary monsters |
 | Attack speed | `[attack speed]` / 1000 times the animation (Slayer 850 bare-handed), by analogy with walking; not read from the code |
 | Skill tree | V23 has no places for skills: ours are by level |
-| Things on a map | How much health a fairy gives, how long and strongly the others help; gatekeepers step aside once everyone is beaten; no damage numbers; the numbers of trap and monster rows are read as "3 in 10" |
+| Things on a map | How much health a fairy gives, how long and strongly the others help; gatekeepers step aside once everyone is beaten; no damage numbers; what was in something that still stands lies before it; the numbers of trap and monster rows are read as "3 in 10" |
 | Creatures | How closely they follow; an egg hatches when it is put on |
 | Cash shop | All prices, consumables in tens, and the last eggs, which the original only had in packages. Remy's Touch and Mana-Aid do what their descriptions say |
 | Mouse pointer | How fast its pictures change |
+| Levels | Each brings level x 1000 Gold |
+| Weakness | 180 s after a defeat, at 70 % strength |
+| Difficulty | Expert opens with any rank, Master takes a B, King an S+ |
+| Pieces' quality | Where the bands between the qualities lie |
+| Sealing, letters | 10 % of the candles come back; a letter costs 100 Gold, 500 more with something in it |
+| Cash shop | NX = the original's cash / 20, rounded up to fives. A contract's safe and bag are 50 % larger; two more tokens a day |
+| Creatures | One new skill a room, names up to 12 and cries up to 40 letters, one point of food back in 360 s while put away; where Grandma Oran stands; the keys V and B |
+| Players of the computer | 400 ms for a command or a double tap, 3 s of patience for a step that waits, one line in 3 s and an idle one in 8 s; their skills of level 0 are as good as their level allows; gunners miss whoever stands nearer than 114 px |
+| Tower | Invitations drop from 1 % of monsters elsewhere; a prize is given as soon as it is won; a box of experience is ten kills; nobody earns more than their own level allows; which column of the table changes which part of a blow |
+| Duels | A victory brings a fifth of the points between two ranks, a defeat takes a quarter of that; 10 and 3 Victory Points; result shown for 6 s; whoever has the larger share of health wins when time is up; no items and no revival; two parties fight if their leaders do |
+| Guilds | Ranks (there are six medals) and their rights; 20 members and 10 more a level; one GSP a level; experience starts over with each level; a monster counts with 5 %, for weight / 100 points; marks can be changed for nothing |
+| Weapons' glow | An outline to four sides, with its brightness as alpha, since the table's alpha is 0 throughout |
+| Emoticons | Which picture belongs to which word; shown for 3 s |
+| Hell Mode | The room is always sealed once the stone is paid, whatever the rates 10, 5 and 1 beside it mean; the leader pays for all; keepers cannot be hurt before the gate breaks; every fiend leaves a Cosmo Eye and counts as a named monster; when each attacks, how wide auras reach, how one struggles out of a bubble, 30 s for the bugs |
+| Awakening pictures | The side they come from |
+| Beginners | When each lesson and each piece of advice begins |
+| Names and chat | The shortest forbidden words count only as whole names; a word in the chat is blotted out whole |
+| Monsters' gear | Who wears which of the pieces that no file names, by number of frames and by eye (`re/gear_match.py`): surest where only one fits; least sure for the goblins with flags, the Goblin Chief, the Artifact Digger's staff and the Heart. Missing: the Drake's glow, the upper layer of the sorceresses' ice |
+| Monsters' leaps | How far, how high and for how long; at which frame they leave the ground |
+| Bites | Every 340 or 480 ms; keys shake them off |
+| Werewolves | When Sirogaru calls lightning and uses his last attacks; the order of Ciel's elements |
+| Spiders, starfish | Which attack rolls or spins |
+| Callers | When puppeteers, priests and sorceresses call, and how many at once: 3 spirits, 1 golem |
+| Things thrown | Fuses, oil that catches fire after 500 ms, fire on the ground every 500 ms, poison clouds for 3 s, the speed of bubbles, the paths of boomerangs and bouncing balls, how closely arrows follow |
+| Zeppelin, Rebirth sisters | How often it fires; they hold somebody for 2.5 s |
 
 ## Not yet recovered
 - Critical multiplier value (its writer was not found), hit stop.
-- What monsters do as they die (their third tree), and monsters written in code instead of scripts.
-- Amplifying (`etc/amplifyupgrade.etc`), sealing, and what `[disjoint]` in `etc/upgrade.etc` gives for high levels.
-- How equipment weight changes move speed.
-- Computer-controlled players (`aicharacter/`), whom about 30 quests want beaten or saved.
-- Goals for duels (`pvp rank`); quests for creatures, and those that need dungeons this version lacks.
-  None of these is offered yet.
-- Creatures' own skills, hunger and growth.
-- Cash shop goods that need a system of their own: contracts, megaphones, the owl, resealing, packages.
+- Monsters written in code: rebuilt from their animations, not read from the code. Still missing: undead of the GBL
+  growing weaker when their caller dies, looks of the frenzied, the Rune Ghost's slowness, the bishop's blessing, the
+  Heart's leap behind its victim, Blood Lugaru's bleeding, and the GBL's leader, who is in no dungeon one can reach.
+- Some newer scripted monsters (56105, 61337, 61340 to 61354, 61811 and about twenty more, `examples/idlers.rs`) do not
+  strike somebody who stands still. Whether that is so in the original is unknown.
+- Blows without a weapon: the boxes of Slayer, Fighter and Mage are in the weapons' animations, so bare hands hit nobody.
+- Traps' speed by difficulty (`etc/difficultpenalty.etc [COMMON TRAP EXPLOSION]`).
+- `[attack constant]` of creatures, daily limits of the tower, `[pvp serial lose prevetion]`,
+  `[PVP skill damage equalization rate]`, `[pvp experience loss]`.
+- Other kinds of duels: rooms to join, deathmatch, relay, tournaments; wars between guilds.
+- Quests for dungeons that this version lacks. They are not offered.
 - Each skill's hard-coded behaviour.

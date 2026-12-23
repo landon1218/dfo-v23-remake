@@ -15,7 +15,7 @@ static LIBRARY: LazyLock<Arc<Library>> = LazyLock::new(|| {
 static LIST: LazyLock<dfo_data::List> = LazyLock::new(|| LIBRARY.content.list("stackable/stackable.usa.lst").unwrap());
 
 fn item(index: i32) -> Stackable {
-    Stackable::load(&LIBRARY.content, &LIST[&index]).unwrap()
+    Stackable::load(&LIBRARY.content, index, &LIST[&index]).unwrap()
 }
 
 /// A player of this class, 1, and 200 pixels ahead a goblin that only stands there, 2.
@@ -85,12 +85,57 @@ fn every_class_can_throw_stones() {
     }
 }
 
+/// What things out of the bag turn into, and how many blows they deal to someone who stands in their way.
+#[test]
+fn bombs_nuts_flasks_and_disks_do_their_work() {
+    // The item, what comes of it, and the fewest blows.
+    let all: [(i32, &[i32], usize); 7] = [
+        (6004, &[50580, 50590], 1),
+        (6012, &[50100, 50200], 1),
+        (6047, &[51000, 51100], 1),
+        (6005, &[50700, 50750, 40002, 40003], 2),
+        (6002, &[50300], 2),
+        (6001, &[50400], 2),
+        (6020, &[50001, 40002], 1),
+    ];
+    for (index, things, blows) in all {
+        let (mut came, mut hits) = (std::collections::BTreeSet::new(), 0);
+        // Where it comes down differs, so the goblin stands in different places.
+        for ahead in [60.0, 130.0, 200.0, 260.0, 320.0] {
+            let mut r = arena(0);
+            let foe = r.actors.get_mut(&2).unwrap();
+            (foe.pos[0], foe.stats.hp_max, foe.hp) = (300.0 + ahead, 1e6, 1e6);
+            assert!(r.use_item(1, &item(index).effects));
+            for t in 0..(7.0 / TICK) as u32 {
+                // Mines wait for someone to come.
+                if t == 120 && index == 6020 {
+                    let mine = r.actors.values().find(|a| a.body.index == 50001).map(|a| a.pos);
+                    r.actors.get_mut(&2).unwrap().pos = mine.expect("the mine lies there");
+                }
+                r.step();
+                for event in std::mem::take(&mut r.events) {
+                    match event {
+                        Event::Arrived { id } => came.extend(r.actors.get(&id).map(|a| a.body.index)),
+                        Event::Hit { to: 2, .. } => hits += 1,
+                        _ => {}
+                    }
+                }
+            }
+            assert_eq!(r.mistakes(), Vec::<String>::new());
+            let left: Vec<_> = r.actors.values().filter(|a| a.sort() == Sort::Object).map(|a| a.body.index).collect();
+            assert!(left.is_empty() || index == 6020, "{index} leaves {left:?} behind");
+        }
+        println!("{index} {}: {came:?}, {hits} blows", item(index).name);
+        assert!(things.iter().all(|t| came.contains(t)) && hits >= blows, "{index}: {came:?}, {hits} blows");
+    }
+}
+
 /// Nothing the original has breaks the room, and everything thrown appears.
 #[test]
 fn every_item_can_be_used() {
     let (mut used, mut silent) = (0, Vec::new());
     for (&index, path) in LIST.iter() {
-        let Ok(item) = Stackable::load(&LIBRARY.content, path) else { continue };
+        let Ok(item) = Stackable::load(&LIBRARY.content, 0, path) else { continue };
         if item.effects.is_empty() {
             continue;
         }
@@ -105,4 +150,36 @@ fn every_item_can_be_used() {
     }
     println!("{used} items used; nothing appeared for {silent:?}");
     assert!(used > 150 && silent.is_empty());
+}
+
+#[test]
+fn items_the_original_has_in_code_work() {
+    // A battle potion works five times at once and not more, all of them for as long as the last.
+    let mut r = arena(0);
+    let before = r.actors[&1].stats.move_speed;
+    let haste = item(6502);
+    let mut speeds = vec![before];
+    for _ in 0..6 {
+        assert!(r.use_item(1, &haste.effects));
+        speeds.push(r.actors[&1].stats.move_speed);
+    }
+    assert!(speeds[..6].windows(2).all(|s| s[1] > s[0]) && speeds[6] == speeds[5], "{speeds:?}");
+    // One that throws everybody back does no harm.
+    let goblin = |r: &Room| (r.actors[&2].hp, r.actors[&2].pos[0]);
+    let (hp, x) = goblin(&r);
+    assert!(r.use_item(1, &item(6506).effects));
+    run(&mut r, 1000.0);
+    assert!(goblin(&r).0 == hp && goblin(&r).1 > x + 20.0, "{:?} from {:?}", goblin(&r), (hp, x));
+    // Fire only for what is in the air.
+    let mut r = arena(0);
+    assert!(r.use_item(1, &item(1126).effects));
+    assert_eq!(goblin(&r), (hp, x));
+    r.actors.get_mut(&2).unwrap().pos[2] = 50.0;
+    assert!(r.use_item(1, &item(1126).effects));
+    assert!(goblin(&r).0 < hp);
+    // The weapon is of one of the elements, for a while.
+    assert!(r.use_item(1, &item(1091).effects));
+    assert!((1.0..=4.0).contains(&r.actors[&1].stats.weapon_element));
+    run(&mut r, 31_000.0);
+    assert_eq!(r.actors[&1].stats.weapon_element, 0.0);
 }

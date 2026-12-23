@@ -1,6 +1,6 @@
 //! Items that lie in stacks, and where things are bought.
 
-use crate::{Content, Goods, List, equipment::image, name, tag_name};
+use crate::{Content, Element, Goods, List, Service, equipment::image, name, service, tag_name};
 use anyhow::{Context, Result};
 use dfo_formats::{Script, Token};
 
@@ -13,15 +13,24 @@ pub enum Effect {
     Cure { status: Option<String>, level: i32 },
     /// Chance, level, time and strengths, as attacks have them.
     Afflict { status: String, numbers: Vec<f32> },
-    /// Stat, whether the number is a percentage, and the number.
-    Change { changes: Vec<(String, bool, f32)>, ms: f32 },
+    /// Stat, whether the number is a percentage, and the number. So many of the same can work at once.
+    Change { changes: Vec<(String, bool, f32)>, ms: f32, most: u8 },
+    /// So much of all health comes back or is lost.
+    Gamble { percent: f32 },
+    /// The weapon gets one of the four elements.
+    Enchant { ms: f32 },
+    /// Throws back every enemy around, or only those in the air.
+    Blast { radius: f32, damage: f32, element: Element, flying: bool },
     SuperArmor { ms: f32 },
     Unbreakable { ms: f32 },
     /// Enemies do not see it.
     Hide { ms: f32 },
     /// Level -1 is the user's own.
     Summon { index: i32, level: i32, ms: f32, count: u32 },
+    /// The same for a player character that the computer plays.
+    Companion { index: i32, level: i32, ms: f32, count: u32 },
     /// A thrown object, the particle that says how it flies, and which of the throwing motions.
+    /// Without a particle file it is laid down.
     Throw { object: i32, particle: String, motion: u8 },
 }
 
@@ -58,6 +67,9 @@ pub struct Stackable {
     pub medals: u32,
     /// `free`, `trade`, `trade delete` or `sealing`.
     pub attach: String,
+    /// What it does besides, and for how many days one can keep it, 0 being for good.
+    pub service: Option<Service>,
+    pub days: u32,
 }
 
 /// Item and count after item and count.
@@ -67,7 +79,7 @@ pub(crate) fn counted(tokens: &[Token]) -> Vec<(i32, u32)> {
 }
 
 impl Stackable {
-    pub fn load(content: &Content, file: &str) -> Result<Self> {
+    pub fn load(content: &Content, index: i32, file: &str) -> Result<Self> {
         let s = content.script(file)?;
         let int = |tag: &str| s.i64(tag).unwrap_or(0);
         let kind = s.get("stackable type").unwrap_or_default();
@@ -96,12 +108,18 @@ impl Stackable {
                 // The original does these in code; their descriptions say what.
                 Some("hands_remy.stk") => vec![(restore(false), false), (restore(true), false)],
                 Some("ade_mana.stk") => vec![(restore(true), false)],
-                _ => effects(&s, kind.get(1).and_then(Token::as_i64).unwrap_or(1)),
+                _ => {
+                    let coded = service::coded_effects(index);
+                    let written = || effects(&s, kind.get(1).and_then(Token::as_i64).unwrap_or(1));
+                    if coded.is_empty() { written() } else { coded }
+                }
             },
             consumes: counted(s.block("consume item").or_else(|| s.get("consume item")).unwrap_or_default()),
             needs: counted(s.get("need material").unwrap_or_default()),
             medals: int("medal").max(0) as u32,
             attach: tag_name(&s, "attach type").unwrap_or_default(),
+            service: Service::read(content, index, &s),
+            days: int("usable period").max(0) as u32,
         })
     }
 }
@@ -148,7 +166,7 @@ fn effects(s: &Script, weight: i64) -> Vec<(Effect, bool)> {
     let changes: Vec<_> = values(s, "stat change").into_iter().flat_map(|t| t.chunks(3)).filter_map(change).collect();
     if !changes.is_empty() {
         let t = s.get("stat change duration").unwrap_or_default();
-        out.push((Effect::Change { changes, ms: number(t.first()) }, party(t)));
+        out.push((Effect::Change { changes, ms: number(t.first()), most: 1 }, party(t)));
     }
     for t in values(s, "buff") {
         let ms = number(t.get(1));
@@ -156,6 +174,12 @@ fn effects(s: &Script, weight: i64) -> Vec<(Effect, bool)> {
             Some("superarmor") => out.push((Effect::SuperArmor { ms }, party(t))),
             Some("unbreakable") => out.push((Effect::Unbreakable { ms }, party(t))),
             _ => {}
+        }
+    }
+    for t in values(s, "summon apc") {
+        for t in t.chunks_exact(5) {
+            let [index, level, ms, count] = [0, 1, 3, 4].map(|i| number(t.get(i)));
+            out.push((Effect::Companion { index: index as i32, level: level as i32, ms, count: count as u32 }, false));
         }
     }
     for t in values(s, "monster summons") {
@@ -170,6 +194,12 @@ fn effects(s: &Script, weight: i64) -> Vec<(Effect, bool)> {
         if let Some((object, particle)) = object.zip(particle) {
             let particle = dfo_formats::normalize_path(particle);
             out.push((Effect::Throw { object: object as i32, particle, motion: weight.clamp(1, 4) as u8 }, false));
+        }
+    }
+    // Mines and seeds are laid down at one's feet.
+    if tag_name(s, "stackable type").as_deref() == Some("set") {
+        if let Some(object) = s.get("int data").and_then(|t| t.first()?.as_i64()).filter(|n| *n > 0) {
+            out.push((Effect::Throw { object: object as i32, particle: String::new(), motion: 1 }, false));
         }
     }
     out

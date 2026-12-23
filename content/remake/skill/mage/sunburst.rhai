@@ -10,7 +10,7 @@ fn start(me) {
         return;
     }
     this.eb_mark(me, 3);
-    this.cool(me, "sunburst");
+    this.cool_spell(me, "sunburst");
     me.scene("sunburstfloor2", 0, 0, 0);
     me.make(23015, 0, 0, 0, #{
         percent: this.mastered(me, "sunburst", 3, this.by_charge(me, 0, 1)), size: this.by_charge(me, 2, 3) / 10,

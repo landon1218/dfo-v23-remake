@@ -12,7 +12,7 @@ use std::{
 };
 
 /// Raise this whenever a message changes shape.
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 18;
 pub const PORT: u16 = 7050;
 /// Starting NX granted to every character.
 pub const STARTING_NX: u32 = 2_000;
@@ -21,9 +21,6 @@ pub const NX_TOKEN_10: i32 = -1001;
 pub const NX_TOKEN_30: i32 = -1002;
 pub const NX_SKILL_RESET: i32 = -1003;
 pub const NX_SAFE_UPGRADE: i32 = -1004;
-
-/// Consumables come in sets of so many.
-pub const NX_SET: u32 = 10;
 
 /// NX cost for virtual shop bundles/services.
 pub fn nx_virtual_price(item: i32) -> Option<u32> {
@@ -72,12 +69,17 @@ pub enum ToServer {
     DeleteCharacter { id: i64 },
     Play { id: i64 },
     Control(Control),
-    EnterDungeon { dungeon: i32, difficulty: u8 },
+    /// In Hell Mode if `hell`, which not all dungeons have.
+    EnterDungeon { dungeon: i32, difficulty: u8, hell: bool },
     LeaveDungeon,
     /// Turn over one of the cards at the end of a dungeon, by its place in its row.
     PickCard { paid: bool, place: u8 },
     /// After a dungeon: into the same one again, or back to the gate for another.
     GoOn { again: bool },
+    /// Into the clearing where beginners learn to fight.
+    Tutorial,
+    /// Whoever sleeps there wakes up.
+    Wake,
     Revive,
     /// Spend skill points on the next level of a skill.
     LearnSkill { skill: u16 },
@@ -94,6 +96,36 @@ pub enum ToServer {
     Sort { first: u16 },
     Discard { place: u16, count: u32 },
     Use { place: u16 },
+    /// Use what lies at `place` on a piece of gear.
+    UseOn { place: u16, on: u16 },
+    /// Make so many of what the recipe at this place says.
+    Craft { place: u16, count: u32 },
+    /// Have somebody make what a recipe of theirs says.
+    Produce { recipe: i32, count: u32 },
+    /// Put two pieces of clothing into the cube at `place`.
+    Compose { place: u16, pair: [u16; 2], option: u8 },
+    /// One piece of clothing for a token.
+    DrawAvatar { place: u16 },
+    /// Say it to everybody, by what lies at this place.
+    Shout { place: u16, text: String },
+    /// Have weakness taken away for gold.
+    Recover,
+    /// To another town, by whoever takes people there.
+    Travel { town: i32 },
+    /// Let the creature show what it can do, from where the client has it.
+    Creature { over: bool, pos: [f32; 2] },
+    NameCreature { name: String },
+    Trade(TradeStep),
+    /// Ask someone in the same place to fight, with one's party if one leads it.
+    Challenge { name: String },
+    AnswerChallenge { from: String, accept: bool },
+    Guild(GuildStep),
+    ReadMail,
+    SendMail { to: String, text: String, gold: i64, place: u16, count: u32 },
+    /// Take what came with a letter, or throw the letter away.
+    TakeMail { letter: i64 },
+    BurnMail { letter: i64 },
+    Whisper { to: String, text: String },
     /// What stands at `shelf` in a shop, counted from its first place.
     Buy { shop: i32, shelf: u16, count: u32 },
     Sell { place: u16, count: u32 },
@@ -170,6 +202,74 @@ pub enum ToClient {
     /// This player used an item; it and its group can be used again after this time.
     Used { item: i32, ms: f32 },
     Forged(Forged),
+    /// What came out of a pot, box or recipe.
+    Opened { item: i32, got: Vec<Item> },
+    Shouted { from: String, text: String },
+    /// An owl has brought the safe, until one moves away.
+    SafeHere,
+    Whispered { from: String, to: String, text: String },
+    Trade(Option<Trade>),
+    /// Somebody asks to trade.
+    TradeAsked { from: String },
+    /// Somebody wants to fight.
+    Challenged { from: String },
+    DuelOver(DuelEnd),
+    /// One's guild, whenever something about it changes.
+    Guild(Option<Guild>),
+    GuildInvite { from: String, guild: String },
+    GuildSaid { from: String, text: String },
+    Mail(Vec<Letter>),
+    /// Someone's creature says something, or gives its cry as well.
+    CreatureSays { id: Id, text: String, cries: bool },
+    /// Until `by` is gone, it stands for this one's creature.
+    CreatureActs { id: Id, by: Id },
+    /// It runs over there and comes back.
+    CreatureGoes { id: Id, to: [f32; 2] },
+    /// On a floor of a tower: somebody there, or whoever keeps it, says something.
+    FloorSays { by: Option<Id>, text: String },
+    /// It goes up where somebody stands.
+    Fireworks { pos: [f32; 3], ani: String, sound: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TradeStep {
+    Ask { name: String },
+    Answer { from: String, accept: bool },
+    /// Places in the bag and how many, and gold. Whatever was agreed on before is void.
+    Offer { items: Vec<(u16, u32)>, gold: i64 },
+    /// Nothing more to add.
+    Lock,
+    /// Once both have locked it.
+    Agree,
+    Cancel,
+}
+
+/// One trade as one of the two sees it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Trade {
+    pub with: String,
+    pub mine: Offer,
+    pub theirs: Offer,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Offer {
+    /// Where it lies in its owner's bag.
+    pub items: Vec<(u16, Item)>,
+    pub gold: i64,
+    pub locked: bool,
+    pub agreed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Letter {
+    pub id: i64,
+    pub from: String,
+    pub text: String,
+    pub gold: i64,
+    pub item: Option<Item>,
+    /// Unix time.
+    pub sent: u64,
 }
 
 /// What became of a piece of gear.
@@ -194,6 +294,8 @@ pub enum Forging {
 }
 
 /// Something in a bag, worn or lying in storage: one piece or a stack.
+///
+/// Some of it only means something for gear, clothing or creatures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Item {
     pub index: i32,
@@ -201,11 +303,74 @@ pub struct Item {
     /// Points of durability lost.
     pub wear: u32,
     pub upgrade: u8,
+    /// How good its numbers are, from 0 for the lowest it can have to 100.
+    #[serde(default = "ordinary")]
+    pub quality: u8,
+    /// Which ability it was found with, counted from 1.
+    #[serde(default)]
+    pub ability: u8,
+    /// Which of the abilities one can choose from, counted from 1.
+    #[serde(default)]
+    pub option: u8,
+    /// Which of the ways to buy it gave it its sockets, counted from 1, and the emblems in them.
+    #[serde(default)]
+    pub plan: u8,
+    #[serde(default)]
+    pub emblems: [u16; 2],
+    /// Somebody has worn it, so its seal is broken.
+    #[serde(default)]
+    pub open: bool,
+    /// How often it was sealed again.
+    #[serde(default)]
+    pub sealed: u8,
+    /// When it is gone, in Unix time. 0 is never.
+    #[serde(default)]
+    pub until: u32,
+    /// What a creature has learned, and how well fed it is, from 0 to 100.
+    #[serde(default)]
+    pub exp: u32,
+    #[serde(default = "full")]
+    pub food: u8,
+    /// When it was put away to rest, in Unix time, or 0 while it is along.
+    #[serde(default)]
+    pub resting: u32,
+}
+
+/// What titles always are, and what everything was before pieces differed.
+pub const ORDINARY: u8 = 50;
+
+fn ordinary() -> u8 {
+    ORDINARY
+}
+
+fn full() -> u8 {
+    100
 }
 
 impl Item {
     pub fn new(index: i32, count: u32) -> Self {
-        Self { index, count, wear: 0, upgrade: 0 }
+        Self {
+            index,
+            count,
+            wear: 0,
+            upgrade: 0,
+            quality: ORDINARY,
+            ability: 0,
+            option: 0,
+            plan: 0,
+            emblems: [0; 2],
+            open: false,
+            sealed: 0,
+            until: 0,
+            exp: 0,
+            food: 100,
+            resting: 0,
+        }
+    }
+
+    /// Whether both can lie in one stack.
+    pub fn stacks_with(&self, other: &Self) -> bool {
+        self.index == other.index && self.until == other.until
     }
 }
 
@@ -264,7 +429,116 @@ pub struct Place {
 pub enum PlaceKind {
     Town { town: i32, area: i32 },
     /// `boss` is the cell of the boss room, `cell` the one entered.
-    Dungeon { dungeon: i32, difficulty: u8, maze: u8, cell: [u8; 2], doors: u8, boss: [u8; 2], open: bool },
+    Dungeon { dungeon: i32, difficulty: u8, maze: u8, cell: [u8; 2], doors: u8, boss: [u8; 2], open: bool, hell: bool },
+    /// Players fight each other, those of side 0 against those of side 1. It begins after `wait_ms` and is over `ms` later.
+    Duel { sides: Vec<(Id, u8)>, wait_ms: u32, ms: u32 },
+}
+
+/// How a duel went for one of those in it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DuelEnd {
+    /// The side that won, if any did.
+    pub winner: Option<u8>,
+    /// What one gets for it, or loses.
+    pub points: i64,
+    pub medals: u32,
+    /// The rank before and now, from 0 to 29.
+    pub ranks: [u8; 2],
+}
+
+/// Where one stands among those who fight each other.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Standing {
+    pub rank: u8,
+    pub points: i64,
+    /// Where this rank begins, and the next.
+    pub span: [i64; 2],
+    pub won: u32,
+    pub lost: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum GuildStep {
+    /// Ask how it is doing.
+    Look,
+    Found { name: String, mark: u8 },
+    Invite { name: String },
+    Answer { accept: bool },
+    Leave,
+    Expel { name: String },
+    /// From 0 for the master to 5 for a recruit.
+    Rank { name: String, rank: u8 },
+    /// What stands beside one's own name.
+    Memo { text: String },
+    Notice { text: String },
+    Mark { mark: u8 },
+    /// Pay for the next level.
+    Grow,
+    Learn { skill: u16 },
+    Disband,
+    Say { text: String },
+    /// A letter to all of them.
+    Write { text: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Guild {
+    pub name: String,
+    pub mark: u8,
+    pub level: u32,
+    pub exp: i64,
+    /// Experience and gold for the next level; 0 at the highest.
+    pub need: i64,
+    pub price: i64,
+    /// Unspent skill points.
+    pub points: u32,
+    /// How many members it has room for.
+    pub fits: u32,
+    pub notice: String,
+    /// One's own.
+    pub rank: u8,
+    /// Gold for a letter to everyone.
+    pub letter: i64,
+    pub members: Vec<GuildMember>,
+    pub lessons: Vec<GuildLesson>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GuildMember {
+    pub name: String,
+    pub job: i32,
+    pub grow_type: u8,
+    pub level: u32,
+    pub rank: u8,
+    pub memo: String,
+    /// Where they are, if they are playing.
+    pub place: Option<String>,
+    /// When they were last seen, as a Unix time.
+    pub seen: u64,
+}
+
+/// A skill that the whole guild has.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GuildLesson {
+    pub skill: u16,
+    pub name: String,
+    pub explain: String,
+    pub icon: (String, u32),
+    pub level: u8,
+    pub most: u8,
+    /// What it gives now, and at the next level.
+    pub gives: [Vec<f32>; 2],
+    pub points: u32,
+    pub gold: i64,
+    /// The level of the guild that the next one takes.
+    pub required: u32,
+}
+
+/// What shows of a guild beside the names of its members.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Badge {
+    pub guild: String,
+    pub mark: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -274,15 +548,21 @@ pub struct ActorCard {
     pub look: Look,
     pub level: u32,
     pub hp_max: f32,
+    pub badge: Option<Badge>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Look {
-    Player { job: i32, worn: Vec<i32> },
+    /// `shine` is how far the weapon is reinforced.
+    Player { job: i32, worn: Vec<i32>, shine: u8 },
     /// `rank` goes from 0 for an ordinary one to 3 for a boss.
     Monster { index: i32, rank: u8 },
+    /// A player character that the computer plays, on whichever side. Ranks are those of monsters.
+    Fighter { job: i32, worn: Vec<i32>, rank: u8, enemy: bool, shine: u8 },
     /// Thrown, left behind or part of the room.
     Object { index: i32 },
+    /// A player who looks like somebody else for a while.
+    Npc { index: i32 },
 }
 
 /// What an actor looks like this instant.
@@ -331,6 +611,7 @@ pub struct CharacterStats {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sheet {
+    pub job: i32,
     pub grow_type: u8,
     pub level: u32,
     pub exp: i64,
@@ -356,11 +637,33 @@ pub struct Sheet {
     pub nx: u32,
     /// Victory points from fights between players.
     pub medals: u32,
-    /// Which of `SAFES` one has.
-    pub safe: u8,
+    pub standing: Standing,
+    /// How many places one's safe has.
+    pub safe: u16,
+    /// Kinds of contracts in the order of `ContractKind::ALL`, and when they end, in Unix time.
+    pub contracts: Vec<(u8, u64)>,
+    /// When it ends that dungeons teach one more.
+    pub learning: u64,
+    /// For how long one is still weak, in milliseconds, and what it costs to be cured.
+    pub weak: (f32, i64),
+    /// Left for today, and in all, where days are limited.
+    pub fatigue: Option<[u32; 2]>,
+    pub creature: Option<Pet>,
     pub skills: Vec<(u16, u8)>,
     pub skill_points: u32,
     pub quests: Vec<QuestState>,
+}
+
+/// The creature one has along.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Pet {
+    pub name: String,
+    pub level: u8,
+    /// Experience at this level's beginning, now, and at its end.
+    pub exp: [u32; 3],
+    pub food: u8,
+    /// Until it can use its skill and its greater one again, in milliseconds. None if it has not learned it.
+    pub rest: [Option<f32>; 2],
 }
 
 /// A quest one is on. Anyone can read in the game's files what it is about.
@@ -389,12 +692,17 @@ pub struct DungeonChoice {
     pub difficulty: Option<u8>,
     /// Highest difficulty beaten by this character (0..=3), or `None` if never cleared.
     pub cleared: Option<u8>,
+    /// Whether Hell Mode is open to this character, or `None` if the dungeon has none.
+    pub hell: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NxPurchase {
     pub item: i32,
     pub count: u32,
+    /// Of clothing: which of the ways to buy it, and which ability, counted from 1.
+    pub plan: u8,
+    pub option: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

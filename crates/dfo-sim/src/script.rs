@@ -903,9 +903,15 @@ impl Room {
                 self.arrivals.push(arrival);
                 continue;
             }
+            // Some fighters go without what their skills would leave behind.
+            let maker = arrival.by.and_then(|by| self.actors.get(&by)).and_then(|a| a.body.role.as_ref());
+            if arrival.sort == Sort::Object && maker.is_some_and(|r| r.who.withholds.contains(&arrival.index)) {
+                continue;
+            }
             let body = match arrival.sort {
                 Sort::Monster => library.monster(arrival.index, arrival.level, self.difficulty),
-                _ => library.object(arrival.index, arrival.level),
+                Sort::Player => library.fighter(arrival.index, Some(arrival.level), self.difficulty),
+                Sort::Object => library.object(arrival.index, arrival.level),
             };
             let body = match body {
                 Ok(body) => body,
@@ -919,7 +925,7 @@ impl Room {
             }
             let id = self.fresh_id();
             let mut pos = arrival.pos;
-            if arrival.sort == Sort::Monster {
+            if arrival.sort != Sort::Object {
                 let spot = self.ground.nearest_free([pos[0], pos[1]], body.reach);
                 pos = [spot[0], spot[1], pos[2]];
             }
@@ -934,6 +940,12 @@ impl Room {
             }
             if let Some(maker) = arrival.by.and_then(|by| self.actors.get(&by)) {
                 a.target = maker.target;
+                if arrival.sort == Sort::Monster && maker.sort() == Sort::Player {
+                    let wit = maker.stats.intelligence;
+                    a.raised = library.tables.summoned.map(|each| each as f32 * wit);
+                    a.refresh_stats();
+                    (a.hp, a.mp) = (a.stats.hp_max, a.stats.mp_max);
+                }
                 if arrival.sort == Sort::Object {
                     // It hits as hard as its maker, and lasts as long as its own script says.
                     let hp_max = a.stats.hp_max;
@@ -1018,7 +1030,8 @@ fn is_kind(a: &Actor, kind: Kind) -> bool {
         Kind::Monster => a.sort() == Sort::Monster,
         Kind::Active => a.sort() != Sort::Object,
         Kind::Character => a.sort() == Sort::Player,
-        Kind::Companion | Kind::Trap => false,
+        Kind::Companion => a.body.role.is_some(),
+        Kind::Trap => false,
         Kind::Collision => a.body.object.as_ref().is_some_and(|o| o.pass == dfo_data::Pass::Nobody),
         Kind::Breakable => a.body.object.as_ref().is_some_and(|o| o.breakable),
     }

@@ -23,6 +23,7 @@ const Chat = preload("res://ui/chat.gd")
 const Minimap = preload("res://ui/minimap.gd")
 const TownMap = preload("res://ui/town_map.gd")
 const Foe = preload("res://ui/foe.gd")
+const PetGauge = preload("res://ui/pet_gauge.gd")
 const Captions = preload("res://ui/captions.gd")
 const Score = preload("res://ui/score.gd")
 const Result = preload("res://ui/result.gd")
@@ -32,26 +33,40 @@ const Party = preload("res://ui/party.gd")
 const PartyHud = preload("res://ui/party_hud.gd")
 const Status = preload("res://ui/status.gd")
 const NxShop = preload("res://ui/nx_shop.gd")
+const Lessons = preload("res://ui/lessons.gd")
+const GuideBook = preload("res://ui/guide_book.gd")
 const EscMenu = preload("res://ui/esc_menu.gd")
 const Settings = preload("res://ui/settings.gd")
+const Craft = preload("res://ui/craft.gd")
+const Cube = preload("res://ui/cube.gd")
+const Mail = preload("res://ui/mail.gd")
+const Trade = preload("res://ui/trade.gd")
+const Duel = preload("res://ui/duel.gd")
+const Guild = preload("res://ui/guild.gd")
+const Using = preload("res://ui/using.gd")
+const ViewInfo = preload("res://ui/view_info.gd")
+const Opened = preload("res://ui/opened.gd")
+const Blessings = preload("res://ui/blessings.gd")
+const Shouts = preload("res://ui/shouts.gd")
 const TestBench = preload("res://ui/test_bench.gd")
 
 const HUD = "interface/mainhud.img"
 const EPLP = "interface/eplp.img"
+## The numbers of a tower's floors.
+const FLOORS = "interface/usa_deathtower_rank.img"
 ## The keys written on slots.
 const KEY_RED = Color8(255, 96, 72)
 const TOP = 392.0
 const FIRST_QUICK = 3
 const AFTER_BOSS = 3.0
 const RUN_PRESS = 300
+const WHISPER = Color(1.0, 0.62, 0.86)
+const SHOUT = Color(1.0, 0.78, 0.3)
 
-const LOADING_TIPS = [
-	"[Subclass Change] When reaching level 18, speak to your Class Master for Advancement Quests.",
+## Shown while loading besides the original's own tips: what is different here.
+const OUR_TIPS = [
 	"[NX Item Shop] Press U to open the NX Shop. Earn NX by clearing dungeons at your level, completing quests, and leveling up!",
-	"[Item Comparison] Hover over any piece of gear to compare its stats side-by-side against your currently equipped item.",
 	"[Controls] Press O or open Settings -> Controls to customize Keyboard and Gamepad bindings anytime.",
-	"[Party & Friends] Press P to browse or create a Party, and press L to manage your Friends & Block list.",
-	"[Dungeon Roads] Beat Normal to unlock Expert's Road, Master's Road, and King's Road for greater EXP and NX!",
 ]
 
 var main: Node
@@ -77,6 +92,7 @@ var my_info_popup := Panel.new()
 ## Skill in each of the 12 slots (0..5 bottom row A-H, 6..11 expandable top row Z-Y), 0 for none.
 var slotted := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
 var foe := Foe.new()
+var pet_gauge := PetGauge.new()
 var party_hud := PartyHud.new()
 var captions := Captions.new()
 var score := Score.new()
@@ -89,8 +105,20 @@ var status := Status.new()
 var party := Party.new()
 var nx_shop := NxShop.new()
 var esc_menu := EscMenu.new()
+var lessons := Lessons.new()
+var guide_book := GuideBook.new()
 var settings := Settings.new()
 var bench := TestBench.new()
+var craft := Craft.new()
+var cube := Cube.new()
+var mail := Mail.new()
+var trade := Trade.new()
+var duel := Duel.new()
+var guild := Guild.new()
+var view_info := ViewInfo.new()
+var using := Using.new()
+var blessings := Blessings.new()
+var shouts := Shouts.new()
 var talk := Talk.new()
 var npc_menu := NpcMenu.new()
 var quest := Quest.new()
@@ -110,6 +138,7 @@ var hint := Art.label("", Vector2(304, 366), Art.GOLD)
 var cover := Control.new()
 var cover_pic := TextureRect.new()
 var cover_title := Art.label("", Vector2(0, 206), Color.WHITE, 20)
+var floor_sign: Control
 var cover_line := ColorRect.new()
 var cover_tip_bg := ColorRect.new()
 var cover_tip := Art.label("", Vector2(46, 412), Color(0.95, 0.94, 0.90), 10)
@@ -121,11 +150,17 @@ var last_tap := {}
 
 func _ready() -> void:
 	signs.hud = self
+	blessings.hud = self
+	using.hud = self
+	using.game = game
 	for layer in [captions, signs, foe, party_hud, score]:
 		layer.game = game
 		layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		add_child(layer)
 	build_bottom()
+	for layer in [blessings, shouts]:
+		layer.game = game
+		add_child(layer)
 	minimap.hud = self
 	minimap.position = Vector2(640, 0)
 	add_child(minimap)
@@ -134,11 +169,11 @@ func _ready() -> void:
 	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(hint)
 	chat.position = Vector2(4, 290)
-	for window in [chat, bag, shop, forge, safe, skills, status, quests, talk, npc_menu, quest, party, nx_shop, town_map, esc_menu, settings, bench]:
+	for window in [duel, chat, bag, shop, forge, safe, craft, cube, mail, trade, view_info, skills, status, quests, talk, npc_menu, quest, party, guild, nx_shop, town_map, guide_book, lessons, esc_menu, settings, bench]:
 		window.hud = self
 		window.game = game
 		add_child(window)
-	for window in [bag, shop, forge, safe, skills, status, quests, talk, npc_menu, quest, party, nx_shop, town_map, esc_menu, settings, bench]:
+	for window in [bag, shop, forge, safe, craft, cube, mail, trade, view_info, skills, status, quests, talk, npc_menu, quest, party, guild, nx_shop, town_map, esc_menu, settings, bench]:
 		window.hide()
 	if main and main.options.has("test-bench"):
 		bench.show()
@@ -155,8 +190,18 @@ func _ready() -> void:
 	game.notice.connect(func(text): chat.add(text, Art.GOLD))
 	game.refused.connect(func(text): chat.add(text, Art.BAD))
 	game.said.connect(func(from, text): chat.add("%s: %s" % [from, text]))
+	game.guild_said.connect(func(from, text): chat.add("[Guild] %s: %s" % [from, text], Color(0.6, 0.95, 0.5)))
 	game.party_said.connect(func(from, text): chat.add("[Party] %s: %s" % [from, text], Color(0.45, 0.85, 1.0)))
 	game.party_invite.connect(show_party_invite)
+	game.opened.connect(show_opened)
+	game.safe_here.connect(func(): safe.open())
+	game.whispered.connect(func(from, to, text):
+		if from == game.own_name():
+			chat.add("To %s: %s" % [to, text], WHISPER)
+		else:
+			chat.last = from
+			chat.add("From %s: %s" % [from, text], WHISPER))
+	game.shouted.connect(func(from, text): chat.add("%s: %s" % [from, text], SHOUT))
 	show_sheet(game.sheet())
 
 
@@ -232,7 +277,7 @@ func build_bottom() -> void:
 		add_child(text[0])
 	for i in 6:
 		var cell := Cell.make(game, "quick", FIRST_QUICK + i, Vector2(88 + i * 30, TOP + 49))
-		cell.used.connect(func(): game.use_item(cell.place))
+		cell.used.connect(func(): using.use(cell.place))
 		cell.dropped.connect(func(from):
 			if from.kind in ["bag", "quick"]:
 				# Only what can be used from there belongs on a key.
@@ -286,6 +331,9 @@ func build_bottom() -> void:
 		if main:
 			main.set_setting("skills_expanded", skills_expanded))
 	add_child(expand_btn)
+	pet_gauge.game = game
+	pet_gauge.position = Vector2(558, TOP - 8)
+	add_child(pet_gauge)
 
 	# Authentic DFO V23 center 5 HUD buttons (frames 5..19):
 	# [5..7] My Info menu, [8..10] Party/Friends, [11..13] Skill Tree, [14..16] NX Item Shop, [17..19] System Menu.
@@ -431,7 +479,8 @@ func placed(info: Dictionary) -> void:
 			window.queue_free()
 	dungeon_select = null
 	result = null
-	for w in [my_info_popup, talk, npc_menu, quest, shop, forge, safe, esc_menu, town_map]:
+	using.tool = -1
+	for w in [my_info_popup, talk, npc_menu, quest, shop, forge, safe, craft, cube, mail, view_info, esc_menu, town_map, guide_book]:
 		w.hide()
 	Tip.hide_all()
 	minimap.show()
@@ -443,8 +492,39 @@ func placed(info: Dictionary) -> void:
 		var d_info := game.dungeon(info.dungeon)
 		cover_with(d_info.get("cutscene"), 1.35, d_info.get("name", info.get("name", "")))
 		game.show_title(info.dungeon, 1450.0)
-	else:
+	elif not info.has("duel"):
 		cover_with(Art.tex(Art.COMMON, 129), 0.12, "")
+	duel.placed(info)
+	lessons.placed(info)
+	if lessons.in_clearing():
+		minimap.hide()
+	if info.has("floor"):
+		show_floor(info, 1.45 if entering else 0.3)
+
+
+## The number of a tower's floor, and what the original tells about whoever waits on some of them.
+func show_floor(info: Dictionary, wait: float) -> void:
+	if floor_sign:
+		floor_sign.queue_free()
+	floor_sign = Control.new()
+	floor_sign.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var parts := [[FLOORS, int(info.floor) - 1, 96.0, 100.0]]
+	if info.has("story"):
+		parts = [[info.story, 1, 150.0, 320.0], [info.story, 0, 150.0, 320.0]]
+	for part: Array in parts:
+		var picture := Art.tex(part[0], part[1])
+		if picture:
+			var sign := Art.pic(part[0], part[1])
+			sign.position = (Vector2(part[3], part[2]) - picture.get_size() / 2).round()
+			floor_sign.add_child(sign)
+	add_child(floor_sign)
+	floor_sign.modulate = Color.TRANSPARENT
+	var tween := floor_sign.create_tween()
+	tween.tween_interval(wait)
+	tween.tween_property(floor_sign, "modulate", Color.WHITE, 0.2)
+	tween.tween_interval(4.5 if info.has("story") else 1.8)
+	tween.tween_property(floor_sign, "modulate", Color.TRANSPARENT, 0.4)
+	tween.tween_callback(floor_sign.queue_free)
 
 
 ## Hide the change of place behind an authentic DFO loading screen (`loading_screen_map_transition.png`).
@@ -461,7 +541,9 @@ func cover_with(texture: Variant, seconds: float, area_title := "") -> void:
 	cover_tip.visible = show_loading
 	if show_loading:
 		cover_title.text = area_title
-		cover_tip.text = LOADING_TIPS[randi() % LOADING_TIPS.size()]
+		var tips := game.loading_tips()
+		tips.append_array(OUR_TIPS)
+		cover_tip.text = tips[randi() % tips.size()]
 	cover.modulate = Color.WHITE
 	cover.show()
 	cover.move_to_front()
@@ -489,6 +571,7 @@ func show_sheet(sheet: Dictionary) -> void:
 		cell.put(sheet.bag.get(cell.place, {}))
 	skills.show_sheet(sheet)
 	status.show_sheet(sheet)
+	lessons.fresh = true
 
 
 func slot_setting() -> String:
@@ -540,7 +623,7 @@ func _process(_delta: float) -> void:
 	mp_hit.tooltip_text = "MP: %d / %d" % [int(roundf(now.mp)), int(roundf(now.mp_max))]
 	for i in 12:
 		shades[i].size.y = 28.0 * game.cooldown(slotted[i]) if slotted[i] else 0.0
-	if now.dead and not revive:
+	if now.dead and not revive and not place.has("duel"):
 		ask_revive()
 	elif not now.dead and revive:
 		revive.queue_free()
@@ -570,6 +653,10 @@ func update_hover_and_cursor() -> void:
 		game.hovered_npc = -1
 		Cursor.set_mode("reinforce" if forge.mode == "reinforce" else "dismantle")
 		return
+	if using.tool >= 0:
+		game.hovered_npc = -1
+		Cursor.set_mode("reinforce")
+		return
 	if busy():
 		game.hovered_npc = -1
 		Cursor.set_mode("normal")
@@ -589,7 +676,7 @@ func update_hover_and_cursor() -> void:
 
 
 func pointer_over_window(mpos: Vector2) -> bool:
-	for w in [my_info_popup, bag, shop, forge, safe, skills, status, quests, party, bench]:
+	for w in [my_info_popup, bag, shop, forge, safe, craft, cube, mail, trade, view_info, skills, status, quests, party, bench]:
 		if w.visible and w.get_global_rect().has_point(mpos):
 			return true
 	return false
@@ -620,7 +707,7 @@ func _drop_data(_at: Vector2, data: Variant) -> void:
 
 
 func typing_anywhere() -> bool:
-	return chat.typing() or get_viewport().gui_get_focus_owner() is LineEdit
+	return chat.typing() or (get_viewport().gui_get_focus_owner() is LineEdit or get_viewport().gui_get_focus_owner() is TextEdit)
 
 
 func busy() -> bool:
@@ -630,12 +717,17 @@ func busy() -> bool:
 		or talk.visible
 		or npc_menu.visible
 		or shop.visible
+		or trade.visible
+		or craft.visible
+		or mail.visible
 		or questing()
 		or dungeon_select != null
 		or nx_shop.visible
 		or town_map.visible
 		or skills.visible
 		or esc_menu.visible
+		or guide_book.visible
+		or has_node("Comic")
 		or settings.visible
 		or result is Result
 		or result is Cards
@@ -658,7 +750,10 @@ func steer() -> void:
 	for i in 12:
 		if slotted[i] and Controls.is_pressed("skill_%d" % (i + 1)):
 			down.append(slotted[i])
-	game.hold(Controls.is_pressed("attack"), Controls.is_pressed("jump"), down)
+	var typing := PackedByteArray()
+	for key in ["attack", "jump", "skill_key", "interact"]:
+		typing.append(int(Controls.is_pressed(key)))
+	game.hold(typing, down)
 	game.steer(mv.x, mv.y, running)
 
 
@@ -676,6 +771,13 @@ func _unhandled_input(event: InputEvent) -> void:
 					npc_menu.open(hit, event.position)
 					get_viewport().set_input_as_handled()
 					return
+
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_RIGHT and place.has("town"):
+		if not busy() and event.position.y < TOP and not pointer_over_window(event.position):
+			var other := game.player_at(event.position)
+			if other:
+				npc_menu.open_player(other, event.position)
+				return get_viewport().set_input_as_handled()
 
 	if typing_anywhere():
 		return
@@ -703,12 +805,23 @@ func _unhandled_input(event: InputEvent) -> void:
 
 	if Controls.matches_event(event, "attack"):
 		game.attack()
+		lessons.did("attack")
 	elif Controls.matches_event(event, "jump"):
 		game.jump()
+		lessons.did("jump")
+	elif Controls.matches_event(event, "skill_key"):
+		game.command(false)
+		lessons.did("skill")
 	elif Controls.matches_event(event, "interact"):
 		var person := someone()
-		if not person.is_empty():
+		if person.is_empty():
+			game.command(true)
+		else:
 			npc_menu.open(person)
+	elif Controls.matches_event(event, "creature"):
+		game.command_creature(false)
+	elif Controls.matches_event(event, "creature_over"):
+		game.command_creature(true)
 	elif Controls.matches_event(event, "inventory"):
 		toggle(bag)
 	elif Controls.matches_event(event, "skills"):
@@ -723,6 +836,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		party.open_mode("party")
 	elif Controls.matches_event(event, "friends"):
 		party.open_mode("friends")
+	elif Controls.matches_event(event, "guild"):
+		guild.toggle()
+	elif Controls.matches_event(event, "names"):
+		captions.show_item_names = not captions.show_item_names
 	elif Controls.matches_event(event, "nx_shop"):
 		nx_shop.open_shop()
 	elif Controls.matches_event(event, "settings"):
@@ -737,13 +854,14 @@ func _unhandled_input(event: InputEvent) -> void:
 				var skill: int = slotted[i]
 				if skill:
 					game.use_skill(skill)
+					lessons.did("skill")
 				get_viewport().set_input_as_handled()
 				return
 		for i in 6:
 			if Controls.matches_event(event, "item_%d" % (i + 1)):
 				var cell := quick[i]
 				if cell.item:
-					game.use_item(cell.place)
+					using.use(cell.place)
 				get_viewport().set_input_as_handled()
 				return
 		return
@@ -758,12 +876,24 @@ func toggle(window: Control) -> void:
 	game.play_sound("WINDOW_SHOW" if window.visible else "WINDOW_CLOSE")
 
 
+func show_opened(item: int, got: Array) -> void:
+	var old := get_node_or_null("Opened")
+	if old:
+		old.free()
+	add_child(Opened.of(game, item, got))
+
+
 func escape() -> void:
 	Tip.hide_all()
+	if using.tool >= 0:
+		using.tool = -1
+		return
+	if trade.visible:
+		return game.cancel_trade()
 	if dungeon_select:
 		dungeon_select.close()
 		return
-	for window in [my_info_popup, settings, esc_menu, town_map, nx_shop, npc_menu, talk, quest, shop, forge, safe, bag, quests, skills, status, party]:
+	for window in [my_info_popup, settings, esc_menu, guide_book, town_map, nx_shop, npc_menu, talk, quest, shop, forge, safe, craft, cube, mail, view_info, bag, quests, skills, status, party, guild]:
 		if window.visible:
 			if window == settings:
 				settings.cancel_and_close()
@@ -834,7 +964,7 @@ func show_result(ending: Dictionary) -> void:
 
 func show_after(screen: Control, ending: Dictionary, then: Callable) -> void:
 	Tip.hide_all()
-	for window in [bag, shop, forge, safe, skills, status, quests, talk, npc_menu, quest, nx_shop, esc_menu, settings]:
+	for window in [bag, shop, forge, safe, craft, cube, mail, view_info, skills, status, quests, talk, npc_menu, quest, nx_shop, esc_menu, settings]:
 		window.hide()
 	result = screen
 	screen.game = game

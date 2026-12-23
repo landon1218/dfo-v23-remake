@@ -23,6 +23,8 @@ pub struct Config {
     /// Our own files first, then mods; later ones win.
     pub content: Vec<PathBuf>,
     pub database: PathBuf,
+    /// Days in dungeons end, as they did in the original.
+    pub fatigue: bool,
 }
 
 pub fn start(config: Config) -> Result<net::Server> {
@@ -43,6 +45,7 @@ pub fn start(config: Config) -> Result<net::Server> {
         _ => {}
     });
     let seed = std::time::UNIX_EPOCH.elapsed()?.subsec_nanos();
-    let game = game::Game::new(Library::new(content)?, db::Db::open(&config.database)?, loot, seed)?;
+    let mut game = game::Game::new(Library::new(content)?, db::Db::open(&config.database)?, loot, seed)?;
+    game.fatigue = config.fatigue;
     net::Server::start(listener, game, config.database)
 }

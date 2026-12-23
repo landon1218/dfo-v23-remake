@@ -7,22 +7,32 @@
 //! a new class is a new `.chr`, its animations and one line in a list.
 
 mod action;
+mod amplify;
 mod ani;
 mod attack;
 mod audio;
+mod cash;
 mod character;
 mod creature;
 mod cursor;
+mod cutin;
+mod duel;
+mod emoticon;
+mod guild;
 mod dungeon;
 mod equipment;
+mod fighter;
 mod goods;
 mod gun;
+mod lessons;
+mod manners;
 mod map;
 mod monster;
 mod particle;
 mod powers;
 mod quest;
 mod region;
+mod service;
 mod skill;
 mod stackable;
 mod tables;
@@ -36,29 +46,39 @@ pub use action::{
     Action, Clause, Command, Deed, Facing, Happening, Kind, Order, Origin, Place, Rank, Side, Spawn, Switch, Term, Trigger,
     Who,
 };
+pub use amplify::{ABILITIES, Amplify};
 pub use ani::{Ani, AniFrame, Box3, DamageType, GraphicEffect};
 pub use attack::{AttackInfo, Direction, Element, HitKind, Reaction, Strike};
 pub use audio::{AudioTags, Sound};
+pub use cash::{CashShop, Sale};
 pub use character::{Character, Growth, Stats, WeaponHit};
-pub use creature::Creature;
+pub use creature::{Around, Creature, CreatureSkill, Occasion, PERFORMERS, Raising, Chatter, add_performers};
 pub use cursor::{Compare, Value};
-pub use dungeon::{DOWN, Dungeon, LEFT, Maze, RIGHT, Town, TownArea, UP, WorldMap};
-pub use equipment::{EquipLayer, Equipment, fill_image_name};
+pub use cutin::CutIn;
+pub use duel::{Arena, Duels};
+pub use emoticon::Emoticon;
+pub use lessons::{Lesson, Lessons};
+pub use manners::Manners;
+pub use guild::{GuildRules, GuildSkill};
+pub use dungeon::{Climber, DOWN, Dungeon, Equality, Evening, Hell, LEFT, Maze, RIGHT, Tower, TowerLine, TowerRewards, Town, TownArea, UP, WorldMap};
+pub use equipment::{Choice, EquipLayer, Equipment, Plan, fill_image_name};
+pub use fighter::{Cue, Fighter, Key, KeyStep, Keys, Line, Until, fighter_list, unanswered};
 pub use goods::{Goods, GoodsList, Tab};
 pub use gun::Gun;
-pub use map::{CELL, Layer, Inside, Map, MapIndex, MapMonster, MapObject, MoveArea, Prop, SKY, TILE_COLUMNS, Tile};
+pub use map::{CELL, Layer, Inside, Map, MapFighter, MapIndex, MapMonster, MapObject, MoveArea, Prop, SKY, TILE_COLUMNS, Tile};
 pub use monster::{Leap, Looks, MindFiles, Minds, Monster, Range, TARGETING, Throw};
 pub use particle::{Change, Landing, Particle, Path as TravelPath, Thrown, Travel};
 pub use powers::{Answer, Moment, Only, Outcome, Powers, SkillChange, SkillPart, Whom};
 pub use quest::{Apparition, Episode, Feat, Find, Goal, Grade, Prey, Quest, QuestRules, Reward, Target, quest_list};
 pub use region::{MapPart, MapWorld, RegionMap, portraits};
+pub use service::{CANDLE, CONTRACT_LEVELS, Composer, Contract, ContractKind, Draw, Lucky, Prize, Reseal, Service};
 pub use skill::{Skill, SkillMode};
 pub use stackable::{Effect, Prices, Shop, Stackable};
 pub use tables::{Difficulty, MonsterBase, StatusTimes, Tables};
 pub use things::{Dialog, End, Homing, Npc, Object, Pass, Speech, Wear};
 pub use tree::{Amount, Ask, Node, Tree};
 pub use scrap::Scraps;
-pub use upgrade::{Attempt, Failure, Raise, Upgrades};
+pub use upgrade::{Attempt, Aura, Failure, Raise, Shine, Upgrades};
 pub use voices::Voices;
 
 use anyhow::{Context, Result, bail};

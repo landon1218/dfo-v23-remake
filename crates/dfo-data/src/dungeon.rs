@@ -1,6 +1,7 @@
 use crate::{Content, name, path, resolve};
 use anyhow::Result;
 use dfo_formats::{Script, Token, normalize_path};
+use std::{collections::BTreeMap, sync::Arc};
 
 /// Door bits of a room, as encoded in `[greed]` letters (`A` = none … `P` = all).
 pub const RIGHT: u8 = 1;
@@ -25,7 +26,188 @@ impl Maze {
     }
 }
 
-#[derive(Debug, Clone)]
+/// Something said on a floor of a tower.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TowerLine {
+    pub floor: usize,
+    /// One of those the computer plays, or nobody for whoever keeps the tower.
+    pub by: Option<i32>,
+    pub text: String,
+    /// Once the floor is beaten, instead of at its start.
+    pub after: bool,
+}
+
+/// Whom one of a tower's tables is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Climber {
+    Player,
+    /// Played by the computer.
+    Fighter,
+    Monster,
+}
+
+/// What everyone's numbers are multiplied by, for people of any level to meet as equals. In this order, as the scripts
+/// say: damage, defense, health, strength, vitality, intelligence, spirit, fixed physical damage, all physical damage,
+/// fixed magical damage, all magical damage, and the damage of status effects.
+pub type Evening = [f32; 12];
+
+/// A tower: rooms one above the other, each a map of its own.
+#[derive(Debug, Clone, Default)]
+pub struct Tower {
+    /// The number of each floor's map, from the ground up.
+    pub floors: Vec<i32>,
+    /// What going in takes: an item, how many, and whether they are used up.
+    pub ticket: Option<(i32, u32, bool)>,
+    /// First and last floor, and the percentage of health and mana one gets back on the way there.
+    recovery: Vec<(usize, usize, f32)>,
+    pub lines: Vec<TowerLine>,
+    /// The most things to win.
+    pub prizes: u32,
+    pub rewards: TowerRewards,
+    /// Whether what falls leaves things behind as usual.
+    pub loot: bool,
+    /// How much of their cooldowns skills that take cubes, and those of the Awakening, begin a floor with.
+    pub cooldowns: [Option<f32>; 2],
+    pub equality: Arc<Equality>,
+}
+
+/// What makes people of any level equals.
+#[derive(Debug, Clone, Default)]
+pub struct Equality {
+    /// By whom they are for, and then by level.
+    pub evenings: [Vec<Evening>; 3],
+    /// The share that whoever is in the air is spared, and for those with no more than so many percent of their health
+    /// left another one. Only duels know this.
+    pub airborne: f32,
+    pub cornered: Vec<(f32, f32)>,
+}
+
+impl Equality {
+    pub fn evening(&self, who: Climber, level: u32) -> Option<&Evening> {
+        let table = &self.evenings[who as usize];
+        table.get((level.max(1) as usize - 1).min(table.len().max(1) - 1))
+    }
+
+    /// What is left of a blow.
+    pub fn mercy(&self, airborne: bool, health: f32) -> f32 {
+        let steps = self.cornered.iter().filter(|(percent, _)| health <= *percent);
+        let share = steps.map(|(_, share)| *share).fold(0.0, f32::max);
+        (1.0 - share) * if airborne { 1.0 - self.airborne } else { 1.0 }
+    }
+}
+
+/// What climbing is worth, from `etc/deathtower.etc`.
+#[derive(Debug, Clone, Default)]
+pub struct TowerRewards {
+    /// Up to which of a hundred a prize is gold, a thing, and experience.
+    pub kinds: [f32; 3],
+    /// How many times the usual gold.
+    pub gold: f32,
+    /// For each floor, what experience counts for there and how many prizes one has by then.
+    pub exp: Vec<f32>,
+    pub cards: Vec<u32>,
+    /// What the experience for a fighter and for a monster is multiplied by.
+    pub fighter: f32,
+    pub monster: f32,
+}
+
+impl TowerRewards {
+    fn load(content: &Content) -> Self {
+        let Ok(s) = content.script("etc/deathtower.etc") else { return Self { fighter: 1.0, monster: 1.0, ..Self::default() } };
+        let row = |tag: &str| -> Vec<f32> {
+            s.block(tag).unwrap_or_default().iter().filter_map(Token::as_f64).map(|n| n as f32).collect()
+        };
+        let one = |tag: &str| s.f64(tag).unwrap_or(1.0) as f32;
+        let kinds = s.numbers("reward item prob").unwrap_or_default();
+        Self {
+            kinds: std::array::from_fn(|i| kinds.get(i).copied().unwrap_or(0.0) as f32),
+            gold: one("reward gold weight"),
+            exp: row("reward exp weight"),
+            cards: row("reward card num").into_iter().map(|n| n as u32).collect(),
+            fighter: one("apc exp weight"),
+            monster: one("monster exp weight"),
+        }
+    }
+
+    /// How many more prizes there are for beating this floor, counted from 1.
+    pub fn prizes_on(&self, floor: usize) -> u32 {
+        let by = |floor: usize| floor.checked_sub(1).and_then(|i| self.cards.get(i).or(self.cards.last())).copied().unwrap_or(0);
+        by(floor).saturating_sub(by(floor.saturating_sub(1)))
+    }
+}
+
+impl Tower {
+    fn load(content: &Content, s: &Script) -> Option<Self> {
+        let numbers = |tag: &str| -> Vec<f64> { s.block(tag).unwrap_or_default().iter().filter_map(Token::as_f64).collect() };
+        let maps = numbers("death tower map indexes");
+        let rows = maps.get(1..)?.chunks_exact(2);
+        let most = maps[0] as usize;
+        let floors: BTreeMap<usize, i32> = rows.map(|r| (r[0] as usize, r[1] as i32)).filter(|(n, _)| *n <= most).collect();
+        let lines = s.all("tower dialog").filter_map(|t| {
+            let text = content.display(t.get(1)?)?;
+            // Who says it stands before it: `<apc::605>`.
+            let said = text.trim_start().strip_prefix("<apc::").and_then(|t| t.split_once('>'));
+            let (by, text) = said.map_or((-1, text.as_str()), |(by, text)| (by.parse().unwrap_or(-1), text));
+            Some(TowerLine {
+                floor: t[0].as_i64()? as usize,
+                by: Some(by).filter(|n| *n > 1),
+                text: text.trim().to_owned(),
+                after: t.get(2)?.as_str()? == "on complete",
+            })
+        });
+        let (resets, shares) = (
+            s.numbers("tower high skill initial cool time").unwrap_or_default(),
+            s.numbers("tower high skill initial cool time rate").unwrap_or_default(),
+        );
+        let ticket = s.numbers("required item").filter(|t| t.len() >= 3);
+        let tables = ["tower equalization", "tower apc equalization", "tower monster equalization"];
+        Some(Self {
+            floors: floors.into_values().collect(),
+            ticket: ticket.map(|t| (t[0] as i32, t[1] as u32, t[2] != 0.0)),
+            recovery: s
+                .blocks("tower recovery")
+                .map(|t| t.iter().filter_map(Token::as_f64).collect::<Vec<_>>())
+                .filter(|t| t.len() >= 3)
+                .map(|t| (t[0] as usize, t[1] as usize, t[2] as f32))
+                .collect(),
+            lines: lines.collect(),
+            prizes: s.i64("tower max clear item num").unwrap_or(0).max(0) as u32,
+            rewards: TowerRewards::load(content),
+            loot: s.i64("tower item drop").unwrap_or(1) != 0,
+            cooldowns: std::array::from_fn(|i| {
+                let share = shares.get(i).copied().unwrap_or(0.0) as f32;
+                resets.get(i).is_some_and(|n| *n != 0.0).then_some(share)
+            }),
+            equality: Arc::new(Equality { evenings: tables.map(|tag| evenings(s, tag)), ..Equality::default() }),
+        })
+    }
+
+    /// One way up, and none back.
+    fn maze(&self) -> Maze {
+        let most = self.floors.len().max(1);
+        Maze {
+            size: [most, 1],
+            doors: (0..most).map(|i| if i + 1 < most { RIGHT } else { 0 }).collect(),
+            starts: vec![[0, 0]],
+            bosses: vec![[most - 1, 0]],
+        }
+    }
+
+    /// Floors count from 1.
+    pub fn recovery(&self, floor: usize) -> f32 {
+        self.recovery.iter().find(|(from, to, _)| (*from..=*to).contains(&floor)).map_or(0.0, |(.., percent)| *percent)
+    }
+
+}
+
+/// One of the tables: a row for each level.
+pub(crate) fn evenings(s: &Script, tag: &str) -> Vec<Evening> {
+    let tokens = s.block(tag).unwrap_or_default();
+    let numbers: Vec<f32> = tokens.iter().filter_map(Token::as_f64).map(|n| n as f32).collect();
+    numbers.chunks_exact(12).map(|r| std::array::from_fn(|i| r[i])).collect()
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct Dungeon {
     pub name: String,
     pub explain: String,
@@ -45,6 +227,30 @@ pub struct Dungeon {
     pub sign: Option<(String, [i32; 2])>,
     /// What its barrels and chests may hold: the number of the list, then items and their chances out of 10000.
     pub hidden: Vec<(i32, Vec<(i32, u32)>)>,
+    pub tower: Option<Arc<Tower>>,
+    pub hell: Option<Hell>,
+}
+
+/// What is different in Hell Mode: one room is another, where a fiend is sealed away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hell {
+    /// How many Tokens each player may use.
+    pub coins: u32,
+    /// The number of the room's map, and where it is.
+    pub map: i32,
+    pub cell: [usize; 2],
+}
+
+impl Hell {
+    /// Some have only a part of this and are not finished.
+    fn read(s: &Script) -> Option<Self> {
+        s.i64("hell dungeon").filter(|n| *n == 1)?;
+        let place = s.numbers("seal door pos")?;
+        let &[x, y, ..] = place.as_slice() else { return None };
+        let map = s.i64("seal door map index").filter(|n| *n >= 0)? as i32;
+        let coins = s.i64("hell coin limit").unwrap_or(3).max(0) as u32;
+        (x >= 0.0 && y >= 0.0).then_some(Self { coins, map, cell: [x as usize, y as usize] })
+    }
 }
 
 /// `[special passive object item]`: list, a number nobody explains, how many rows, and the rows.
@@ -83,6 +289,8 @@ impl Dungeon {
                 bosses: cells("boss map"),
             });
         }
+        let tower = Tower::load(content, &s).filter(|t| !t.floors.is_empty());
+        mazes.extend(tower.iter().map(Tower::maze));
         let bonus = s.block("monster difficulty bonus").unwrap_or_default();
         let bonus: Vec<f64> = bonus.iter().filter_map(Token::as_f64).collect();
         Ok(Self {
@@ -104,6 +312,8 @@ impl Dungeon {
                 let tokens = s.block("special passive object item").unwrap_or_default();
                 hidden_items(&tokens.iter().filter_map(Token::as_f64).collect::<Vec<_>>())
             },
+            tower: tower.map(Arc::new),
+            hell: Hell::read(&s),
         })
     }
 }

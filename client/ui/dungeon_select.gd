@@ -7,6 +7,8 @@ const Controls = preload("res://ui/controls.gd")
 const SELECT = "interface/selectdungeon.img"
 const ARROWS = "interface/selectdungeon_.img"
 const DIFF_NAMES = ["Normal", "Expert's Road", "Master's Road", "King's Road"]
+## What opens each of them, by the original's tips.
+const UNLOCK = ["", "Expert's Road: clear Normal first", "Master's Road: clear Expert, Rank B+", "King's Road: clear Master, Rank S+"]
 const DIFF_COLORS = [
 	Color(0.96, 0.96, 0.96),
 	Color(0.32, 0.82, 1.0),
@@ -33,6 +35,10 @@ var card_unlock := Art.field("", Vector2(8, 142), 204, Art.GOLD)
 ## What will be entered, over the buttons at the lower right.
 var sel_badge := Art.field("", Vector2(436, 357), 192)
 var unlock_tip := Art.label("Clearing a dungeon opens its next difficulty.", Vector2(30, 457), Art.GOLD)
+
+## In Hell Mode a fiend waits in one of the rooms. Only some dungeons have it.
+var hell := false
+var hell_button: TextureButton
 
 var enter_glow: TextureRect
 var back_glow: TextureRect
@@ -88,6 +94,10 @@ func _ready() -> void:
 	enter_button.pressed.connect(enter)
 	add_child(enter_button)
 
+	hell_button = Art.picture_button(SELECT, [25, 26, 26, 29], Vector2(446, 326))
+	hell_button.pressed.connect(turn_hell)
+	add_child(hell_button)
+
 	back_glow = Art.glow(SELECT, 22, Vector2(424, 418))
 	back_glow.visible = false
 	add_child(back_glow)
@@ -120,13 +130,32 @@ func enter() -> void:
 	if list.is_empty():
 		return
 	if list[chosen].difficulty >= 0:
-		game.enter_dungeon(list[chosen].index, difficulty)
+		game.enter_dungeon(list[chosen].index, difficulty, hell)
+
+
+func turn_hell() -> void:
+	hell = not hell
+	game.play_sound("MAP_SELECT")
+	choose(chosen)
+
+
+## Whether the chosen dungeon has a Hell Mode, and whether it is open: the button says what it does.
+func show_hell() -> void:
+	var state: int = int(list[chosen].get("hell", -1)) if int(list[chosen].difficulty) >= 0 else -1
+	hell = hell and state > 0
+	hell_button.visible = state >= 0
+	hell_button.disabled = state == 0
+	hell_button.texture_normal = Art.tex(SELECT, 27 if hell else 25)
+	hell_button.texture_hover = Art.tex(SELECT, 28 if hell else 26)
+	hell_button.texture_pressed = hell_button.texture_hover
+	hell_button.tooltip_text = "Finish Grandis' quests to enter Hell Mode here." if state == 0 else "Hell Mode: an Evil Quelling Stone is needed. No more than 3 Tokens can be used."
 
 
 func choose(i: int) -> void:
 	if list.is_empty():
 		return
 	chosen = clampi(i, 0, list.size() - 1)
+	show_hell()
 	var max_diff: int = maxi(0, int(list[chosen].difficulty))
 	difficulty = clampi(difficulty, 0, max_diff)
 	background.texture = infos[chosen].map
@@ -149,10 +178,12 @@ func choose(i: int) -> void:
 		Art.say(card_desc, infos[chosen].text)
 		var d_name: String = DIFF_NAMES[difficulty]
 		var d_col: Color = DIFF_COLORS[difficulty]
-		sel_badge.text = "%s - %s" % [infos[chosen].name, d_name]
+		sel_badge.text = "%s - %s" % [infos[chosen].name, "Hell Mode, " + d_name if hell else d_name]
 		sel_badge.add_theme_color_override("font_color", d_col)
-		if max_diff < 3:
-			card_unlock.text = "%s: clear %s first" % [DIFF_NAMES[max_diff + 1], DIFF_NAMES[max_diff]]
+		if infos[chosen].get("tower", false):
+			card_unlock.text = ""
+		elif max_diff < 3:
+			card_unlock.text = UNLOCK[max_diff + 1]
 			card_unlock.add_theme_color_override("font_color", Art.GOLD)
 		else:
 			card_unlock.text = "All open. Best: %s" % DIFF_NAMES[clampi(cleared, 0, 3)]
@@ -174,13 +205,14 @@ func place_card() -> void:
 	var font_size := card_desc.get_theme_font_size("normal_font_size")
 	var line := font.get_height(font_size) + card_desc.get_theme_constant("line_separation")
 	var lines := ceilf(font.get_multiline_string_size(card_desc.get_parsed_text(), HORIZONTAL_ALIGNMENT_LEFT, 200, font_size).y / font.get_height(font_size))
-	card_desc.custom_minimum_size.y = minf(lines * line + 6, 200)
+	# No line is cut in half.
+	card_desc.custom_minimum_size.y = minf(lines, floorf(194.0 / line)) * line + 6
 	card_desc.size.y = card_desc.custom_minimum_size.y
 	card_unlock.position.y = card_desc.position.y + card_desc.size.y + 2
 	info_card.size.y = card_unlock.position.y + 20
 	var high := info_card.size.y
 	var corner: Vector2 = infos[chosen].corner
-	var taken: Array[Rect2] = [Rect2(416, 350, 224, 100), Rect2(corner, Vector2(172, 100)), sign_box(chosen, 0)]
+	var taken: Array[Rect2] = [Rect2(416, 324, 224, 126), Rect2(corner, Vector2(172, 100)), sign_box(chosen, 0)]
 	for i in list.size():
 		if i != chosen and infos[i].region == infos[chosen].region:
 			taken.append(sign_box(i, 2))
@@ -247,8 +279,8 @@ func add_sign(i: int) -> void:
 		if way[3]:
 			arrow.tooltip_text = DIFF_NAMES[difficulty + way[0]]
 			arrow.pressed.connect(turn_difficulty.bind(way[0]))
-		elif way[0] > 0 and last < 3:
-			arrow.tooltip_text = "%s: clear %s first" % [DIFF_NAMES[last + 1], DIFF_NAMES[last]]
+		elif way[0] > 0 and last < 3 and not infos[chosen].get("tower", false):
+			arrow.tooltip_text = UNLOCK[last + 1]
 		signs.add_child(arrow)
 
 

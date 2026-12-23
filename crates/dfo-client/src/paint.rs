@@ -108,10 +108,9 @@ impl Painter {
 
     fn frame(&mut self, picture: &Picture, f: &AniFrame, spot: Spot) {
         let scale = Vector2::new(f.scale[0], f.scale[1]);
-        // Below zero everything is mirrored, its place included.
-        let mirror = Vector2::new(1f32.copysign(scale.x), 1f32.copysign(scale.y));
-        let middle = (picture.offset + picture.size / 2.0) * scale.abs();
-        let centre = (Vector2::new(f.pos[0], f.pos[1]) + middle) * mirror;
+        // It grows from the animation's origin, its place included, and is mirrored about it below zero: only so do
+        // the feet of the monsters drawn at 1.1 to 2 times their size touch the ground (`re/image_rate.py`).
+        let centre = (Vector2::new(f.pos[0], f.pos[1]) + picture.offset + picture.size / 2.0) * scale;
         let flip = Vector2::new(if f.flip_x { -1.0 } else { 1.0 }, if f.flip_y { -1.0 } else { 1.0 });
         let [r, g, b, a] = f.rgba.map(|c| f32::from(c) / 255.0);
         let tint = spot.tint * Color::from_rgba(r, g, b, a);
