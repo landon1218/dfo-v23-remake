@@ -2,7 +2,10 @@
 //! (`etc/tutorialinfo.etc`), a book of them (`etc/tutorialbook.etc`), tips while loading (`etc/tutorialtip.etc`) and
 //! in dungeons (`etc/tutorialdungeontip.etc`). When each step begins is only in the original's program.
 
-use crate::{Content, things::who_says};
+use crate::{
+    Content,
+    things::{Speaker, who_says},
+};
 use anyhow::Result;
 use dfo_formats::{Script, Token};
 use std::collections::BTreeMap;
@@ -13,11 +16,11 @@ pub struct Lesson {
     /// Whether it stands at the lower edge.
     pub low: bool,
     /// Who says what, for everyone or for each class; 0 is the player.
-    pub words: Vec<Vec<(i32, String)>>,
+    pub words: Vec<Vec<(Speaker, String)>>,
 }
 
 impl Lesson {
-    pub fn lines(&self, job: usize) -> &[(i32, String)] {
+    pub fn lines(&self, job: usize) -> &[(Speaker, String)] {
         self.words.get(job).or(self.words.first()).map_or(&[], Vec::as_slice)
     }
 }
@@ -41,7 +44,7 @@ impl Lessons {
         let text = |t: Option<&Token>| t.and_then(|t| content.display(t)).unwrap_or_default();
         let step = |tokens: &[Token]| {
             let number = |i: usize| tokens.get(i).and_then(Token::as_i64);
-            let words = tokens.iter().skip(4).map(|t| who_says(&text(Some(t)), 0));
+            let words = tokens.iter().skip(4).map(|t| who_says(&text(Some(t)), Speaker::You));
             let words: Vec<_> = words.filter(|w| !w.is_empty()).collect();
             // The last ones have no words yet.
             (!words.is_empty()).then_some(())?;

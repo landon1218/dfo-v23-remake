@@ -199,7 +199,8 @@ Killing the boss ends the dungeon and kills what is left in the room.
 ## Camera (code 00484a30, 00486aa0, 004869d0)
 It moves only when the player leaves a window from 270 to 370 px across and from 160 to 240 px in depth.
 It stops at the map's sides and at 120 px for each extra row of tiles. Lower rows of the ground can lie
-behind the bar at the bottom, as in the original.
+behind the bar at the bottom, as in the original. Where it stands on coming in is a guess: at the bottom of tall rooms,
+since the backdrops of those begin 105 to 125 px down and nothing is above them.
 
 ## Score and rank (code 0051c2d0, 0051bca0, 0051b920, 0053d880)
 Every way through a dungeon is scored for the whole party together. `points = sum / monsters * most * rate`, never
@@ -286,7 +287,9 @@ again), to whom, how likely, how often, and what they give (status, damage, heal
 - `itemdropinfo_object.etc`: the same tables for crates and other things that break.
 - A monster's own `[item]` (item, chance out of 10000), `[common champion drop item]` for champions, and
   `[independent drop]` (item, a chance for each difficulty, four counts, two unknown numbers) come on top.
-- Within a kind and rarity, `[creation rate]` is an item's weight. `worlddrop.etc` has only zeros.
+- Within a kind and rarity, `[creation rate]` is an item's weight.
+- `worlddrop.etc`: what any monster of a level may leave besides, a row for each level: a number that is always 0, items
+  with their chances, and -1. What the chances are parts of is not said; we take 100,000.
 
 ## Items (code 00871500, 00940ab0; data `stackable/`, `equipment/`, `itemshop/`)
 ### Prices
@@ -415,6 +418,8 @@ An `.aic` names class, level, gear, skills, how strong and how warlike it is; it
 that is a list of keys to press, so these fighters play by the same rules as players. The original's own notes in some
 of those files explain the format. `number of in attack area()` counts as true even for 0: Tispone's tree asks for
 `last result == 0` under it. Gear that is missing in the American list is taken from the list of all countries.
+`[custom skill level]` sets levels of single skills. `[party member]` names fixed companions, as `apc function
+history.rtf` in `aicharacter/doc/` explains; that folder has the notes of the people who made them.
 
 ## Typed commands (data `[command]` of `.skl`)
 A skill can be done by its arrows and the skill key (Z). What is typed is compared with each `[command]` from its end.
@@ -468,6 +473,47 @@ Words nobody may be called, and words that the chat blots out; `*` in them is an
   objects they throw are the original's; `content/remake/monster` and `content/remake/passiveobject` say what happens.
 - What a thing's maker threw does not strike the maker, unless its attack says `[attack myself]`.
 - Stackables of type `[set]` (goblin mines, seeds) are laid at the feet.
+- `[attack kind]`: a weight, two more chances (without a target in reach, with a trap ahead), whether the attack is used by
+  itself at all (0: only code begins it), then reach to the front, back, far and near side, each with a hole in the middle.
+- `[lie frames]` can name a frame that the motion lacks; then the last one is shown.
+- An attack without a blow of its own (the Invader's leap) touches without harm.
+- Comments in `passiveobject.usa.lst` and in the `.mob` files often say whose a thing is and what a number means, such as the
+  daggers of water and darkness of the Ministers of the Dawn and of Shadows (30041, 30042).
+- The GBL's priests and bishops (261, 262, 265, 266) pray in a circle of light: `[int data]` names the spirit that comes, a
+  Stalker or a Wisp. Zealots carry the pictures of a fury that only bishops can bring (`CastBerserk.ani`).
+
+## Pictures that are turned (`[IMAGE ROTATE]`)
+In radians, against the clock, about the animation's origin, and before the picture is scaled. Found by comparing turned
+pictures with their damage boxes (`re/image_rotate.py`) and by beams, whose pieces fit together no other way.
+
+## What a dungeon is made of (data `dungeon/`, `map/`)
+- `[maze info]` can come several times. `[quest connection]` (quest, 0, least difficulty) makes one of them that quest's own:
+  whoever is on it goes there, everyone else into those without one.
+- `[map specification]` and `[boss map specification]` list the maps one of which stands at a place. Elsewhere any map of the
+  dungeon does whose doors fit.
+- `[boss room entrance condition]`: which monsters have to fall before the way to the boss opens, how many there are and how
+  many of them must. `[monster condition]` of a map says where they can stand. The client's picture of a barred door shows it.
+- `[clear condition]` with `destroy`: so many things have to be broken instead of beating a boss.
+- `[required item]` takes a ticket at the entrance; `[coin limit]` is how many Tokens a party may use.
+- Behemoth's sky: objects of the layers behind with two numbers in `[int data]`, the distance at which they repeat and how
+  far they move up and down.
+- `[far sight scroll]` and its sisters as before; drifting fog comes in from the right as well as from the left.
+
+## Traps and other things of the map (data `passiveobject/mapobject/`)
+`content/remake/passiveobject/mapobject` has what the original's code did. The numbers in `[int data]` are mostly explained in
+the files themselves. `etc/difficultpenalty.etc` makes traps faster at higher difficulties.
+
+## Quests (data `quest/`)
+- `[target character]`: classes, each with its sub-class or -1. `[pre required quest]`, `[collision quest]`, `[level]`.
+- `[dialog]` numbers: 0, whether it is said at the end, the room and difficulty for coming in, 0, 0, the room for the end; found by
+  comparing them with what the quests ask for. `<npc::2>`, `<apc::410>` or `<monster::3000>` before a line says who speaks,
+  person 0 is the player.
+- `[appear map]`: a room that turns up only for those on the quest, with a chance in percent.
+- `[clear map]`: a room to be won and who has to come through it alive. Whoever comes along follows the party from room to room.
+- `[delete npc index]`: this person is not in town while the quest lasts. `[substitutive names]` are what its parts are called.
+- Letters come with the end of a quest or on reaching a level. Victory Points for a quest are item 2.
+- `dfo-tester quests` looks at every quest: of 1407, 1016 are not withdrawn, 914 of those are for places that are in this
+  version, and 825 are within reach. None of those asks for something that does not exist; that is checked from the files, not played.
 
 ## Guesses in use
 These work but did not come from the original. Replace them when the real rule is found.
@@ -527,16 +573,39 @@ These work but did not come from the original. Replace them when the real rule i
 | Callers | When puppeteers, priests and sorceresses call, and how many at once: 3 spirits, 1 golem |
 | Things thrown | Fuses, oil that catches fire after 500 ms, fire on the ground every 500 ms, poison clouds for 3 s, the speed of bubbles, the paths of boomerangs and bouncing balls, how closely arrows follow |
 | Zeppelin, Rebirth sisters | How often it fires; they hold somebody for 2.5 s |
+| The GBL's clergy | When they pray and for which, one spirit at a time, the barrier (half of every blow for 5 s) and the fury (+30 % for 10 s); that the first of a cleric's two attacks and the second throw the same dagger; how often the Minister of Light's thunderbolt comes; that a zealot nearly beaten takes his own life, one in four times |
+| Other monsters by program | Everything their files leave open is said at the top of each program in `content/remake/monster`: when an attack begins that only code began, how far leaps and charges go, how many are called |
+| Whoever walks against a thing | Stops flush against it, not a step before: between some trees there is room for a line and no more |
+| Monsters' ways | They walk around things that stand in the way, not only around walls; those with scripts are as warlike as others by default; the attack delay begins after an attack; those without a picture for walking stay where they are |
+| Traps | How often they work where no number says so; spikes prick as one steps on them; mud takes 40 % of one's speed; gases last 3 s, confusing gas works once; the eye of the observer curses; spiders' nests give spiders (420); rolling stones break at walls; where snow falls; that the zealots' bell does nothing to them |
+| Doors | How near one must stand (`DOOR_REACH`). In 21 rooms the floor ends too far before a door for that, so it works a few pixels further inside (`crates/dfo-sim/src/doors.rs`) |
+| Rooms | A quest's own layout from its difficulty on; one guard a room, at random; what is said before a barred door; breaking what has to be broken finishes the dungeon at once |
+| Tickets, Tokens | Every member needs a ticket; 3 Tokens a party where they are limited |
+| Whoever comes along | Follows the party into the next room. Level 20 as the file says, however strong the dungeon |
+| Quests' words | Each once in a run for every player; the fight goes on meanwhile; a letter's title stands as its sender; letters come only on newly reaching the level; whoever has no portrait shows that of their class |
+| World drops | Their chances are parts of 100,000 |
+| Bombs in the hand | A throwing picture that goes round and round is shown once |
+| The Behemoth's sky | It goes up and down once in 120 s |
 
 ## Not yet recovered
 - Critical multiplier value (its writer was not found), hit stop.
+- The client's code itself: this copy of the project has no decompiled client (`re/out` is empty and `DFO.exe` is
+  packed), so code addresses above could not be looked up again for what was added since 2026-12-22.
 - Monsters written in code: rebuilt from their animations, not read from the code. Still missing: undead of the GBL
-  growing weaker when their caller dies, looks of the frenzied, the Rune Ghost's slowness, the bishop's blessing, the
-  Heart's leap behind its victim, Blood Lugaru's bleeding, and the GBL's leader, who is in no dungeon one can reach.
-- Some newer scripted monsters (56105, 61337, 61340 to 61354, 61811 and about twenty more, `examples/idlers.rs`) do not
-  strike somebody who stands still. Whether that is so in the original is unknown.
+  growing weaker when their caller dies, the Rune Ghost's slowness, the Heart's leap behind its victim, Blood Lugaru's
+  bleeding, the Soul Eater destroying ghosts, the Guard of Light's helpers, how long Dorniar takes to call his, what the Minister
+  of Shadows prays for, and the GBL's leader, who is in no dungeon one can reach.
+- Of the 246 monsters that stand in rooms, eight deal no blow to somebody who stands still before them
+  (`examples/idlers.rs`). The Frozenheart (1034), the Undead GBL Zealot (1038) and the Female GBL Zealot (61114) have no blow in
+  their files. The Lotus Spawn (56105), the Invader (61106), the Rocket Launcher (61306) and the Dark Cloud Scarecrow
+  (56302) work through what they call or throw, or under conditions. The Tau Captain (50071) misses whoever stands
+  inside of the reach of his axe.
+- Computer players' `[add equipment status from level]` (7 files) and `[far attack reaction rate]`: escorts are weaker than they
+  should be, such as the Lost Girl in the First Spine.
+- Quests that must be done alone, or cannot be abandoned inside, are not held to it. `[effect after clear quest]`,
+  `[relation quest]` and expert jobs as a reward do nothing. The countdown to be revived.
 - Blows without a weapon: the boxes of Slayer, Fighter and Mage are in the weapons' animations, so bare hands hit nobody.
-- Traps' speed by difficulty (`etc/difficultpenalty.etc [COMMON TRAP EXPLOSION]`).
+- Hell Mode's `[seal door appear rate]` and `[hit count]`.
 - `[attack constant]` of creatures, daily limits of the tower, `[pvp serial lose prevetion]`,
   `[PVP skill damage equalization rate]`, `[pvp experience loss]`.
 - Other kinds of duels: rooms to join, deathmatch, relay, tournaments; wars between guilds.

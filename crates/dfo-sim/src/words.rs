@@ -7,7 +7,7 @@ use crate::{
     code::{Cast, Learned, Me, Pace, Slot},
     room::{Event, Room, Show, TICK},
     rules::launch_speed,
-    script::{Arrival, Held, NO_SIDE},
+    script::{Arrival, Held, MONSTERS, NEUTRAL, NO_SIDE},
     status::Status,
 };
 use dfo_data::{AttackInfo, DamageType, Element, HitKind, Origin, Place, Reaction};
@@ -228,8 +228,7 @@ impl Me {
 
     /// An object's own numbered motion as a file.
     fn own_picture(&self, n: i64) -> String {
-        let file = self.of(|a| a.body.object.as_ref().and_then(|o| o.etc_anis.get(n as usize).cloned().flatten()));
-        file.unwrap_or_default()
+        self.of(|a| a.body.pictures.get(n as usize).cloned().flatten()).unwrap_or_default()
     }
 
     fn attach(&self, file: &str, layer: i64, [x, y]: [&D; 2], stay: bool, size: &D) {
@@ -258,6 +257,8 @@ pub(crate) fn teach(engine: &mut Engine) {
         "hp_max" => |a| f64::from(a.stats.hp_max),
         "mp" => |a| f64::from(a.mp),
         "mp_max" => |a| f64::from(a.stats.mp_max),
+        // Whether `unbless` would find something.
+        "blessed" => |a| a.named.values().any(|(_, list)| list.iter().any(|(_, _, n)| *n > 0.0)),
         "char_level" => |a| i64::from(a.stats.level),
         "weight" => |a| f64::from(a.stats.weight),
         "jump_power" => |a| f64::from(a.stats.jump_power),
@@ -285,6 +286,10 @@ pub(crate) fn teach(engine: &mut Engine) {
         "struck_by_magic" => |a| a.last_hit.is_some_and(|(kind, _)| matches!(kind, HitKind::Magical)),
         // Whether the last blow came from a thing that someone made rather than from themselves.
         "hit_by_thing" => |a| a.hit_by_thing,
+        // Whether it drew blood: blades do, fists do not.
+        "bled" => |a| a.bled,
+        // How many stages of its wear a thing of the map has behind it.
+        "worn" => |a| i64::from(a.worn),
         // Hits of its own in a row, as the counter on the screen has them.
         "combo" => |a| i64::from(a.combo.0),
         // How many kinds of bad states it is in.
@@ -788,6 +793,27 @@ fn others(engine: &mut Engine) {
         }))
     });
     // It opens, and whatever the map has put into it comes out.
+    engine.register_fn("clear_the_way", |me: &mut Me| me.of(|a| a.let_by = true));
+    // How fast traps work here: 1 at the first difficulty.
+    engine.register_get("trap_rate", |me: &mut Me| {
+        me.room(|r| r.library.as_ref().map_or(1.0, |l| l.tables.trap_rate[r.difficulty.min(3)]))
+    });
+    // How many monsters of this kind are here or about to come.
+    engine.register_fn("present", |me: &mut Me, index: D| {
+        let index = num(&index) as i32;
+        me.room(|r| {
+            let here = r.actors.values().filter(|a| a.sort() == Sort::Monster && a.body.index == index && a.alive());
+            let coming = r.arrivals.iter().filter(|a| a.sort == Sort::Monster && a.index == index);
+            (here.count() + coming.count()) as i64
+        })
+    });
+    // The things of this kind in the room.
+    engine.register_fn("things", |me: &mut Me, index: D| -> Array {
+        let index = num(&index) as i32;
+        let such = |a: &&Actor| a.sort() == Sort::Object && a.body.index == index && !a.gone;
+        let ids = me.room(|r| r.actors.values().filter(such).map(|a| a.id).collect::<Vec<_>>());
+        ids.into_iter().map(|id| D::from(me.other(id))).collect()
+    });
     engine.register_fn("open", |me: &mut Me| {
         let id = me.id;
         me.room(|r| r.events.push(Event::Opened { id, by: None }));
@@ -914,6 +940,8 @@ fn others(engine: &mut Engine) {
                 level: num(&level).max(1.0) as u32,
                 pos: [pos[0], pos[1], 0.0],
                 left,
+                // What the map's own things call is against the players.
+                team: if a.team == NEUTRAL { MONSTERS } else { a.team },
                 life_ms: Some(num(&life)).filter(|ms| *ms > 0.0),
                 ..Arrival::of(a, Sort::Monster, index)
             });

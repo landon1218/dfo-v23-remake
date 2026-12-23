@@ -452,7 +452,7 @@ impl Room {
             Who::MonsterTeam => all(&|a| a.sort() != Sort::Object && a.team == MONSTERS),
             Who::CharacterTeam => all(&|a| a.sort() != Sort::Object && a.team == CHARACTERS),
             Who::Party(..) => me.saved.get(&PARTY).cloned().unwrap_or_default(),
-            Who::ChildCreated | Who::ChildDestroyed => one(other),
+            Who::ChildCreated | Who::Destroyed => one(other),
             Who::Saved(slot) => me.saved.get(&slot).cloned().unwrap_or_default(),
             Who::Checked => seen.to_vec(),
         }

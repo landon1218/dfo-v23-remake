@@ -1,438 +1,12 @@
 //! A bot plays the game over a real connection: new account, town, dungeon, boss, and back.
 
-use dfo_data::{Content, Map};
+mod bot;
+
+use bot::*;
+use dfo_data::Content;
 use dfo_protocol::*;
-use dfo_server::{Config, net::Server, start};
-use dfo_sim::{Control, Event, Ground, Id, Library, Press, State};
-use std::{
-    collections::{BTreeMap, VecDeque},
-    net::TcpStream,
-    path::PathBuf,
-    sync::Arc,
-    time::{Duration, Instant},
-};
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
-fn client() -> PathBuf {
-    std::env::var_os("DFO_CLIENT").map_or_else(|| root().join("client/game"), PathBuf::from)
-}
-
-/// A server on a free port with an empty database of its own.
-fn server(name: &str) -> (Server, PathBuf) {
-    server_with(name, |_| ())
-}
-
-/// The same, but `fill` may put something into the database first.
-fn server_with(name: &str, fill: impl FnOnce(&dfo_server::db::Db)) -> (Server, PathBuf) {
-    server_over(name, vec![], fill)
-}
-
-/// With changed game files besides.
-fn server_over(name: &str, more: Vec<PathBuf>, fill: impl FnOnce(&dfo_server::db::Db)) -> (Server, PathBuf) {
-    let database = std::env::temp_dir().join(format!("dfo-test-{name}-{}.sqlite", std::process::id()));
-    for end in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{end}", database.display()));
-    }
-    fill(&dfo_server::db::Db::open(&database).unwrap());
-    let config = || Config {
-        address: "127.0.0.1:0".into(),
-        client: client(),
-        content: [root().join("content")].into_iter().chain(more.clone()).collect(),
-        database: database.clone(),
-        fatigue: false,
-    };
-    (start(config()).unwrap(), database)
-}
-
-struct Bot {
-    stream: TcpStream,
-    content: Arc<Content>,
-    library: Library,
-    map: Option<Map>,
-    ground: Option<Ground>,
-    place: Option<Place>,
-    open: bool,
-    known: BTreeMap<Id, ActorCard>,
-    actors: BTreeMap<Id, ActorFrame>,
-    drops: BTreeMap<Id, Drop>,
-    sheet: Sheet,
-    characters: Vec<CharacterCard>,
-    gate: Vec<DungeonChoice>,
-    score: Option<Score>,
-    cleared: Option<Ending>,
-    cards: BTreeMap<(bool, u8), Prize>,
-    refused: Vec<String>,
-    said: Vec<String>,
-    notices: Vec<String>,
-    used: Vec<(i32, f32)>,
-    hurt: usize,
-    dealt: usize,
-    rooms: Vec<String>,
-    quests: QuestBook,
-    forged: Vec<Forged>,
-    /// What one's creature said and showed.
-    chatter: Vec<(String, bool)>,
-    performers: Vec<Id>,
-    by_creatures: usize,
-    /// Who spoke in a tower, and what was said.
-    tower: Vec<(Option<Id>, String)>,
-    challengers: Vec<String>,
-    duels: Vec<DuelEnd>,
-}
-
-impl Bot {
-    fn new(server: &Server) -> Self {
-        let content = Arc::new(Content::open(client(), vec![root().join("content")]).unwrap());
-        Self {
-            stream: connect(server.address).unwrap(),
-            library: Library::new(content.clone()).unwrap(),
-            content,
-            map: None,
-            ground: None,
-            place: None,
-            open: false,
-            known: BTreeMap::new(),
-            actors: BTreeMap::new(),
-            drops: BTreeMap::new(),
-            sheet: Sheet::default(),
-            characters: Vec::new(),
-            gate: Vec::new(),
-            score: None,
-            cleared: None,
-            cards: BTreeMap::new(),
-            refused: Vec::new(),
-            said: Vec::new(),
-            notices: Vec::new(),
-            used: Vec::new(),
-            hurt: 0,
-            dealt: 0,
-            rooms: Vec::new(),
-            quests: QuestBook::default(),
-            forged: Vec::new(),
-            chatter: Vec::new(),
-            performers: Vec::new(),
-            by_creatures: 0,
-            tower: Vec::new(),
-            challengers: Vec::new(),
-            duels: Vec::new(),
-        }
-    }
-
-    fn send(&mut self, message: ToServer) {
-        send(&mut self.stream, &message).unwrap();
-    }
-
-    fn me(&self) -> Option<ActorFrame> {
-        self.actors.get(&self.place.as_ref()?.you).copied()
-    }
-
-    /// Take in one message.
-    fn hear(&mut self) -> ToClient {
-        let message: ToClient = receive(&mut self.stream).unwrap();
-        let you = self.place.as_ref().map(|p| p.you);
-        match message.clone() {
-            ToClient::Characters(c) => self.characters = c,
-            ToClient::Place(p) => {
-                let map = Map::load(&self.content, &p.map).unwrap();
-                self.ground = Ground::load(&self.content, &map).ok();
-                self.map = Some(map);
-                self.open = matches!(p.kind, PlaceKind::Dungeon { open: true, .. });
-                self.rooms.push(p.map.clone());
-                self.place = Some(p);
-                self.known.clear();
-                self.actors.clear();
-                self.drops.clear();
-            }
-            ToClient::Appear(card) => drop(self.known.insert(card.id, card)),
-            ToClient::Vanish { id } => drop(self.known.remove(&id)),
-            ToClient::Snapshot { actors, .. } => self.actors = actors.into_iter().map(|a| (a.id, a)).collect(),
-            ToClient::Events(events) => {
-                for event in events {
-                    if let Event::Hit { to, by, thrown, .. } = event {
-                        self.hurt += usize::from(Some(to) == you);
-                        self.dealt += usize::from(Some(by) == you);
-                        self.by_creatures += usize::from(Some(by) == you && thrown);
-                    }
-                }
-            }
-            ToClient::Sheet(sheet) => self.sheet = sheet,
-            ToClient::Gate(choices) => self.gate = choices,
-            ToClient::DoorsOpen => self.open = true,
-            ToClient::Drop(d) => drop(self.drops.insert(d.id, d)),
-            ToClient::DropTaken { id, .. } => drop(self.drops.remove(&id)),
-            ToClient::Score(score) => self.score = Some(score),
-            ToClient::DungeonCleared(ending) => self.cleared = Some(ending),
-            ToClient::CardTurned { paid, place, prize, .. } => drop(self.cards.insert((paid, place), prize)),
-            ToClient::Refused { reason } => self.refused.push(reason),
-            ToClient::Said { from, text } => self.said.push(format!("{from}: {text}")),
-            ToClient::Notice { text } => self.notices.push(text),
-            ToClient::Used { item, ms } => self.used.push((item, ms)),
-            ToClient::Forged(what) => self.forged.push(what),
-            ToClient::Quests(book) => self.quests = book,
-            ToClient::CreatureSays { text, cries, .. } => self.chatter.push((text, cries)),
-            ToClient::CreatureActs { by, .. } => self.performers.push(by),
-            ToClient::FloorSays { by, text } => self.tower.push((by, text)),
-            ToClient::PartySaid { from, text } => self.said.push(format!("[Party] {from}: {text}")),
-            ToClient::OnlinePlayers { .. }
-            | ToClient::PartyState(_)
-            | ToClient::PartyInvite { .. }
-            | ToClient::Friends { .. }
-            | ToClient::Opened { .. }
-            | ToClient::Shouted { .. }
-            | ToClient::SafeHere
-            | ToClient::Whispered { .. }
-            | ToClient::Trade(_)
-            | ToClient::TradeAsked { .. }
-            | ToClient::Mail(_)
-            | ToClient::CreatureGoes { .. }
-            | ToClient::Guild(_)
-            | ToClient::GuildInvite { .. }
-            | ToClient::GuildSaid { .. }
-            | ToClient::Fireworks { .. } => {}
-            ToClient::Challenged { ref from } => self.challengers.push(from.clone()),
-            ToClient::DuelOver(end) => self.duels.push(end),
-            ToClient::Hello { .. } | ToClient::Welcome => {}
-        }
-        message
-    }
-
-    /// Act on every snapshot until `done`, or fail.
-    fn until(&mut self, what: &str, seconds: u64, done: impl Fn(&Self) -> bool, mut act: impl FnMut(&Self) -> Control) {
-        let end = Instant::now() + Duration::from_secs(seconds);
-        // Where it last was, for how many snapshots, and how long to walk around something still.
-        let (mut last, mut still, mut aside, mut way) = ([0.0; 3], 0, 0, 1);
-        while !done(self) {
-            if Instant::now() >= end {
-                let others = self.actors.values().map(|a| (self.known.get(&a.id).map(|c| &c.look), a.pos, a.state, a.hp));
-                let others: Vec<_> = others.collect();
-                panic!("gave up: {what}; at {:?} {:?}\n{others:#?}\n{:?}", self.place, self.me(), self.drops);
-            }
-            if let ToClient::Snapshot { .. } = self.hear() {
-                if self.me().is_some_and(|me| me.state == State::Dead) {
-                    self.send(ToServer::Revive);
-                }
-                let mut control = act(self);
-                let here = self.me().map_or([0.0; 3], |me| me.pos);
-                let walking = (control.x, control.y) != (0, 0) && control.presses.is_empty();
-                still = if walking && here == last { still + 1 } else { 0 };
-                last = here;
-                if still > 6 {
-                    (still, aside, way) = (0, 25, -way);
-                }
-                if aside > 0 && walking {
-                    aside -= 1;
-                    if control.x != 0 { control.y = way } else { control.x = way }
-                }
-                self.send(ToServer::Control(control));
-            }
-        }
-    }
-
-    /// Where to walk first when something stands between here and there.
-    fn around(&self, from: [f32; 2], to: [f32; 2]) -> Option<[f32; 2]> {
-        const REACH: [f32; 2] = [20.0, 5.0];
-        const STEP: [f32; 2] = [6.0, 3.0];
-        let ground = self.ground.as_ref()?;
-        let solid = |a: &ActorFrame| {
-            let Look::Object { index } = self.known.get(&a.id)?.look else { return None };
-            let body = self.library.object(index, 1).ok()?;
-            let blocks = body.object.as_ref()?.pass == dfo_data::Pass::Nobody;
-            blocks.then_some(([a.pos[0], a.pos[1]], body.reach))
-        };
-        let blocks: Vec<_> = self.actors.values().filter_map(solid).collect();
-        let free = |at: [f32; 2]| {
-            let hit = |(pos, r): &([f32; 2], [f32; 2])| (0..2).all(|i| (at[i] - pos[i]).abs() < r[i] + REACH[i]);
-            ground.fits(at, REACH, false) && !blocks.iter().any(hit)
-        };
-        // One walks both ways at once, then what is left of the longer one.
-        let straight = |to: [f32; 2]| {
-            let mut at = from;
-            while at != to {
-                (0..2).for_each(|i| at[i] += (to[i] - at[i]).clamp(-3.0, 3.0));
-                if !free(at) {
-                    return false;
-                }
-            }
-            true
-        };
-        if blocks.is_empty() || straight(to) {
-            return None;
-        }
-        let size = [(ground.width() / STEP[0]) as usize + 1, (ground.depth() / STEP[1]) as usize + 1];
-        let at = |c: usize| [(c % size[0]) as f32 * STEP[0], (c / size[0]) as f32 * STEP[1]];
-        let open: Vec<bool> = (0..size[0] * size[1]).map(|c| free(at(c))).collect();
-        let nearest = |p: [f32; 2]| {
-            let far = |c: &usize| ((at(*c)[0] - p[0]).hypot(at(*c)[1] - p[1]) * 10.0) as i32;
-            (0..open.len()).filter(|c| open[*c]).min_by_key(far)
-        };
-        let (start, goal) = (nearest(from)?, nearest(to)?);
-        let mut next = vec![usize::MAX; open.len()];
-        let mut queue = VecDeque::from([goal]);
-        next[goal] = goal;
-        while let Some(c) = queue.pop_front().filter(|c| *c != start) {
-            let (x, y) = (c % size[0], c / size[0]);
-            let sides = [(x > 0, -1), (x + 1 < size[0], 1), (y > 0, -(size[0] as isize)), (y + 1 < size[1], size[0] as isize)];
-            for n in sides.into_iter().filter(|s| s.0).map(|s| c.wrapping_add_signed(s.1)) {
-                if open[n] && next[n] == usize::MAX {
-                    next[n] = c;
-                    queue.push_back(n);
-                }
-            }
-        }
-        if next[start] == usize::MAX {
-            return None;
-        }
-        let path = std::iter::successors(Some(start), |c| Some(next[*c]).filter(|n| n != c)).take(open.len());
-        Some(path.map(at).take_while(|p| straight(*p)).last().unwrap_or(at(start)))
-    }
-
-    fn toward(&self, x: f32, y: f32, close: [f32; 2]) -> Control {
-        let Some(me) = self.me() else { return Control::default() };
-        if (x - me.pos[0]).abs() > close[0] || (y - me.pos[1]).abs() > close[1] {
-            if let Some(to) = self.around([me.pos[0], me.pos[1]], [x, y]) {
-                let way = |i: usize| if (to[i] - me.pos[i]).abs() < 1.0 { 0 } else { (to[i] - me.pos[i]).signum() as i8 };
-                return Control { x: way(0), y: way(1), ..Control::default() };
-            }
-        }
-        let way = |d: f32, close: f32| if d.abs() <= close { 0 } else { d.signum() as i8 };
-        let (dx, dy) = (x - me.pos[0], y - me.pos[1]);
-        Control { x: way(dx, close[0]), y: way(dy, close[1]), run: dx.abs() > 80.0, ..Control::default() }
-    }
-
-    /// Fight whatever is nearest, collect what it leaves, then take the door used least.
-    fn fight(&self, used: &[([u8; 2], usize)]) -> Control {
-        let Some(me) = self.me() else { return Control::default() };
-        let you = self.place.as_ref().unwrap().you;
-        let far = |p: [f32; 2]| (p[0] - me.pos[0]).hypot(p[1] - me.pos[1]);
-        let enemy = |look: &Look| matches!(look, Look::Monster { .. } | Look::Fighter { enemy: true, .. });
-        let monster = |id: &u32| self.known.get(id).is_some_and(|c| enemy(&c.look));
-        let foes = self.actors.values().filter(|a| a.id != you && a.state != State::Dead && monster(&a.id));
-        if let Some(foe) = foes.min_by(|a, b| far([a.pos[0], a.pos[1]]).total_cmp(&far([b.pos[0], b.pos[1]]))) {
-            let side = if me.pos[0] < foe.pos[0] { -55.0 } else { 55.0 };
-            let (dx, dy) = (foe.pos[0] - me.pos[0], foe.pos[1] - me.pos[1]);
-            if dx.abs() < 75.0 && dy.abs() < 12.0 {
-                let presses = if dx.abs() < 70.0 { vec![Press::Skill(46), Press::Attack] } else { vec![Press::Attack] };
-                return Control { x: dx.signum() as i8, presses, ..Control::default() };
-            }
-            return self.toward(foe.pos[0] + side, foe.pos[1], [10.0, 6.0]);
-        }
-        if let Some(d) = self.drops.values().next() {
-            // What a trunk or a chest gave lies inside it, so stand as far off as the server lets one.
-            let mut control = self.toward(d.pos[0], d.pos[1], [40.0, 20.0]);
-            if (control.x, control.y) == (0, 0) {
-                control.presses.push(Press::Attack);
-            }
-            return control;
-        }
-        let PlaceKind::Dungeon { cell, .. } = self.place.as_ref().unwrap().kind else { return Control::default() };
-        let times = |s: &usize| used.iter().filter(|u| **u == (cell, *s)).count();
-        let side = self.doors().into_iter().min_by_key(times);
-        let Some([x, y]) = side.and_then(|s| Some(self.map.as_ref()?.gates?[s])) else { return Control::default() };
-        self.toward(x, y, [20.0, 10.0])
-    }
-
-    /// Sides of this room with a door: left, right, up, down.
-    fn doors(&self) -> Vec<usize> {
-        let PlaceKind::Dungeon { doors, .. } = self.place.as_ref().unwrap().kind else { return vec![] };
-        let bits = [dfo_data::LEFT, dfo_data::RIGHT, dfo_data::UP, dfo_data::DOWN];
-        (0..4).filter(|&s| doors & bits[s] != 0).collect()
-    }
-
-    fn enter_the_game(&mut self) {
-        while !matches!(self.hear(), ToClient::Characters(_)) {}
-        if self.characters.is_empty() {
-            self.send(ToServer::CreateCharacter { name: "Bot".into(), job: 0 });
-            while !matches!(self.hear(), ToClient::Characters(_)) {}
-        }
-        let id = self.characters[0].id;
-        self.send(ToServer::Play { id });
-        self.until("appear in town", 20, |b| b.me().is_some() && b.sheet.level > 0, |_| Control::default());
-    }
-
-    fn walk_to_the_dungeon_gate(&mut self) {
-        self.until("reach the gate area", 40, |b| b.place.as_ref().unwrap().map.contains("d_elvengard"), |b| {
-            b.toward(1555.0, 260.0, [2.0, 8.0])
-        });
-        self.until("reach the dungeon gate", 30, |b| !b.gate.is_empty(), |b| b.toward(656.0, 250.0, [2.0, 8.0]));
-    }
-
-    fn enter(&mut self, dungeon: i32) {
-        self.cleared = None;
-        self.send(ToServer::EnterDungeon { dungeon, difficulty: 0, hell: false });
-        self.until("enter the dungeon", 10, |b| matches!(b.place.as_ref().unwrap().kind, PlaceKind::Dungeon { .. }), |b| {
-            assert!(b.refused.is_empty(), "{:?}", b.refused);
-            Control::default()
-        });
-    }
-
-    fn clear_the_dungeon(&mut self) {
-        self.explore(|b| b.cleared.is_some());
-    }
-
-    /// Walk a path through the rooms, remembering doors used so a dead end is not revisited forever.
-    fn explore(&mut self, done: impl Fn(&Self) -> bool) {
-        let began = Instant::now();
-        let mut used: Vec<([u8; 2], usize)> = Vec::new();
-        while !done(self) {
-            assert!(began.elapsed().as_secs() < 400, "rooms so far: {:?}", self.rooms);
-            let here = self.place.clone().unwrap();
-            let PlaceKind::Dungeon { cell, .. } = here.kind else { panic!("left the dungeon: {here:?}") };
-            let known = used.clone();
-            let over = |b: &Self| done(b) || b.place.as_ref() != Some(&here);
-            self.until("finish a room", 200, over, |b| b.fight(&known));
-            if let PlaceKind::Dungeon { cell: next, .. } = self.place.as_ref().unwrap().kind {
-                let (dx, dy) = (i32::from(next[0]) - i32::from(cell[0]), i32::from(next[1]) - i32::from(cell[1]));
-                let side = match (dx, dy) {
-                    (-1, _) => 0,
-                    (1, _) => 1,
-                    (_, -1) => 2,
-                    _ => 3,
-                };
-                used.push((cell, side));
-                // Going straight back is the last choice.
-                used.push((next, [1, 0, 3, 2][side]));
-            }
-        }
-    }
-
-    fn leave_the_dungeon(&mut self) {
-        self.gate.clear();
-        self.send(ToServer::LeaveDungeon);
-        self.until("be in town", 10, |b| matches!(b.place.as_ref().unwrap().kind, PlaceKind::Town { .. }), |_| {
-            Control::default()
-        });
-    }
-
-    /// Through a way out of this part of town; none is the dungeon gate.
-    fn walk_to(&mut self, to: Option<(i32, i32)>) {
-        let way = self.map.as_ref().unwrap().move_areas.iter().find(|a| a.to == to).map(|a| a.rect);
-        let [x, y, w, h] = way.unwrap_or_else(|| panic!("no way to {to:?} from {:?}", self.place));
-        let there = |b: &Self| match to {
-            None => !b.gate.is_empty(),
-            Some((town, area)) => b.place.as_ref().unwrap().kind == PlaceKind::Town { town, area },
-        };
-        self.until("walk there", 60, there, |b| b.toward(x + w / 2.0, y + h / 2.0, [4.0, 4.0]));
-    }
-
-    fn quest(&self, quest: i32) -> Option<&QuestState> {
-        self.sheet.quests.iter().find(|q| q.quest == quest)
-    }
-
-    fn carries(&self, item: i32) -> u32 {
-        self.sheet.bag.iter().filter(|(_, i)| i.index == item).map(|(_, i)| i.count).sum()
-    }
-
-    /// Ask for something that will be turned down, and say why.
-    fn told_no(&mut self, message: ToServer) -> String {
-        self.refused.clear();
-        self.send(message);
-        self.until("be refused", 5, |b| !b.refused.is_empty(), |_| Control::default());
-        self.refused.remove(0)
-    }
-}
+use dfo_sim::{Control, Press, State};
+use std::time::{Duration, Instant};
 
 #[test]
 fn a_new_player_clears_lorien_and_is_remembered() {
@@ -441,6 +15,7 @@ fn a_new_player_clears_lorien_and_is_remembered() {
     bot.send(ToServer::Login { name: "robot".into(), password: "hunter22".into() });
     bot.hear();
     assert_eq!(bot.refused, ["Wrong account name or password."]);
+    bot.refused.clear();
     bot.send(ToServer::Register { name: "robot".into(), password: "hunter22".into() });
     bot.enter_the_game();
     assert_eq!(bot.place.as_ref().unwrap().kind, PlaceKind::Town { town: 1, area: 0 });
@@ -924,7 +499,7 @@ fn computer_players_help_and_are_hunted() {
     write(&quest, text.replace("26 -1 11400 2 1", "1 -1 500 2 1"));
     for path in content.list("map/map.usa.lst").unwrap().into_values().filter(|p| p.contains("map/lorien/")) {
         let Ok(text) = content.text(&path) else { continue };
-        let both = "500 420 255 0 `[monster]` `[normal]` 5 0\n202 300 255 0 `[character]` `[normal]` 0 0";
+        let both = "500 420 255 0 `[monster]` `[normal]` 5 0\n15404 300 255 0 `[character]` `[normal]` 0 0";
         write(&path, format!("{text}\n[ai character]\n{both}\n[/ai character]\n"));
     }
 
@@ -947,6 +522,11 @@ fn computer_players_help_and_are_hunted() {
     bot.until("see them both", 5, |b| one(b, true).is_some() && one(b, false).is_some(), nothing);
     let (foe, friend) = (one(&bot, true).unwrap(), one(&bot, false).unwrap());
     println!("{foe:?}\n{friend:?}");
+    // Each looks like one of their own class.
+    let class = |index: i32| dfo_data::Fighter::load(&content, &dfo_data::fighter_list(&content).unwrap()[&index]).unwrap().job;
+    for (card, index) in [(&foe, 500), (&friend, 15404)] {
+        assert!(matches!(card.look, Look::Fighter { job, .. } if job == class(index)), "{card:?}");
+    }
     assert!(!foe.name.is_empty() && !friend.name.is_empty() && foe.level > 1 && foe.hp_max > 100.0);
     // The friend goes for the enemy by itself.
     let hurt = |b: &Bot| b.actors.get(&foe.id).is_none_or(|a| a.hp < foe.hp_max);
@@ -1303,7 +883,8 @@ fn a_beginner_frees_seria() {
     let nothing = |_: &Bot| Control::default();
     let there = |b: &Bot| matches!(b.place.as_ref().unwrap().kind, PlaceKind::Dungeon { dungeon: TUTORIAL, .. });
     bot.send(ToServer::Tutorial);
-    bot.until("come to the clearing", 10, there, nothing);
+    let come = |b: &Bot| b.refused.is_empty().then_some(there(b)).unwrap_or_else(|| panic!("{:?}", b.refused));
+    bot.until("come to the clearing", 10, come, nothing);
     let goblins = |b: &Bot| -> Vec<ActorFrame> {
         let foe = |c: &&ActorCard| matches!(c.look, Look::Monster { .. });
         let mut all: Vec<_> = b.known.values().filter(foe).filter_map(|c| b.actors.get(&c.id)).copied().collect();

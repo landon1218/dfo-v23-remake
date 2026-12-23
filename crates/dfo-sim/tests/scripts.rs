@@ -129,8 +129,9 @@ fn every_thinking_monster_fights() {
     for (index, file) in LIBRARY.monsters.iter().filter(|(_, f)| content.exists(f)) {
         let body = LIBRARY.monster(*index, 30, 0).unwrap();
         let habits = body.habits.as_ref().unwrap();
-        // Only those that have something to fight with.
-        if habits.minds.is_none() || body.scripts.is_empty() || habits.warlike <= 0.0 {
+        // Only those that have something to fight with. The goblin kingdom's go for the tank of its game (61520) alone.
+        let tank = file.contains("/goblinkingdom/");
+        if habits.minds.is_none() || body.scripts.is_empty() || habits.warlike <= 0.0 || tank {
             continue;
         }
         total += 1;
@@ -187,13 +188,12 @@ fn paths_lead_around_walls() {
         bends += usize::from(path.len() > 1);
         let mut at = from;
         for next in &path {
-            let steps = 20;
-            for i in 0..=steps {
-                let t = i as f32 / steps as f32;
-                let p = [at[0] + (next[0] - at[0]) * t, at[1] + (next[1] - at[1]) * t];
-                assert!(ground.fits(p, reach, false), "{from:?} to {to:?} goes through a wall at {p:?}: {path:?}");
+            // As one walks: both ways at once, then along what is left.
+            while at != *next {
+                (0..2).for_each(|i| at[i] += (next[i] - at[i]).clamp(-1.0, 1.0) * [2.5, 2.0][i]);
+                (0..2).for_each(|i| if (next[i] - at[i]).abs() < 2.5 { at[i] = next[i] });
+                assert!(ground.fits(at, reach, false), "{from:?} to {to:?} goes through a wall at {at:?}: {path:?}");
             }
-            at = *next;
         }
     }
     println!("{bends} ways had to bend");

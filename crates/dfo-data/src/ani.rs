@@ -36,6 +36,7 @@ pub struct AniFrame {
     pub image: Option<(String, u32)>,
     pub pos: [f32; 2],
     pub scale: [f32; 2],
+    /// Radians against the clock, about the animation's origin.
     pub rotate: f32,
     pub rgba: [u8; 4],
     pub interpolate: bool,

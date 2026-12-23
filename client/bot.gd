@@ -1,6 +1,7 @@
 extends Node
 ## Plays by itself and takes pictures, to test the real client against a server:
 ##   godot --path client -- --server 127.0.0.1 --bot NAME --shots FOLDER
+##   --speeches 3910,4006             show what is said about these quests
 ##   --practise 5,20,j16,b49,h50,r8   only use these skills in the first room: j out of a jump, b after a
 ##                                    Backstep, h with the key held down, r pressed again and again
 ## It makes the account and character NAME if needed, walks from the town to the
@@ -60,6 +61,7 @@ var slides := 0
 var fiend_since := 0.0
 var stand_since := 0.0
 var thrown := 0
+var looked := 0
 
 
 func _ready() -> void:
@@ -156,6 +158,9 @@ func placed(info: Dictionary) -> void:
 	print("placed: ", info)
 	rooms += int(info.has("dungeon"))
 	last_moved = clock
+	if main.options.has("look") and info.has("dungeon"):
+		await look_around()
+		return
 	if main.options.has("tutorial"):
 		if not visiting:
 			learn()
@@ -205,6 +210,11 @@ func placed(info: Dictionary) -> void:
 			over = true
 			await forging(main.options["forge"])
 			end(true, "done forging")
+		if main.options.has("speeches") and not over:
+			over = true
+			await hear(String(main.options.speeches).split(","))
+			end(true, "heard them all")
+			return
 		if main.options.has("sprint") and not over:
 			over = true
 			await sprint()
@@ -497,6 +507,47 @@ func look_at_windows() -> void:
 	hud.toggle(hud.skills)
 
 
+## What is said about some quests: when offered, when handed in, and in passing in a dungeon.
+func hear(list: PackedStringArray) -> void:
+	var hud: Control = main.screen
+	for number in list:
+		for how in ["offer", "finish"]:
+			hud.quest.open(int(number), how)
+			for i in hud.quest.said.size():
+				await wait(0.2)
+				await shoot("quest_%s_%s_%d" % [number, how, i])
+				if hud.quest.next.visible:
+					hud.quest.turn_page()
+			hud.quest.hide()
+		hud.talk.overhear(game.quest(int(number)).offer_lines)
+		await wait(0.2)
+		await shoot("quest_%s_in_passing" % number)
+		hud.talk.hide()
+	# And all that the people around here have to say, to its end.
+	for npc in range(100):
+		var person := game.person_by_index(npc)
+		if person.is_empty():
+			continue
+		for i in person.speeches.size() + person.dialogs.size():
+			hud.talk.open(person, false)
+			if i < person.speeches.size():
+				hud.talk.put(person.speeches[i].text)
+			else:
+				hud.talk.say(person.dialogs[i - person.speeches.size()], 0)
+			var parts := 1
+			while hud.talk.next.visible and hud.talk.visible and parts < 100:
+				hud.talk.go_on()
+				parts += 1
+				if parts == 2 and taken < MOST_SHOTS:
+					await wait(0.1)
+					await shoot("npc_%d_%d" % [npc, i])
+			if parts >= 100:
+				end(false, "%s never stops talking" % person.name)
+				return
+			print("%s, %d: %d parts" % [person.name, i, parts])
+		hud.talk.hide()
+
+
 func run_ui_check() -> void:
 	var hud: Control = main.screen
 	const Tip = preload("res://ui/item_tip.gd")
@@ -607,7 +658,40 @@ func run_ui_check() -> void:
 	hud.town_map.hide()
 
 
+## `--look COUNT`: into every dungeon at the first gate, one after another, to stand there for a while
+## (`--seconds`, 8 at first) and go up to whoever is there.
+func look_around() -> void:
+	practising = true
+	var name := "%02d" % looked
+	looked += 1
+	await wait(0.6)
+	var seconds := float(main.options.get("seconds", "8"))
+	for i in 8:
+		await wait(seconds / 8.0)
+		picture().save_png(shots.path_join("look%s_%d.png" % [name, i]))
+		var foes := game.fighters().filter(func(f: Dictionary) -> bool: return f.enemy and f.alive)
+		if foes.is_empty() or i > 4:
+			game.steer(0, 0, false)
+			continue
+		var now := game.vitals()
+		var near: Dictionary = foes.reduce(func(a, b): return a if absf(a.x - now.x) < absf(b.x - now.x) else b)
+		var way := Vector2(near.x - now.x, near.y - now.y)
+		game.steer(int(signf(way.x)) if absf(way.x) > 120 else 0, int(signf(way.y)) if absf(way.y) > 30 else 0, false)
+	print("look ", name, ": ", game.fighters().map(func(f: Dictionary) -> String: return "%s %d,%d" % [f.name, f.x, f.y]))
+	game.steer(0, 0, false)
+	if looked >= int(main.options["look"]):
+		end(true, "looked around")
+		return
+	game.leave_dungeon()
+
+
 func gate(list: Array[Dictionary]) -> void:
+	if main.options.has("look"):
+		var all := list.map(func(d: Dictionary) -> int: return d.index)
+		all.sort()
+		if looked < all.size():
+			game.enter_dungeon(all[looked], int(main.options.get("difficulty", "0")), false)
+		return
 	for d in list:
 		print("gate: ", d)
 	await wait(0.5)
@@ -1382,7 +1466,7 @@ func _process(delta: float) -> void:
 
 
 func walk_to_gate(me: Vector2) -> void:
-	if main.screen.busy() or rooms:
+	if main.screen.busy() or (rooms and not main.options.has("look")):
 		game.steer(0, 0, false)
 		return
 	var exits := game.exits()

@@ -138,6 +138,15 @@ fn enemies_among_them_have_to_be_beaten() {
     assert_eq!(r.enemies_left(CHARACTERS), 0);
 }
 
+/// Grand Dolph is as experienced as whoever calls him, but his blessings stay at the first level.
+#[test]
+fn some_skills_keep_their_level() {
+    for level in [20, 60] {
+        let dolph = Actor::new(IT, CHARACTERS, LIBRARY.fighter(20404, Some(level), 0).unwrap(), [0.0; 3]);
+        assert!([45, 7, 53].iter().all(|s| dolph.skills[s].level == 1), "at level {level}");
+    }
+}
+
 #[test]
 fn friends_do_not_have_to_be_beaten() {
     let r = duel(610, CHARACTERS, 3);

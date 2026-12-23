@@ -121,6 +121,9 @@ impl Programs {
                     .any(|f| folder.starts_with(f))
                 {
                     shared.push("remake/passiveobject/common.rhai".to_owned());
+                } else if folder.starts_with("passiveobject/mapobject") {
+                    shared.push("remake/passiveobject/common.rhai".to_owned());
+                    shared.push("remake/passiveobject/mapobject/common.rhai".to_owned());
                 }
                 let mut whole = AST::empty();
                 for file in shared.iter().filter(|f| content.exists(f)) {
@@ -742,7 +745,8 @@ impl Room {
         let Some(a) = self.actors.get_mut(&id) else { return };
         if a.sort() == Sort::Object {
             let late = a.cast.as_ref().is_some_and(|c| c.left_ms.is_some());
-            a.gone |= late || !a.clip().looped;
+            // What the map has put there stays.
+            a.gone |= late || !(a.clip().looped || a.placed);
         } else if a.pos[2] > 0.0 {
             a.back_to_jump();
         } else {

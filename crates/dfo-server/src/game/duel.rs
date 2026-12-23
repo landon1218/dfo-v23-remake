@@ -121,7 +121,7 @@ impl Game {
         let cards = duel.fighters.iter().map(|(id, (side, _))| (*id, *side)).collect();
         let kind = PlaceKind::Duel { sides: cards, wait_ms: COUNTDOWN_MS, ms: self.duels.ms as u32 };
         // One room with no way out of it but the end.
-        let maze = Maze { size: [1, 1], doors: vec![0], starts: vec![cell], bosses: vec![cell] };
+        let maze = Maze { size: [1, 1], doors: vec![0], starts: vec![cell], bosses: vec![cell], ..Maze::default() };
         let dungeon = Dungeon { mazes: vec![maze], ..Dungeon::default() };
         let new = Run {
             index: 0,
@@ -137,6 +137,8 @@ impl Game {
             turned: BTreeMap::new(),
             duel: Some(duel),
             hell: None,
+            plan: super::layout::Plan::default(),
+            said: Default::default(),
         };
         self.runs.insert(run, new);
         let at = Where::Run(run, cell);

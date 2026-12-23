@@ -122,17 +122,37 @@ impl Ground {
         start
     }
 
-    fn clear(&self, from: [f32; 2], to: [f32; 2], reach: [f32; 2], flying: bool) -> bool {
-        let steps = ((to[0] - from[0]).abs() / CELL[0]).max((to[1] - from[1]).abs() / CELL[1]).ceil().max(1.0);
-        (1..=steps as u32).all(|i| {
-            let t = i as f32 / steps;
-            self.fits([from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t], reach, flying)
-        })
+    /// Whether one gets there without turning. That is no straight line: one walks both ways at once, as far as the
+    /// shorter one goes, and then along what is left of the longer one.
+    fn clear(from: [f32; 2], to: [f32; 2], free: &dyn Fn([f32; 2]) -> bool) -> bool {
+        // As fast as one walks across and in depth, in steps too small to jump over a corner.
+        const PACE: [f32; 2] = [5.0, 4.0];
+        let mut at = from;
+        while at != to {
+            (0..2).for_each(|i| at[i] += (to[i] - at[i]).clamp(-PACE[i], PACE[i]));
+            if !free(at) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Corners to walk around on the way to a place, ending there or as near as possible.
     pub fn path(&self, from: [f32; 2], to: [f32; 2], reach: [f32; 2], flying: bool) -> Vec<[f32; 2]> {
-        if !self.areas.is_empty() || self.clear(from, to, reach, flying) {
+        self.path_around(&[], from, to, reach, flying)
+    }
+
+    /// The same, past things that stand in the way.
+    fn path_around(
+        &self,
+        things: &[Block],
+        from: [f32; 2],
+        to: [f32; 2],
+        reach: [f32; 2],
+        flying: bool,
+    ) -> Vec<[f32; 2]> {
+        let free = |at: [f32; 2]| self.fits(at, reach, flying) && !things.iter().any(|b| b.touches(at, reach));
+        if (!self.areas.is_empty() && things.is_empty()) || Self::clear(from, to, &free) {
             return vec![to];
         }
         let cell = |p: [f32; 2]| [(p[0] / CELL[0]).floor() as i32, (p[1] / CELL[1]).floor() as i32];
@@ -143,9 +163,15 @@ impl Ground {
             let [x, y] = [(c[0] - goal[0]).unsigned_abs(), (c[1] - goal[1]).unsigned_abs()];
             10 * x.max(y) + 4 * x.min(y)
         };
-        let mut open = BinaryHeap::from([(Reverse(guess(start)), start)]);
-        let mut known: HashMap<[i32; 2], (u32, [i32; 2])> = HashMap::from([(start, (0, start))]);
-        let mut best = start;
+        // One may stand where the middle of the cell is taken, so it begins with those around that one gets to.
+        let around = [0, -1, 1].into_iter().flat_map(|y| [0, -1, 1].map(|x| [start[0] + x, start[1] + y]));
+        let mut starts: Vec<_> = around.filter(|c| free(middle(*c)) && Self::clear(from, middle(*c), &free)).collect();
+        if starts.is_empty() {
+            starts.push(start);
+        }
+        let mut open: BinaryHeap<_> = starts.iter().map(|c| (Reverse(guess(*c)), *c)).collect();
+        let mut known: HashMap<[i32; 2], (u32, [i32; 2])> = starts.iter().map(|c| (*c, (0, *c))).collect();
+        let mut best = *starts.iter().min_by_key(|c| guess(**c)).expect("there is one at least");
         for _ in 0..3000 {
             let Some((_, at)) = open.pop() else { break };
             if guess(at) < guess(best) {
@@ -157,9 +183,12 @@ impl Ground {
             let cost = known[&at].0;
             for (x, y) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
                 let next = [at[0] + x, at[1] + y];
-                let cost = cost + if x != 0 && y != 0 { 14 } else { 10 };
+                let slants = x != 0 && y != 0;
+                let cost = cost + if slants { 14 } else { 10 };
                 let shorter = known.get(&next).is_none_or(|(old, _)| cost < *old);
-                if shorter && self.fits(middle(next), reach, flying) {
+                // Nobody squeezes through between two corners.
+                let squeezes = || slants && !free(middle([next[0], at[1]])) && !free(middle([at[0], next[1]]));
+                if shorter && free(middle(next)) && !squeezes() {
                     known.insert(next, (cost, at));
                     open.push((Reverse(cost + guess(next)), next));
                 }
@@ -174,7 +203,7 @@ impl Ground {
         let mut out: Vec<[f32; 2]> = Vec::new();
         let mut at = from;
         for pair in cells.windows(2) {
-            if !self.clear(at, middle(pair[1]), reach, flying) {
+            if !Self::clear(at, middle(pair[1]), &free) {
                 at = middle(pair[0]);
                 out.push(at);
             }
@@ -331,6 +360,10 @@ pub enum Event {
         id: Id,
         by: Id,
     },
+    /// Somebody broke a thing for good. It may be gone or lie there in pieces.
+    Broken {
+        id: Id,
+    },
     /// The skill cannot be used again for this long.
     Cooling {
         id: Id,
@@ -425,6 +458,17 @@ struct Block {
 impl Block {
     fn touches(&self, at: [f32; 2], reach: [f32; 2]) -> bool {
         (0..2).all(|i| (at[i] - self.pos[i]).abs() < self.reach[i] + reach[i])
+    }
+
+    /// Whether it keeps this one from going there.
+    fn stops(&self, id: Id, team: u8, flying: bool) -> bool {
+        self.id != id
+            && match self.pass {
+                Pass::Fliers => !flying,
+                Pass::Team(passes) => passes != team,
+                Pass::Nobody => true,
+                Pass::All => false,
+            }
     }
 }
 
@@ -595,15 +639,48 @@ impl Room {
         spots.find(|p| self.ground.fits(*p, [1.0, 1.0], false)).unwrap_or(pos)
     }
 
-    fn move_all(&mut self, dt_ms: f32) {
-        let solid = |a: &&Actor| Self::is_solid(a);
+    /// Where something that falls at `pos` can be picked up: there, or as near to it as anybody can get. `pick` is how
+    /// far off one may stand.
+    pub fn lands(&self, pos: [f32; 2], pick: [f32; 2]) -> [f32; 2] {
+        const WHO: [f32; 2] = [20.0, 5.0];
+        const STEP: [f32; 2] = [10.0, 5.0];
+        let blocks = self.blocks();
+        let stands = |at: [f32; 2]| self.ground.fits(at, WHO, false) && !blocks.iter().any(|b| b.touches(at, WHO));
+        let around = |reach: [f32; 2]| {
+            let [across, deep] = [0, 1].map(|i| (reach[i] / STEP[i]) as i32);
+            (-across..=across).flat_map(move |x| (-deep..=deep).map(move |y| [x as f32 * STEP[0], y as f32 * STEP[1]]))
+        };
+        let at = |[x, y]: [f32; 2]| [pos[0] + x, pos[1] + y];
+        if around(pick).any(|to| stands(at(to))) {
+            return pos;
+        }
+        let near = |a: &[f32; 2], b: &[f32; 2]| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1]));
+        around([600.0, 400.0]).filter(|to| stands(at(*to))).min_by(near).map_or(pos, at)
+    }
+
+    fn blocks(&self) -> Vec<Block> {
         let block = |a: &Actor| Block {
             id: a.id,
             pos: [a.pos[0], a.pos[1]],
             reach: a.reach,
             pass: a.body.object.as_ref().map_or(Pass::All, |o| o.pass),
         };
-        let blocks: Vec<Block> = self.actors.values().filter(solid).map(block).collect();
+        self.actors.values().filter(|a| Self::is_solid(a)).map(block).collect()
+    }
+
+    /// How this one gets to a place on foot or through the air, around the ground's walls and what stands there. That
+    /// the original's monsters walk around things and not only around walls is a guess.
+    pub(crate) fn way_for(&self, me: &Actor, to: [f32; 2]) -> Vec<[f32; 2]> {
+        let from = [me.pos[0], me.pos[1]];
+        let flying = me.airborne() || me.body.floats > 0.0;
+        // What one is inside of already does not hold one back.
+        let holds = |b: &Block| b.stops(me.id, me.team, flying) && !b.touches(from, me.reach);
+        let things: Vec<_> = self.blocks().into_iter().filter(holds).collect();
+        self.ground.path_around(&things, from, to, me.reach, me.airborne())
+    }
+
+    fn move_all(&mut self, dt_ms: f32) {
+        let blocks = self.blocks();
         for actor in self.actors.values_mut() {
             actor.step(TICK);
             let flying = actor.airborne() || actor.body.floats > 0.0;
@@ -625,20 +702,21 @@ impl Room {
                 continue;
             }
             let (id, team) = (actor.id, actor.team);
-            let in_way = |b: &&Block| {
-                b.id != id
-                    && !object
-                    && match b.pass {
-                        Pass::Fliers => !flying,
-                        Pass::Team(passes) => passes != team,
-                        Pass::Nobody => true,
-                        Pass::All => false,
-                    }
-            };
+            let in_way = |b: &&Block| !object && b.stops(id, team, flying);
             let free = |at: [f32; 2]| {
                 // What one is inside of already does not hold one back.
                 let walled = blocks.iter().filter(in_way).any(|b| b.touches(at, reach) && !b.touches(from, reach));
                 self.ground.fits(at, reach, flying) && !walled
+            };
+            // As far as a thing lets one go, or nobody would come out between two trees that all but touch.
+            let flush = |at: [f32; 2], axis: usize| {
+                let mut next = at;
+                next[axis] += go[axis];
+                let hit = blocks.iter().filter(in_way).filter(|b| b.touches(next, reach) && !b.touches(from, reach));
+                let edges = hit.map(|b| b.pos[axis] - (b.reach[axis] + reach[axis]) * go[axis].signum());
+                let edge = edges.min_by(|a, b| (a - at[axis]).abs().total_cmp(&(b - at[axis]).abs()))?;
+                next[axis] = edge;
+                ((edge - at[axis]) * go[axis] > 0.0 && free(next)).then_some(next)
             };
             let stuck = !self.ground.fits(from, reach, flying);
             let escape = stuck.then(|| self.ground.nearest_free(from, reach));
@@ -660,6 +738,7 @@ impl Room {
                     to = next;
                 } else if go[axis] != 0.0 {
                     actor.blocked = true;
+                    to = flush(to, axis).unwrap_or(to);
                 }
             }
             (actor.pos[0], actor.pos[1]) = (to[0], to[1]);
@@ -952,6 +1031,7 @@ impl Room {
         target.last_attacker = Some(owner);
         target.last_hit = Some((info.kind, info.element));
         target.hit_by_thing = owner != by;
+        target.bled = spark.blood;
         target.wounds.push((0.0, amount));
         *target.grudges.entry(owner).or_default() += amount;
         let thrown = owner != by;
@@ -1016,7 +1096,10 @@ impl Room {
         let Some(a) = self.actors.get_mut(&id).filter(|a| a.alive()) else { return };
         match a.sort() {
             Sort::Object if a.body.object.as_ref().is_some_and(|o| o.wear.is_some()) => self.crack(id, by),
-            Sort::Object => a.gone = true,
+            Sort::Object => {
+                a.gone = true;
+                self.events.push(Event::Broken { id });
+            }
             _ => {
                 a.die();
                 if a.by_computer() {
@@ -1051,14 +1134,18 @@ impl Room {
             (a.gone, a.hp) = (true, 0.0);
         } else {
             a.hp = a.stats.hp_max;
-            // Some have fewer pictures than stages, and trees only one, in which they shake.
+            // Programs may know better which picture comes when. Some have fewer pictures than stages, and trees only one, in which they shake.
             let pictures = a.body.object.as_ref().map_or(0, |o| o.etc_anis.iter().take_while(|p| p.is_some()).count());
-            if let Some(n) = (pictures as u32).min(a.worn).checked_sub(1) {
+            let own = a.cast.as_ref().is_some_and(|c| c.program.used("own pictures"));
+            if let Some(n) = (pictures as u32).min(a.worn).checked_sub(1).filter(|_| !own) {
                 a.begin_custom(n as u8);
             }
         }
         if a.worn == opens {
             self.events.push(Event::Opened { id, by });
+        }
+        if a.worn == last {
+            self.events.push(Event::Broken { id });
         }
         self.splinter(id, &wear, ends);
     }
@@ -1190,6 +1277,10 @@ impl Room {
                 return;
             }
         }
+        // Everyone in the room may wait for the end of someone.
+        let waits = |a: &&Actor| a.id != id && a.waits_for(Happening::SomeoneDestroyed);
+        let waiting: Vec<Id> = self.actors.values().filter(waits).map(|a| a.id).collect();
+        waiting.into_iter().for_each(|other| self.happens(other, Happening::SomeoneDestroyed, Some(id)));
         let removed = self.remove(id);
         let master = removed.as_ref().and_then(|a| a.master);
         // What a creature threw outlives its performance and is its owner's then.
@@ -1199,9 +1290,6 @@ impl Room {
             self.arrivals.iter_mut().filter(|a| a.by == Some(id)).for_each(|a| a.by = master);
         }
         self.events.push(Event::Gone { id });
-        if let Some(master) = master {
-            self.happens(master, Happening::ChildDestroyed, None);
-        }
     }
 }
 

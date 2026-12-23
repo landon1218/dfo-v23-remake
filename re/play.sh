@@ -17,7 +17,7 @@ server=$!
 trap 'kill $server 2>/dev/null' EXIT
 for _ in $(seq 60); do grep -q listening "$out/server.log" && break; sleep 0.5; done
 # Off the screen and silent, not to disturb whoever is at the computer.
-timeout 460 $godot --path client --position -4000,200 --audio-driver Dummy -- \
+timeout ${LIMIT:-460} $godot --path client --position -4000,200 --audio-driver Dummy -- \
     --server 127.0.0.1:$port --bot "$name" --shots "$(abs "$out")" "$@" > "$out/client.log" 2>&1
 code=$?
 grep -v '^$' "$out/client.log" | grep -v "BUG: Unref\|string_name.cpp\|Invalid comment\|maybe_update" | tail -${LINES_SHOWN:-60} | cut -c1-240

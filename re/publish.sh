@@ -8,7 +8,8 @@ found=$(git ls-files | grep -iE '\.(pvf|npk|img|ani|ogg|wav|mp3|png|jpg|exe|dll|
 [ -z "$found" ] || { echo "these do not belong there:"; echo "$found"; exit 1; }
 cargo build -q --release -p dfo-formats --example leaks
 git ls-files | target/release/examples/leaks
-! git grep -nIiE 'users[\\/]server|[a-z0-9._]+@(outlook|gmail|hotmail)\.' || { echo "private data"; exit 1; }
+! git grep -nIiE 'users[\\/]server|[a-z0-9._]+@(outlook|gmail|hotmail|proton)\.' || { echo "private data"; exit 1; }
+! git grep -nIiF -- "${USERNAME:-$(whoami)}" || { echo "the name of this computer's user"; exit 1; }
 sed -i "0,/^version = \".*\"/s//version = \"$version\"/" Cargo.toml
 cargo check -q --release --workspace
 git add -A

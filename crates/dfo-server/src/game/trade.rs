@@ -13,6 +13,8 @@ use std::sync::Arc;
 
 /// The shop of whoever comes after a boss.
 const DUNGEON_SHOP: i32 = 1000;
+/// `stackable/medal.stk`. They are counted, but nobody carries them.
+pub(super) const VICTORY_POINTS: i32 = 2;
 const NO_SHOP: &str = "There is no such shop here.";
 const GUNNERS: [i32; 2] = [2, 5];
 /// Ours: everyone has at least this many tokens each day.
@@ -67,7 +69,11 @@ impl Game {
     /// How much of this they carry; item 0 is gold.
     pub(super) fn have(&self, conn: Conn, item: i32) -> u32 {
         let Ok(play) = self.playing(conn) else { return 0 };
-        if item == 0 { play.save.gold.clamp(0, u32::MAX.into()) as u32 } else { play.save.bag.count(item) }
+        match item {
+            0 => play.save.gold.clamp(0, u32::MAX.into()) as u32,
+            VICTORY_POINTS => play.save.medals,
+            _ => play.save.bag.count(item),
+        }
     }
 
     pub(super) fn earn(&mut self, conn: Conn, gold: i64) {
@@ -556,6 +562,10 @@ impl Game {
                     fallen.push(Loot::Item(item));
                 }
             }
+        }
+        if monster.is_some() {
+            let anywhere = self.rules.world_drops(level, &mut self.rng);
+            fallen.extend(anywhere.into_iter().filter(|item| self.store.get(*item).is_ok()).map(Loot::Item));
         }
         for (i, what) in fallen.into_iter().enumerate() {
             let side = if i % 2 == 0 { 1.0 } else { -1.0 };

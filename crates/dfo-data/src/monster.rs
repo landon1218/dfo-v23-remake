@@ -366,7 +366,8 @@ impl Monster {
             stats,
             attack_delay: s.f64("attack delay").unwrap_or(0.0),
             sight: s.f64("sight").or(s.f64("vision")).unwrap_or(0.0),
-            warlike: s.f64("warlike").unwrap_or(0.0),
+            // Some fifty with scripts for minds do not say, bosses among them. Then their scripts alone decide.
+            warlike: s.f64("warlike").unwrap_or(if s.get("ai pattern").is_some() { 100.0 } else { 0.0 }),
             targeting,
             drops: drops("item"),
             champion_drops: drops("common champion drop item"),

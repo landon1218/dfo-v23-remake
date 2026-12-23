@@ -1,6 +1,6 @@
 //! Monsters whose attacks were code in the original, played by the programs in `content/remake/monster`.
 
-use dfo_data::Content;
+use dfo_data::{Content, Equipment};
 use dfo_sim::*;
 use std::{collections::BTreeMap, path::PathBuf, sync::{Arc, LazyLock}};
 
@@ -140,4 +140,85 @@ fn golem_arms_and_the_zeppelin_come_down() {
     assert!(arm.clips[&Motion::Attack(0)].frames.iter().any(|f| !f.hits.is_empty()), "its arm can hit");
     let seen = watch(280, 60.0, 2);
     assert!(seen.blows.values().sum::<u32>() > 0, "{seen:?}");
+}
+
+/// Whoever cannot be struck keeps the doors of its room shut for good. Only one that blows itself up when somebody is
+/// near may get away, and those that are in no dungeon and miss their pictures.
+#[test]
+fn every_monster_can_be_struck() {
+    let sword = Equipment::load(&LIBRARY.content, "equipment/character/swordman/weapon/ssword/bantu_lefthand.equ").unwrap();
+    let slayer = Arc::new(LIBRARY.player(0, 0, 40, &[sword]).unwrap());
+    let mut safe = Vec::new();
+    let mut total = 0;
+    for (index, file) in LIBRARY.monsters.iter().filter(|(_, f)| LIBRARY.content.exists(f)) {
+        let mut r = arena(*index, 1);
+        r.add(Actor::new(ME, CHARACTERS, slayer.clone(), [700.0, 200.0, 0.0]));
+        total += 1;
+        let mut struck = false;
+        for n in 0..(12.0 / TICK) as u32 {
+            let Some(at) = r.actors.get(&FOE).map(|f| f.pos) else { break };
+            r.actors.get_mut(&FOE).unwrap().hp = 1e7;
+            let me = r.actors.get_mut(&ME).unwrap();
+            me.hp = 1e7;
+            if n % 30 == 0 {
+                // From both sides, and in the air those that hover.
+                me.left = n % 60 == 0;
+                me.pos = [at[0] + if me.left { 45.0 } else { -45.0 }, at[1], (at[2] - 40.0).max(0.0)];
+                me.control.presses.push(Press::Attack);
+            }
+            r.step();
+            struck |= std::mem::take(&mut r.events).iter().any(|e| matches!(e, Event::Hit { to: FOE, .. }));
+            if struck {
+                break;
+            }
+        }
+        if !struck {
+            safe.push((*index, file.clone()));
+        }
+    }
+    println!("{total} monsters, never struck: {safe:#?}");
+    let missing = [
+        1038, 56108, 56507, 60012, 60025, 61134, 61137, 61138, 61139, 61329, 61340, 61522, 61523,
+    ];
+    safe.retain(|(index, _)| !missing.contains(index));
+    assert!(safe.is_empty(), "{} of {total}", safe.len());
+}
+
+/// A bishop's light, barrier and thunderbolt, a zealot's fury, and the Ministers of the Behemoth's stories.
+#[test]
+fn the_clergy_prays() {
+    let (mut worn, mut came, mut furious) = (BTreeMap::<String, u32>::new(), BTreeMap::<i32, u32>::new(), 0);
+    for seed in 1..=4 {
+        let mut r = arena(262, seed);
+        for (id, x) in [(3, 940.0), (4, 980.0)] {
+            r.add(Actor::new(id, MONSTERS, LIBRARY.monster(264, 30, 0).unwrap(), [x, 230.0, 0.0]));
+        }
+        for _ in 0..(90.0 / TICK) as u32 {
+            r.actors.get_mut(&ME).unwrap().hp = 1e7;
+            r.step();
+            for event in std::mem::take(&mut r.events) {
+                match event {
+                    Event::Show { by, show: Show::Attach { file, stay: true, .. } } => {
+                        let name = file.rsplit('/').next().unwrap().trim_end_matches(".ani").to_owned();
+                        furious += u32::from(by != FOE && name.starts_with("berserk"));
+                        *worn.entry(name).or_default() += 1;
+                    }
+                    Event::Arrived { id } => *came.entry(r.actors[&id].body.index).or_default() += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(r.mistakes(), Vec::<String>::new());
+    }
+    println!("{worn:?} {came:?} {furious}");
+    assert!(["castbg", "casteffect", "casteffectglow", "defensebarrier"].iter().all(|n| worn.contains_key(*n)));
+    assert!(furious > 0 && came.contains_key(&603) && came.contains_key(&30073));
+    // The daggers each Minister has for himself, besides plain ones.
+    for (index, own) in [(50009, 30041), (50012, 30042)] {
+        // Those thrown from close by are gone in the step in which they come.
+        let seen = watch(index, 30.0, 8);
+        assert!(seen.came.contains_key(&own) && seen.came.contains_key(&30014) && seen.by_things > 0, "{index}");
+    }
+    assert!(watch(261, 60.0, 3).came.contains_key(&602));
+    assert!(watch(430, 60.0, 2).blows.contains_key(&Some(0)));
 }

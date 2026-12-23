@@ -3,8 +3,8 @@
 
 use super::{DfoGame, on_screen};
 use crate::{assets::Assets, stage::Person};
-use dfo_data::{Goal, Grade, Quest, Reward, Target};
-use dfo_protocol::ToServer;
+use dfo_data::{Goal, Grade, Quest, Reward, Speaker, Target, who_says};
+use dfo_protocol::{PlaceKind, ToServer};
 use godot::prelude::*;
 
 /// Colours of names by how far below the player's level a quest is (the original's code at 00540e70).
@@ -72,8 +72,39 @@ impl DfoGame {
         }
     }
 
+    /// Whoever a quest is about is not in town until they are found.
+    pub(super) fn miss_people(&mut self) {
+        let Some(assets) = self.assets.clone() else { return };
+        let town = matches!(self.place.as_ref().map(|p| &p.kind), Some(PlaceKind::Town { .. }));
+        let under_way = self.sheet.quests.iter().filter(|s| town && !s.ready);
+        let who: Vec<i32> = under_way.filter_map(|s| assets.quest(s.quest)?.missing).collect();
+        if let Some(stage) = &mut self.stage {
+            stage.miss(&who);
+        }
+    }
+
+    /// Words as they are said, one line after the other.
+    pub(super) fn speech(&self, words: &str, own: Speaker) -> Array<VarDictionary> {
+        who_says(words, own).iter().map(|l| self.line(l)).collect()
+    }
+
+    /// Words to read, with the names of those who break in.
+    fn story(&self, words: &str, own: Speaker) -> GString {
+        let read = |(who, text): (Speaker, String)| if who == own { text } else { format!("{}: {text}", self.name_of(who)) };
+        let lines: Vec<String> = who_says(words, own).into_iter().map(read).collect();
+        GString::from(&lines.join("\n"))
+    }
+
     /// What has to be done, part by part: in words, and how many.
     fn parts(&self, assets: &Assets, q: &Quest) -> Vec<(String, u32)> {
+        let mut parts = self.plain_parts(assets, q);
+        for (part, label) in parts.iter_mut().zip(&q.labels) {
+            part.0 = label.trim().to_owned();
+        }
+        parts
+    }
+
+    fn plain_parts(&self, assets: &Assets, q: &Quest) -> Vec<(String, u32)> {
         match &q.goal {
             Goal::Bring(things) => {
                 let name = |item: i32| assets.item(item).map_or_else(|| "Gold".to_owned(), |i| i.name().to_owned());
@@ -207,6 +238,7 @@ impl DfoGame {
             Some(format!("[EP {part}] {} ({}/{})", q.name, i + 1, e.quests.len()))
         });
         let taker = assets.npc(q.taker);
+        let (by, to) = (Speaker::Npc(q.giver), Speaker::Npc(q.taker));
         let giver = assets.npc(q.giver);
         let face = taker.as_ref().and_then(|n| n.tiny_face.clone());
         let giver_face = giver.as_ref().and_then(|n| n.tiny_face.clone());
@@ -233,7 +265,8 @@ impl DfoGame {
             "giver_name" => &GString::from(giver.as_ref().map_or("", |n| n.name.as_str())),
             "giver_face" => &self.icon(giver_face.as_ref()),
             "taker_name" => &GString::from(taker.as_ref().map_or("", |n| n.name.as_str())), "face" => &self.icon(face.as_ref()),
-            "offer" => &GString::from(&q.offer), "task" => &GString::from(&q.task), "thanks" => &GString::from(&q.thanks),
+            "offer" => &self.story(&q.offer, by), "task" => &GString::from(&q.task), "thanks" => &self.story(&q.thanks, to),
+            "offer_lines" => &self.speech(&q.offer, by), "thanks_lines" => &self.speech(&q.thanks, to),
             "can_give_up" => q.can_give_up, "parts" => &parts,
             "exp" => assets.quest_rules.exp(&q, level), "gold" => gold, "nx" => nx_reward,
             "given" => &things(&given), "choices" => &things(&q.choices),

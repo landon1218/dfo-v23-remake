@@ -69,13 +69,13 @@ pub use map::{CELL, Layer, Inside, Map, MapFighter, MapIndex, MapMonster, MapObj
 pub use monster::{Leap, Looks, MindFiles, Minds, Monster, Range, TARGETING, Throw};
 pub use particle::{Change, Landing, Particle, Path as TravelPath, Thrown, Travel};
 pub use powers::{Answer, Moment, Only, Outcome, Powers, SkillChange, SkillPart, Whom};
-pub use quest::{Apparition, Episode, Feat, Find, Goal, Grade, Prey, Quest, QuestRules, Reward, Target, quest_list};
+pub use quest::{Apparition, Episode, Feat, Find, Goal, Grade, Prey, Quest, QuestLetter, QuestRules, Reward, Said, Target, quest_list};
 pub use region::{MapPart, MapWorld, RegionMap, portraits};
 pub use service::{CANDLE, CONTRACT_LEVELS, Composer, Contract, ContractKind, Draw, Lucky, Prize, Reseal, Service};
 pub use skill::{Skill, SkillMode};
 pub use stackable::{Effect, Prices, Shop, Stackable};
 pub use tables::{Difficulty, MonsterBase, StatusTimes, Tables};
-pub use things::{Dialog, End, Homing, Npc, Object, Pass, Speech, Wear};
+pub use things::{Dialog, End, Homing, Npc, Object, Pass, Speaker, Speech, Wear, who_says};
 pub use tree::{Amount, Ask, Node, Tree};
 pub use scrap::Scraps;
 pub use upgrade::{Attempt, Aura, Failure, Raise, Shine, Upgrades};

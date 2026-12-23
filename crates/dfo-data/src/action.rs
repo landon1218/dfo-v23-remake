@@ -47,8 +47,8 @@ pub enum Happening {
     /// Someone's attack touched this one.
     Damaged,
     Destroyed,
-    /// An object or monster made by this one is gone.
-    ChildDestroyed,
+    /// Any object or monster in the room is gone.
+    SomeoneDestroyed,
     ChildCreated,
     Blocked,
     Shaken,
@@ -72,7 +72,8 @@ pub enum Who {
     /// A party member picked by an earlier `[set party target]`.
     Party(i32, i32),
     ChildCreated,
-    ChildDestroyed,
+    /// Who it was whose end this is about.
+    Destroyed,
     Saved(i32),
     /// Whatever the tests before this one left over.
     Checked,
@@ -321,7 +322,7 @@ fn happening(tag: &str) -> Option<Happening> {
         "on attacksuccess" => Happening::Struck,
         "on damage" => Happening::Damaged,
         "on destroy me" => Happening::Destroyed,
-        "on destroy object" => Happening::ChildDestroyed,
+        "on destroy object" => Happening::SomeoneDestroyed,
         "on crete object" | "on create object" => Happening::ChildCreated,
         "on move collision" => Happening::Blocked,
         "on shake input" => Happening::Shaken,
@@ -345,7 +346,7 @@ fn who(c: &mut Cursor) -> Option<Who> {
         "all monster team" => Who::MonsterTeam,
         "all character team" => Who::CharacterTeam,
         "create object" => Who::ChildCreated,
-        "destroy object" => Who::ChildDestroyed,
+        "destroy object" => Who::Destroyed,
         "checkup object" => Who::Checked,
         "party target" => {
             c.next();

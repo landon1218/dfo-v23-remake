@@ -12,7 +12,8 @@ use crate::{
     stage::{Stage, VIEW, band},
 };
 use dfo_data::{
-    Ani, Character, Effect, Element, Emoticon, Equipment, Goods, GraphicEffect, Powers, SkillPart, Stackable, Tab,
+    Ani, Character, Effect, Element, Emoticon, Equipment, Goods, GraphicEffect, Powers, SkillPart, Speaker, Stackable,
+    Tab,
 };
 use dfo_protocol::{
     ActorCard, ActorFrame, Drop, Ending, Forging, FriendInfo, Guild, Item, Letter, Look, Loot, NX_SAFE_UPGRADE, NX_SKILL_RESET,
@@ -200,7 +201,7 @@ impl INode2D for DfoGame {
             heard: 0.0,
             place: None,
             stage: None,
-            camera: Stage::CORNER,
+            camera: Vector2::ZERO,
             fighters: BTreeMap::new(),
             drops: BTreeMap::new(),
             effects: Effects::default(),
@@ -812,6 +813,7 @@ impl DfoGame {
             ToClient::Sheet(sheet) => {
                 self.sheet = sheet;
                 self.sheet_came = self.clock;
+                self.miss_people();
                 let info = self.sheet();
                 self.signals().sheet_changed().emit(&info);
             }
@@ -859,6 +861,17 @@ impl DfoGame {
                     stage.open_since = Some(self.clock);
                 }
                 self.signals().doors_opened().emit();
+            }
+            ToClient::BossDoorOpens => {
+                if let Some(stage) = &mut self.stage {
+                    stage.boss_since = Some(self.clock);
+                }
+            }
+            ToClient::QuestSays { quest, said } => {
+                let quest = self.assets.as_ref().and_then(|a| a.quest(quest));
+                let Some(said) = quest.as_ref().and_then(|q| q.said.get(usize::from(said))) else { return };
+                let lines: Array<VarDictionary> = said.lines.iter().map(|l| self.line(l)).collect();
+                self.signals().overheard().emit(&lines);
             }
             ToClient::Quests(book) => {
                 // Only what comes up while playing is new.
@@ -1051,7 +1064,9 @@ impl DfoGame {
         for tag in stage.iter().flat_map(|s| &s.map.sounds) {
             self.set_music(tag);
         }
-        (self.stage, self.place, self.camera) = (stage, Some(place), Stage::CORNER);
+        self.camera = stage.as_ref().map_or(Vector2::ZERO, Stage::corner);
+        (self.stage, self.place) = (stage, Some(place));
+        self.miss_people();
         self.signals().placed().emit(&info);
     }
 
@@ -1233,11 +1248,15 @@ impl DfoGame {
                 if f.is_monster() && !f.dies_slowly(&assets) {
                     self.fall_apart(&assets, &f);
                 }
+                if f.is_monster() {
+                    self.effects.strip(id);
+                }
                 self.fighters.insert(id, f);
             }
             Event::Show { by, show } => self.show(&assets, by, show),
             // Snapshots say who has what, and cards who comes and goes.
-            Event::Status { .. } | Event::Arrived { .. } | Event::Opened { .. } | Event::Gone { .. } | Event::Spent { .. } => {}
+            Event::Status { .. } | Event::Arrived { .. } | Event::Opened { .. } | Event::Gone { .. } | Event::Spent { .. }
+            | Event::Broken { .. } => {}
             Event::Cooling { id, skill, ms } => {
                 let user = self.fighters.get(&id).and_then(|f| match f.card.look {
                     Look::Player { job, .. } | Look::Fighter { job, .. } => Some((job, f.now.is_some_and(|n| n.left))),
@@ -1411,6 +1430,9 @@ impl DfoGame {
     fn gate(dungeons: Array<VarDictionary>);
     #[signal]
     fn doors_opened();
+    /// Something said to the player in a dungeon, line by line.
+    #[signal]
+    fn overheard(lines: Array<VarDictionary>);
     /// One's own blow landed on a monster.
     #[signal]
     fn landed(feats: VarDictionary);
@@ -2186,17 +2208,24 @@ impl DfoGame {
         people.map(one).collect()
     }
 
-    /// The file and frame of somebody's large portrait, or nothing; 0 is the player.
-    #[func]
-    fn portrait(&self, person: i32) -> VarArray {
+    /// The file and frame of somebody's large portrait, or nothing. Whoever fights like a player
+    /// and has none of their own looks like any other of their class.
+    fn portrait(&self, who: Speaker) -> VarArray {
         const YOU: [u32; 6] = [38, 40, 42, 39, 41, 49];
         let Some(assets) = &self.assets else { return VarArray::new() };
         let job = match self.me().map(|f| &f.card.look) {
             Some(Look::Player { job, .. }) => usize::try_from(*job).ok(),
             _ => None,
         };
-        let you = || Some((assets.portraits.values().next()?.0.clone(), *YOU.get(job?)?));
-        let found = if person == 0 { you() } else { assets.portraits.get(&person).cloned() };
+        let of_class = |job: Option<usize>| {
+            let file = assets.portraits.iter().find(|(who, _)| matches!(who, Speaker::Npc(_)))?.1.0.clone();
+            Some((file, *YOU.get(job?)?))
+        };
+        let found = assets.portraits.get(&who).cloned().or_else(|| match who {
+            Speaker::You => of_class(job),
+            Speaker::Fighter(n) => of_class(assets.fighter_job(n).and_then(|j| usize::try_from(j).ok())),
+            _ => None,
+        });
         found.map_or_else(VarArray::new, |(file, frame)| varray![&GString::from(&file), frame])
     }
 
@@ -2243,16 +2272,24 @@ impl DfoGame {
         regions.find_map(|r| r.teachers.get(&person).copied()).unwrap_or(-1)
     }
 
+    fn name_of(&self, who: Speaker) -> String {
+        let Some(assets) = &self.assets else { return String::new() };
+        match who {
+            Speaker::You => self.me().map(|f| f.card.name.clone()).unwrap_or_default(),
+            Speaker::Npc(n) => assets.npc(n).map(|n| n.name.clone()).unwrap_or_default(),
+            Speaker::Fighter(n) => assets.fighter_name(n),
+            Speaker::Monster(n) => assets.monster_name(n),
+        }
+    }
+
     /// What somebody says, with their name and pictures.
-    fn line(&self, said: &(i32, String)) -> VarDictionary {
+    fn line(&self, said: &(Speaker, String)) -> VarDictionary {
         let (who, text) = said;
-        let npc = self.assets.as_ref().and_then(|a| a.npc(*who));
-        let you = self.me().map_or("", |f| f.card.name.as_str());
-        let name = npc.as_ref().map_or(you, |n| n.name.as_str());
+        let npc = self.assets.as_ref().and_then(|a| if let Speaker::Npc(n) = who { a.npc(*n) } else { None });
         let face = self.icon(npc.as_ref().and_then(|n| n.big_face.as_ref()));
-        let portrait = self.portrait(if npc.is_some() { *who } else { 0 });
+        let portrait = self.portrait(*who);
         vdict! {
-            "name" => &GString::from(name), "face" => &face, "text" => &GString::from(text), "portrait" => &portrait,
+            "name" => &GString::from(&self.name_of(*who)), "face" => &face, "text" => &GString::from(text), "portrait" => &portrait,
         }
     }
 
@@ -2316,7 +2353,7 @@ impl DfoGame {
         let fits = |d: &&dfo_data::Dialog| {
             !d.tired && (d.levels.0..=d.levels.1).contains(&level) && d.quests.iter().all(|q| self.quests.done.contains(q))
         };
-        let line = |said: &(i32, String)| self.line(said);
+        let line = |said: &(Speaker, String)| self.line(said);
         let dialogs: VarArray = p
             .npc
             .dialogs
@@ -2335,7 +2372,7 @@ impl DfoGame {
             "speeches" => &speeches, "shops" => &shops, "roles" => &roles_of(&p.npc),
             "small_face" => &self.icon(p.npc.small_face.as_ref()), "face" => &face,
             "tiny_face" => &self.icon(p.npc.tiny_face.as_ref()),
-            "portrait" => &self.portrait(p.index),
+            "portrait" => &self.portrait(Speaker::Npc(p.index)),
             "greeting" => &GString::from(&p.npc.greeting), "dialogs" => &dialogs,
             "voice" => &GString::from(p.npc.voice.first().map_or("", |v| v.as_str())),
             "screen_at" => screen_at, "height" => height,

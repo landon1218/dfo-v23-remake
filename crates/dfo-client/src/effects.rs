@@ -229,6 +229,11 @@ impl Effects {
         self.shots.retain(|s| s.on != Some(host) || !s.tie.as_ref().is_some_and(same));
     }
 
+    /// Take off all that stay, since whoever wore them has fallen apart.
+    pub fn strip(&mut self, host: Id) {
+        self.shots.retain(|s| s.on != Some(host) || !s.tie.as_ref().is_some_and(|t| t.stay));
+    }
+
     pub fn flash(&mut self, flash: [f32; 7], clock: f64) {
         self.flashes.push(Flash(flash, clock));
     }

@@ -158,6 +158,8 @@ pub struct Fighter {
     pub lines: Vec<Line>,
     /// How much of a skill's own cooldown there is.
     pub cooldowns: Vec<(u16, f32)>,
+    /// Which level some skills have while it is itself between two levels: skill, its level, from, to.
+    pub levels: Vec<[u32; 4]>,
     /// Objects that its skills do not leave behind.
     pub withholds: Vec<i32>,
     /// Others it always counts as its party, by their number there.
@@ -470,6 +472,7 @@ impl Fighter {
             keys,
             lines: lines(content, &s),
             cooldowns: pairs("skill correction").into_iter().map(|(skill, n)| (skill as u16, n as f32)).collect(),
+            levels: numbers("custom skill level").chunks_exact(4).map(|n| [0, 1, 2, 3].map(|i| n[i].max(0.0) as u32)).collect(),
             withholds: numbers("limit passiveobject").into_iter().map(|n| n as i32).collect(),
             party: pairs("party member").into_iter().map(|(n, who)| (n as i32, who as i32)).collect(),
             points: s.i64("appearance point").unwrap_or(0).max(0) as u32,

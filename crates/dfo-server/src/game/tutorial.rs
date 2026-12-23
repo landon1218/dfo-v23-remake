@@ -30,8 +30,11 @@ impl Game {
             turned: BTreeMap::new(),
             duel: None,
             hell: None,
+            plan: super::layout::Plan::default(),
+            said: Default::default(),
         };
         self.runs.insert(run, new);
+        self.plan(run);
         if let Err(e) = self.open_cell(run, start) {
             self.tidy(Where::Run(run, start));
             return Err(e);

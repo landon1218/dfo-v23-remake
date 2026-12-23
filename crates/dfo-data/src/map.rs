@@ -1,6 +1,7 @@
-use crate::{Content, name, resolve, tag_name};
+use crate::{Content, Maze, name, resolve, tag_name};
 use anyhow::Result;
 use dfo_formats::{Token, normalize_path};
+use std::collections::BTreeMap;
 
 /// A tile is a strip of 14 columns of walkability cells.
 pub const TILE_COLUMNS: usize = 14;
@@ -167,6 +168,8 @@ pub struct Map {
     pub sounds: Vec<String>,
     pub props: Vec<Prop>,
     pub monsters: Vec<MapMonster>,
+    /// `[monster condition]`: where one of those stands who guard the way to the boss, in a run that puts one here.
+    pub guards: Vec<MapMonster>,
     pub fighters: Vec<MapFighter>,
     /// In a tower: how many `[appearance point]`s whoever turns up here may have together, and where they stand: the
     /// middle of a place and how far from it.
@@ -201,6 +204,24 @@ fn xyz(v: &[f32]) -> [f32; 3] {
     [0, 1, 2].map(|i| v.get(i).copied().unwrap_or(0.0))
 }
 
+fn monsters(body: &[Token]) -> Vec<MapMonster> {
+    let head = |t: &[Token]| {
+        t.len() >= 10 && t[..8].iter().all(|v| v.as_f64().is_some()) && t[8..10].iter().all(|v| v.as_str().is_some())
+    };
+    let read = |r: &&[Token]| {
+        let v = numbers(&r[..8]);
+        MapMonster {
+            index: v[0] as i32,
+            relative_level: v[1] != 0.0,
+            level: v[2] as i32,
+            pos: xyz(&v[3..]),
+            count: name(&r[8]).unwrap_or_default(),
+            rank: name(&r[9]).unwrap_or_default(),
+        }
+    };
+    rows(body, head).iter().map(read).collect()
+}
+
 const PEOPLE: &str = "remake/people.etc";
 
 impl Map {
@@ -212,11 +233,6 @@ impl Map {
         };
         let backgrounds = rows(block("background animation"), |t| is_file(&t[0]));
         let props = rows(block("animation"), |t| is_file(&t[0]));
-        let monsters = rows(block("monster"), |t| {
-            t.len() >= 10
-                && t[..8].iter().all(|v| v.as_f64().is_some())
-                && t[8..10].iter().all(|v| v.as_str().is_some())
-        });
         let mut npcs = rows(block("npc"), |t| t.len() >= 4 && t[0].as_i64().is_some() && t[1].as_str().is_some());
         // People the original has, but puts nowhere.
         let ours = content.exists(PEOPLE).then(|| content.script(PEOPLE)).transpose()?;
@@ -251,20 +267,8 @@ impl Map {
                     Some(Prop { ani: resolve(file, r[0].as_str()?), layer, pos: xyz(&numbers(&r[2..])) })
                 })
                 .collect(),
-            monsters: monsters
-                .iter()
-                .map(|r| {
-                    let v = numbers(&r[..8]);
-                    MapMonster {
-                        index: v[0] as i32,
-                        relative_level: v[1] != 0.0,
-                        level: v[2] as i32,
-                        pos: xyz(&v[3..]),
-                        count: name(&r[8]).unwrap_or_default(),
-                        rank: name(&r[9]).unwrap_or_default(),
-                    }
-                })
-                .collect(),
+            monsters: monsters(block("monster")),
+            guards: monsters(block("monster condition")),
             fighters: rows(block("ai character"), |t| {
                 t.len() >= 6 && t[..4].iter().all(|v| v.as_f64().is_some()) && t[4..6].iter().all(|v| v.as_str().is_some())
             })
@@ -320,29 +324,49 @@ impl Map {
 
 /// Which rooms a dungeon is built from.
 #[derive(Debug, Clone, Default)]
-pub struct MapIndex(Vec<(i32, bool, u8, String)>);
+pub struct MapIndex {
+    /// Dungeon, whether it is for a boss, doors, file.
+    fits: Vec<(i32, bool, u8, String)>,
+    /// By number: whether it is for a boss, and the file.
+    numbers: BTreeMap<i32, (bool, String)>,
+}
 
 impl MapIndex {
     /// Reads every listed map, which takes a moment, so keep the result.
     pub fn load(content: &Content) -> Result<Self> {
-        let mut rooms = Vec::new();
-        for path in content.list("map/map.usa.lst")?.into_values().filter(|p| content.exists(p)) {
+        let (mut fits, mut numbers) = (Vec::new(), BTreeMap::new());
+        for (number, path) in content.list("map/map.usa.lst")?.into_iter().filter(|(_, p)| content.exists(p)) {
             let map = Map::load(content, &path)?;
+            let boss = map.kind == "boss";
             if let Some(doors) = map.doors {
-                rooms.extend(map.dungeons.iter().map(|&d| (d, map.kind == "boss", doors, path.clone())));
+                fits.extend(map.dungeons.iter().map(|&d| (d, boss, doors, path.clone())));
             }
+            numbers.insert(number, (boss, path));
         }
-        Ok(Self(rooms))
+        Ok(Self { fits, numbers })
     }
 
     /// Every map that fits a cell, best matches only: a boss cell takes ordinary
     /// rooms when the dungeon has no boss room of that shape, and the reverse.
     pub fn rooms(&self, dungeon: i32, doors: u8, boss: bool) -> Vec<&str> {
         let find = |boss: bool| -> Vec<&str> {
-            let fits = self.0.iter().filter(|r| (r.0, r.1, r.2) == (dungeon, boss, doors));
+            let fits = self.fits.iter().filter(|r| (r.0, r.1, r.2) == (dungeon, boss, doors));
             fits.map(|r| r.3.as_str()).collect()
         };
         let exact = find(boss);
         if exact.is_empty() { find(!boss) } else { exact }
+    }
+
+    /// Every map there may be at a place of a maze: those it asks for, or else whichever fit.
+    pub fn at(&self, dungeon: i32, maze: &Maze, cell: [usize; 2], boss: bool) -> Vec<&str> {
+        let file = |n: &i32| self.numbers.get(n);
+        let named: Vec<&str> = maze.wants(cell, boss).iter().filter_map(file).map(|(_, f)| f.as_str()).collect();
+        if !named.is_empty() {
+            return named;
+        }
+        // Where the boss can be, they mostly say which rooms there are when it is not; a few name its own there too.
+        let own = maze.wants(cell, false).iter().filter_map(file).filter(|(of_boss, _)| boss && *of_boss);
+        let own: Vec<&str> = own.map(|(_, f)| f.as_str()).collect();
+        if own.is_empty() { self.rooms(dungeon, maze.door(cell[0], cell[1]), boss) } else { own }
     }
 }

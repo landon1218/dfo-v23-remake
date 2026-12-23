@@ -7,7 +7,7 @@ fn start(me) {
 }
 
 fn tick(me) {
-    if this.bouncing == true && me.finished { this.bouncing = false; me.play("rest"); }
+    if this.bouncing == true && me.finished { this.bouncing = false; me.play("stand"); }
     // Where it cannot go on it turns around.
     if me.shift(this.way * 4, 0) { me.shift(-this.way * 4, 0); return; }
     this.way = -this.way;

@@ -44,25 +44,58 @@ pub struct Dialog {
     pub tired: bool,
     /// Only with those who have done these quests.
     pub quests: Vec<i32>,
-    /// Who says what: people's numbers.
-    pub lines: Vec<(i32, String)>,
+    /// Who says what.
+    pub lines: Vec<(Speaker, String)>,
 }
 
-/// `<npc::2>` stands before whatever this person says.
-pub(crate) fn who_says(words: &str, own: i32) -> Vec<(i32, String)> {
-    let mut lines: Vec<(i32, String)> = Vec::new();
-    for (i, part) in words.replace("<npc::", "<npc:").split("<npc:").enumerate() {
-        let found = part.split_once('>').filter(|_| i > 0).and_then(|(n, rest)| Some((n.trim().parse().ok()?, rest)));
-        let (who, said): (i32, &str) = found.unwrap_or((own, part));
+/// Whoever says something, by their number in the lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Speaker {
+    /// The player.
+    You,
+    Npc(i32),
+    /// Someone who fights like a player.
+    Fighter(i32),
+    Monster(i32),
+}
+
+impl Speaker {
+    /// What stands between the brackets of `<npc::2>`; person 0 is the player.
+    fn read(tag: &str) -> Option<Self> {
+        let (kind, number) = tag.split_once(':')?;
+        let number = number.trim_start_matches(':').trim().parse().ok()?;
+        match kind.trim() {
+            "npc" if number == 0 => Some(Self::You),
+            "npc" => Some(Self::Npc(number)),
+            "apc" => Some(Self::Fighter(number)),
+            "monster" => Some(Self::Monster(number)),
+            _ => None,
+        }
+    }
+}
+
+/// `<npc::2>`, `<apc::410>` or `<monster::3000>` stands before whatever they say, and `own` says the rest.
+pub fn who_says(words: &str, own: Speaker) -> Vec<(Speaker, String)> {
+    let mut lines = Vec::new();
+    let mut say = |who: Speaker, said: &str| {
         if !said.trim().is_empty() {
             lines.push((who, said.trim().to_owned()));
         }
+    };
+    let (mut who, mut from, mut at) = (own, 0, 0);
+    while let Some(open) = words[at..].find('<').map(|i| at + i) {
+        at = open + 1;
+        let Some(close) = words[at..].find('>').map(|i| at + i) else { break };
+        let Some(next) = Speaker::read(&words[at..close]) else { continue };
+        say(who, &words[from..open]);
+        (who, from, at) = (next, close + 1, close + 1);
     }
+    say(who, &words[from..]);
     lines
 }
 
 impl Dialog {
-    fn read(tokens: &[Token], own: i32, text: &dyn Fn(Option<&Token>) -> String) -> Option<Self> {
+    fn read(tokens: &[Token], own: Speaker, text: &dyn Fn(Option<&Token>) -> String) -> Option<Self> {
         let number = |i: usize| tokens.get(i).and_then(Token::as_i64).map(|v| v as i32);
         let at = tokens.iter().position(|t| t.as_i64().is_none())?;
         let words = text(tokens.get(at));
@@ -106,7 +139,7 @@ impl Npc {
             roles: roles.windows(2).filter_map(|w| Some((name(&w[0])?, w[1].as_i64()? as i32))).collect(),
             speeches: s.blocks("speech").filter_map(speech).collect(),
             greeting: content.tag_text(&s, "quest speech"),
-            dialogs: s.blocks("dialog").filter_map(|t| Dialog::read(t, index, &text)).collect(),
+            dialogs: s.blocks("dialog").filter_map(|t| Dialog::read(t, Speaker::Npc(index), &text)).collect(),
         })
     }
 }
@@ -161,6 +194,8 @@ pub struct Object {
     pub files: Vec<Option<String>>,
     pub numbers: Vec<i32>,
     pub wear: Option<Wear>,
+    /// A trap or the like, which the original has code for.
+    pub coded: bool,
 }
 
 /// How a thing that stands on a map wears down as it is struck, such as a barrel or a stone pillar.
@@ -196,6 +231,11 @@ impl Wear {
     fn read(s: &Script, file: &str) -> Option<Self> {
         let file_name = file.to_lowercase();
         let trap = file_name.contains("mapobject/trap/");
+        // The numbers of these mean something else.
+        const OTHERS: [&str; 6] = ["rollingstone", "cryplant", "vehemoswen", "vehemosdigestive", "bellforzealots", "/swamp/"];
+        if trap && OTHERS.iter().any(|o| file_name.contains(o)) {
+            return None;
+        }
         if !trap && !file_name.contains("mapobject/breakableobject/") {
             return None;
         }
@@ -215,6 +255,10 @@ impl Wear {
             // Its health is all it says; the second of its other motions is how it bursts.
             let remains = paths(s, file, "etc motion").into_iter().nth(1).flatten();
             return Some(Self { hp: numbers.first()?.max(1.0), remains, ..plain });
+        }
+        if let (true, Some(&hp)) = (file_name.contains("goblinbunker"), numbers.get(7)) {
+            // It is damaged first and then gone. How strong it is between the least and the most, its program says.
+            return Some(Self { stages: [2, 2], hp, sounds: sounds(s), ..plain });
         }
         let &[first, last, crumbles, x, y, z, hp, ..] = numbers.as_slice() else { return None };
         if let (true, &[hp, broken, ..]) = (file_name.contains("dragonhead"), &numbers[7.min(numbers.len())..]) {
@@ -291,7 +335,7 @@ impl Object {
     pub fn is_scenery(&self) -> bool {
         let acts = self.action.is_some() || self.last_action.is_some() || self.etc_actions.iter().any(Option::is_some);
         let touches = self.attack.is_some() || self.hp_max.is_some() || self.wear.is_some() || self.pass != Pass::All;
-        !acts && !touches && self.ends.is_empty() && self.homing.is_none()
+        !self.coded && !acts && !touches && self.ends.is_empty() && self.homing.is_none()
     }
 
     pub fn load(content: &Content, file: &str) -> Result<Self> {
@@ -313,6 +357,18 @@ impl Object {
             let when = w[0].as_str()?.strip_prefix('[')?.strip_suffix(']')?;
             Some((when.to_owned(), w[1].as_str().filter(|t| !t.is_empty())?.to_owned()))
         });
+        // Rocks of eight sizes are only in the texts of their file, by their whole paths.
+        let (mut motions, files) = (paths(&s, file, "etc motion"), paths(&s, file, "string data"));
+        let sizes = motions.is_empty() && files.iter().all(|f| f.as_ref().is_some_and(|f| f.ends_with(".ani")));
+        if let (true, Some(words)) = (sizes, s.block("string data")) {
+            motions = words.iter().filter_map(Token::as_str).map(|w| Some(crate::normalize_path(w.trim()))).collect();
+        }
+        let numbers: Vec<i32> = s.numbers("int data").unwrap_or_default().iter().map(|&n| n as i32).collect();
+        let place = file.to_lowercase();
+        let coded = place.contains("mapobject/") && !numbers.is_empty() && {
+            let flower = place.ends_with("/darkflower.obj") || place.ends_with("/seagrass.obj");
+            place.contains("/trap/") || flower
+        };
         let (ends, becomes) = endings(s.block("object destroy condition").unwrap_or_default());
         Ok(Self {
             name: content.tag_text(&s, "name"),
@@ -329,7 +385,7 @@ impl Object {
             // Written in percent, unlike a gun's (code 004e9030).
             piercing: number("piercing power").unwrap_or(0.0) * 10.0,
             ani: ani.or_else(|| path(&s, file, "basic motion")),
-            etc_anis: paths(&s, file, "etc motion"),
+            etc_anis: motions,
             action,
             etc_actions: paths(&s, file, "etc action").into_iter().map(|f| act(f?)).collect(),
             last_action: one("last action"),
@@ -349,9 +405,10 @@ impl Object {
             falls: number("under gravity") == Some(1.0),
             destroy_particle: path(&s, file, "destroy particle"),
             sounds: sounds.collect(),
-            files: paths(&s, file, "string data"),
-            numbers: s.numbers("int data").unwrap_or_default().iter().map(|&n| n as i32).collect(),
+            files,
+            numbers,
             wear: Wear::read(&s, file),
+            coded,
         })
     }
 }

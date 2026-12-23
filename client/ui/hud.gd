@@ -187,6 +187,7 @@ func _ready() -> void:
 	game.sheet_changed.connect(show_sheet)
 	game.gate.connect(choose_dungeon)
 	game.cleared.connect(show_result)
+	game.overheard.connect(talk.overhear)
 	game.notice.connect(func(text): chat.add(text, Art.GOLD))
 	game.refused.connect(func(text): chat.add(text, Art.BAD))
 	game.said.connect(func(from, text): chat.add("%s: %s" % [from, text]))
@@ -714,7 +715,7 @@ func busy() -> bool:
 	return (
 		typing_anywhere()
 		or asking()
-		or talk.visible
+		or (talk.visible and not talk.in_passing)
 		or npc_menu.visible
 		or shop.visible
 		or trade.visible

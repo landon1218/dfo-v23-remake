@@ -6,6 +6,7 @@ pub mod ai;
 pub mod body;
 pub mod code;
 pub mod commands;
+pub mod doors;
 pub mod fighters;
 mod gear;
 pub mod guns;
@@ -24,6 +25,7 @@ pub use body::{
 };
 pub use code::{Cast, Learned, Pace, Program, Programs, Skills};
 pub use commands::{Strokes, Trigger};
+pub use doors::{DOOR_REACH, doorsteps};
 pub use fighters::Role;
 pub use guns::{GunKit, GunStep};
 pub use items::THROWING;

@@ -490,6 +490,24 @@ fn what_was_in_big_things_can_be_reached() {
     }
 }
 
+/// The same at the near edge of a room, where nobody can stand in front of it.
+#[test]
+fn what_falls_at_the_edge_can_be_reached() {
+    let mut r = room();
+    let deep = (0..1000).map(|y| y as f32).filter(|y| r.ground.fits([600.0, *y], [20.0, 5.0], false)).last().unwrap();
+    let at = [600.0, deep];
+    r.place(227, 1, [at[0], at[1], 0.0]).unwrap();
+    let id = *r.actors.keys().last().unwrap();
+    let lies = r.lands(r.beside(id, at), [30.0, 15.0]);
+    r.add(Actor::new(1, 0, slayer(1), [600.0, deep - 100.0, 0.0]));
+    r.actors.get_mut(&1).unwrap().control = Control { y: 1, ..Control::default() };
+    run(&mut r, 3000.0, |_| {});
+    let me = r.actors[&1].pos;
+    assert!((me[1] - lies[1]).abs() < 25.0, "{me:?}, and it lies at {lies:?}");
+    // On open ground it stays where it fell.
+    assert_eq!(r.lands([600.0, deep - 100.0], [30.0, 15.0]), [600.0, deep - 100.0]);
+}
+
 /// Whoever touches the fairy out of a barrel is healed, once.
 #[test]
 fn fairies_heal_who_touches_them() {

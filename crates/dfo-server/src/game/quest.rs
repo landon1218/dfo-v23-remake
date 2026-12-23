@@ -1,7 +1,11 @@
 //! Quests: having them, what counts towards them, and what they bring.
 
-use super::{Conn, Game, Run, Where, services::Source, trade::today};
-use crate::db::Save;
+use super::{
+    Conn, Game, Run, Where,
+    services::{Source, now},
+    trade::{VICTORY_POINTS, today},
+};
+use crate::db::{Post, Save};
 use anyhow::{Context, Result, ensure};
 use dfo_data::{Content, Feat, Find, Goal, Grade, List, Quest, Reward, Tab, Target, quest_list};
 use dfo_protocol::{Item, Loot, QuestBook, QuestState, Score, ToClient, places};
@@ -14,6 +18,8 @@ const MOST_QUESTS: usize = 10;
 /// Quests that can be done in this version: some lead to places or things that are not in it.
 pub(super) fn load(content: &Content, dungeons: &[i32], exists: impl Fn(i32) -> bool) -> Result<BTreeMap<i32, Arc<Quest>>> {
     let mut quests = BTreeMap::new();
+    let maps = content.list("map/map.usa.lst")?;
+    let room = |map: i32| maps.get(&map).is_some_and(|p| content.exists(p));
     for (index, path) in quest_list(content)? {
         let quest = match Quest::load(content, &path) {
             Ok(quest) => quest,
@@ -22,14 +28,7 @@ pub(super) fn load(content: &Content, dungeons: &[i32], exists: impl Fn(i32) -> 
                 continue;
             }
         };
-        let there = |dungeon: &Option<i32>| dungeon.is_none_or(|d| dungeons.contains(&d));
-        let possible = match &quest.goal {
-            Goal::Bring(things) => things.iter().all(|(item, _)| *item == 0 || exists(*item)),
-            Goal::Clear { dungeon, .. } => there(dungeon),
-            Goal::Hunt(prey) => prey.iter().all(|p| there(&p.dungeon)),
-            Goal::Room { .. } | Goal::Meet(_) | Goal::Rank(_) => true,
-        };
-        if possible {
+        if quest.possible(|d| dungeons.contains(&d), &exists, room) {
             quests.insert(index, Arc::new(quest));
         }
     }
@@ -40,7 +39,8 @@ pub(super) fn load(content: &Content, dungeons: &[i32], exists: impl Fn(i32) -> 
 pub(super) fn rooms(quests: &BTreeMap<i32, Arc<Quest>>, maps: &List) -> BTreeMap<i32, String> {
     let goal = |q: &Quest| if let Goal::Room { map, .. } = q.goal { Some(map) } else { None };
     let wanted = quests.values().flat_map(|q| [goal(q), q.apparition.map(|a| a.map)]).flatten();
-    wanted.filter_map(|map| Some((map, maps.get(&map)?.clone()))).collect()
+    let spoken_in = quests.values().flat_map(|q| q.said.iter().map(|s| s.map));
+    wanted.chain(spoken_in).filter_map(|map| Some((map, maps.get(&map)?.clone()))).collect()
 }
 
 /// Dungeons and the quests that reveal them, without quests nobody can have: a
@@ -193,10 +193,10 @@ impl Game {
         if let Goal::Bring(things) = &q.goal {
             for &(item, count) in things {
                 let save = &mut self.playing_mut(conn)?.save;
-                if item == 0 {
-                    save.gold -= i64::from(count);
-                } else {
-                    save.bag.spend(item, count);
+                match item {
+                    0 => save.gold -= i64::from(count),
+                    VICTORY_POINTS => save.medals = save.medals.saturating_sub(count),
+                    _ => _ = save.bag.spend(item, count),
                 }
             }
         }
@@ -213,6 +213,9 @@ impl Game {
             play.save.quest_days.insert(index, today());
         }
         self.take_quest_items(conn, &q)?;
+        if q.letter.as_ref().is_some_and(|l| l.after) {
+            self.quest_letter(conn, &q);
+        }
 
         let mut class_changed = false;
         match &q.reward {
@@ -389,12 +392,59 @@ impl Game {
         }
     }
 
+    /// What there is to say on coming into a room, or once it is won, to those on a quest. Everyone
+    /// hears it once in a run.
+    pub(super) fn quest_says(&mut self, at: Where, run: u32, won: bool, to: Option<Conn>) {
+        let Some(map) = self.scenes.get(&at).map(|s| s.map_path.clone()) else { return };
+        for (id, conn, quest, q) in self.quests_at(at) {
+            if to.is_some_and(|c| c != conn) {
+                continue;
+            }
+            for (i, said) in q.said.iter().enumerate() {
+                let Some(r) = self.runs.get_mut(&run) else { return };
+                if said.won == won
+                    && r.difficulty >= said.difficulty
+                    && self.quest_rooms.get(&said.map) == Some(&map)
+                    && r.said.insert((id, quest, i))
+                {
+                    self.send(conn, &ToClient::QuestSays { quest, said: i as u8 });
+                }
+            }
+        }
+    }
+
+    /// Letters that come on reaching a level.
+    pub(super) fn level_letters(&mut self, conn: Conn, level: u32) {
+        let due = |q: &&Arc<Quest>| q.levels.0 == level && q.letter.as_ref().is_some_and(|l| !l.after);
+        for q in self.quests.values().filter(due).cloned().collect::<Vec<_>>() {
+            self.quest_letter(conn, &q);
+        }
+    }
+
+    /// The first thing goes with the letter itself, and one more letter brings each other one.
+    fn quest_letter(&self, conn: Conn, q: &Quest) {
+        let (Some(letter), Ok(play)) = (&q.letter, self.playing(conn)) else { return };
+        let gold = letter.items.iter().filter(|(item, _)| *item == 0).map(|(_, n)| i64::from(*n)).sum();
+        let mut things = letter.items.iter().filter(|(item, _)| *item != 0 && self.store.get(*item).is_ok());
+        let first = things.next().map(|(item, count)| Item::new(*item, *count));
+        let post = |gold, item| Post { from: letter.title.clone(), text: letter.text.trim().to_owned(), gold, item };
+        let rest = things.map(|(item, count)| post(0, Some(Item::new(*item, *count))));
+        for post in std::iter::once(post(gold, first)).chain(rest) {
+            if let Err(e) = self.db.post(play.character, &post, now()) {
+                eprintln!("letter: {e:#}");
+            }
+        }
+        self.notice(conn, format!("You have mail: {}", letter.title));
+        if let Err(e) = self.read_mail(conn) {
+            eprintln!("letter: {e:#}");
+        }
+    }
+
     /// Whether a fighter on the players' side got through. Enemies are beaten when their room is.
     fn stands(&self, at: Where, who: i32) -> bool {
         let Some(scene) = self.scenes.get(&at) else { return false };
-        let friend = scene.map.fighters.iter().any(|f| f.index == who && f.friend);
         let same = |a: &Actor| a.alive() && a.team == CHARACTERS && a.body.role.as_ref().is_some_and(|r| r.index == who);
-        !friend || scene.room.actors.values().any(same)
+        scene.room.actors.values().any(same)
     }
 
     /// The boss is down.

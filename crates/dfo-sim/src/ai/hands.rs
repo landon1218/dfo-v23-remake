@@ -333,7 +333,7 @@ impl Room {
             mind.move_ms = habits.move_think_ms.max(16.0);
             let v = View { me, target: me.target.and_then(|t| self.actors.get(&t)), all: &self.actors };
             if let Some(goal) = mind.goal(&v, habits, &self.ground, &mut self.rng) {
-                mind.path = self.ground.path([me.pos[0], me.pos[1]], goal, me.reach, me.airborne());
+                mind.path = self.way_for(me, goal);
             }
         }
         let control = mind.walk(me);

@@ -97,8 +97,12 @@ impl Library {
             Some(info.most(who.grow_type, level).max(u32::from(level >= info.required_level)).min(255) as u8)
         };
         let known = who.skills.iter().chain(&who.quick);
-        let known: BTreeMap<u16, u8> =
-            known.map(|&(skill, n)| (skill, if n == 0 { best(skill).unwrap_or(0) } else { n })).collect();
+        let set = |skill: u16| {
+            let row = who.levels.iter().find(|[s, _, from, to]| *s == skill.into() && (*from..=*to).contains(&level))?;
+            Some(row[1].min(255) as u8)
+        };
+        let of = |skill: u16, n: u8| set(skill).unwrap_or_else(|| if n == 0 { best(skill).unwrap_or(0) } else { n });
+        let known: BTreeMap<u16, u8> = known.map(|&(skill, n)| (skill, of(skill, n))).collect();
         let skills = Arc::new(self.learn_with(&body.name, &known, &body.gear)?);
         let item = |(item, n): &(i32, u32)| match self.thing(*item)? {
             Goods::Stackable(s) => Some((s, *n)),

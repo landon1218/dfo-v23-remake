@@ -25,9 +25,10 @@ N minimap, P party, L friends, J guild, Ctrl names of what lies on the ground, E
 
 ## How far it is
 Working: accounts, standalone server & multiplayer (shared towns, parties up to 4 players, co-op dungeons, party chat, online player & party browser), all six classes' basic fighting, the towns, dungeons with the original's
-monsters, scoring, reward cards, shops, items, equipment, reinforcing, the safe, mail, trade and about 1,000 quests; the
-tutorial, creatures, avatars and the cash shop, guilds, duels, the Tower of Illusion and Hell Mode. A few dungeons have been
-tested from start to end; the others load, and every room can be walked through, but nobody has played them all.
+monsters, scoring, reward cards, shops, items, equipment, reinforcing, the safe, mail, trade and about 800 quests; the
+tutorial, creatures, avatars and the cash shop, guilds, duels, the Tower of Illusion and Hell Mode. A bot plays every
+dungeon that one can enter from start to end, with a sword far too sharp for it; how hard they are has not been tried by
+people. How many monsters and traps act was code in the original, so what they do is rebuilt from their pictures and numbers.
 
 All six classes' active skills, passives, passive objects (Slayer, Fighter, Male Gunner, Mage, Priest, and Female Gunner), sub-class advancement/awakening skill grants, character info/status window (`M`), and display resolution settings (800x600 to 1920x1080) are implemented. Not there: duel rooms and tournaments, wars between guilds, and whatever `docs/PARITY.md` lists as not recovered.
 

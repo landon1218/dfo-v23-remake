@@ -49,6 +49,29 @@ fn potions_heal_bit_by_bit() {
     assert!(r.events.contains(&Event::Recovered { id: 1, mana: false, amount }));
 }
 
+/// Whatever the class and the way of throwing, something flies off and one can go on fighting.
+#[test]
+fn everyone_can_throw_everything() {
+    for job in 0..5 {
+        // A stone, a boomerang and a bomb: one for each way of throwing.
+        for (way, index) in [(1, "stone1"), (2, "boomerang1"), (3, "bomber1")] {
+            let index = LIST.iter().find(|(_, path)| path.ends_with(&format!("{index}.stk"))).map(|(i, _)| *i).unwrap();
+            let thing = item(index);
+            assert!(matches!(thing.effects[0].0, Effect::Throw { motion, .. } if motion == way), "{:?}", thing.effects);
+            let mut r = arena(job);
+            assert!(r.use_item(1, &thing.effects));
+            assert_eq!(r.actors[&1].state, State::Skill(THROWING, 0));
+            let mut flew = false;
+            for _ in 0..90 {
+                r.step();
+                flew |= r.actors.len() > 2;
+            }
+            assert!(flew, "class {job} throws nothing with {index}");
+            assert_eq!(r.actors[&1].state, State::Stand, "class {job} with {index}");
+        }
+    }
+}
+
 #[test]
 fn cures_shields_and_speed_do_what_they_say() {
     let mut r = arena(0);

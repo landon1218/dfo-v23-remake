@@ -5,11 +5,13 @@
 //!   dfo-tester skills [class|all] [--only N,M] [--json FILE] [--md FILE]
 //!   dfo-tester parity
 //!   dfo-tester dungeon [class|all]
+//!   dfo-tester quests
 //!   dfo-tester all    [--json FILE] [--md FILE]
 
 mod audit;
 mod dungeon;
 mod parity;
+mod quests;
 mod skills;
 
 use anyhow::{Result, bail};
@@ -86,6 +88,7 @@ fn main() -> Result<()> {
                dfo-tester skills  [class|all] [--only 1,2] [--json out.json] [--md out.md]\n  \
                dfo-tester parity\n  \
                dfo-tester dungeon [class|all]\n  \
+               dfo-tester quests\n  \
                dfo-tester all     [--json out.json] [--md out.md]"
         );
         std::process::exit(2);
@@ -121,6 +124,11 @@ fn main() -> Result<()> {
         "parity" => {
             let ok = parity::run(&env)?;
             if !ok {
+                std::process::exit(1);
+            }
+        }
+        "quests" => {
+            if !quests::run(&env)? {
                 std::process::exit(1);
             }
         }

@@ -10,8 +10,8 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use dfo_data::{
-    Action, Ani, AttackInfo, Box3, Character, Command, Content, DamageType, Deed, Difficulty, Element, EquipLayer,
-    Equipment, Leap, List, Looks, Minds, Monster, Object, Particle, Powers, Skill, TARGETING, Tables, Throw, Voices,
+    Action, Ani, AttackInfo, Box3, Character, Clause, Command, Content, DamageType, Deed, Difficulty, Element, EquipLayer,
+    Equipment, Happening, Leap, List, Looks, Minds, Monster, Object, Particle, Powers, Skill, TARGETING, Tables, Throw, Voices,
     WeaponHit, normalize_job,
 };
 use dfo_formats::{Script, Token};
@@ -252,6 +252,8 @@ pub struct Body {
     /// A monster's or object's `[int data]`, for its program, and the levels its kind can have.
     pub numbers: Vec<i32>,
     pub levels: [u32; 2],
+    /// The files of a monster's or object's `[etc motion]`, which programs also put upon somebody.
+    pub pictures: Vec<Option<String>>,
     /// The kind of weapon in hand, as its class counts them.
     pub weapon: Option<u32>,
     /// What an object does, if that was code.
@@ -453,6 +455,11 @@ impl Library {
                     body.other_attacks.extend(attack.map(|a| (file.clone(), a)));
                 }
             }
+            // An attack that names no blow, but waits for whom it touches (the Invader's leap), touches without harm.
+            let waits = action.triggers.iter().flat_map(|t| &t.clauses).any(|c| matches!(c, Clause::On(Happening::Struck)));
+            if waits && matches!(motion, Motion::Attack(_)) {
+                body.attacks.entry(*motion).or_insert_with(|| Arc::new(AttackInfo::parse(&Default::default())));
+            }
         }
         Ok(())
     }
@@ -607,12 +614,21 @@ impl Library {
             format!("creature/{name}{}", if skill == "overskill" { "_over" } else { "" })
         });
         let stem = performed.as_deref().unwrap_or(stem);
-        let program = [stem, stem.trim_end_matches(|c: char| c.is_ascii_digit())]
+        // Things of the map come in sizes and look several ways: `swamplarge`, `dragonheadsideleft`.
+        let mut names = vec![stem, stem.trim_end_matches(|c: char| c.is_ascii_digit())];
+        if stem.starts_with("passiveobject/mapobject/") {
+            const KINDS: [&str; 9] = ["small", "medium", "large", "left", "right", "rolling", "side", "front", "_"];
+            while let Some(shorter) = names.last().and_then(|n| KINDS.iter().find_map(|k| n.strip_suffix(k))) {
+                names.push(shorter);
+            }
+        }
+        let program = names
             .iter()
             .find_map(|s| self.programs.get(&self.content, &format!("remake/{s}.rhai")));
         let mut body = Body {
             etc_attacks: o.etc_attacks.iter().map(|f| self.attack(f)).collect(),
             numbers: o.numbers.clone(),
+            pictures: o.etc_anis.clone(),
             program,
             name: o.name.clone(),
             sort: Sort::Object,
@@ -700,6 +716,7 @@ impl Library {
             attacks,
             etc_attacks: m.etc_attacks.iter().map(|f| self.attack(f)).collect(),
             numbers: m.numbers.clone(),
+            pictures: m.etc_motions.clone(),
             levels: m.level,
             stats: self.monster_stats(&m, level, hard),
             habits: Some(habits),
@@ -708,7 +725,9 @@ impl Library {
             ..Body::with_clips(clips)
         };
         if let Some([_, falling, _, _, lying]) = m.lie_frames {
-            body.down_frames = [falling, lying];
+            // Some name a frame that the motion does not have.
+            let last = body.clips.get(&Motion::Down).map_or(0, |c| c.frames.len().saturating_sub(1));
+            body.down_frames = [falling, lying].map(|n| n.min(last));
         }
         self.script(&mut body, scripts)?;
         Ok(body)

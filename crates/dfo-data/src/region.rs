@@ -1,6 +1,6 @@
 //! Maps of whole regions with their towns (`region/minimap/*.mm`), and the large portraits of people.
 
-use crate::{Content, name};
+use crate::{Content, name, things::Speaker};
 use anyhow::{Context, Result};
 use dfo_formats::{Script, Token, normalize_path};
 use std::collections::HashMap;
@@ -97,13 +97,21 @@ impl RegionMap {
     }
 }
 
-/// The large portrait of everyone who has one, by number (`etc/dialogwindowimageindex.etc`).
-pub fn portraits(content: &Content) -> HashMap<i32, Picture> {
+/// The large portrait of everyone who has one (`etc/dialogwindowimageindex.etc`). Some fighters
+/// have none of their own there but -2: they look like players.
+pub fn portraits(content: &Content) -> HashMap<Speaker, Picture> {
     let Ok(s) = content.script("etc/dialogwindowimageindex.etc") else { return HashMap::new() };
-    let tokens = s.get("npc image index pair").unwrap_or_default();
-    let Some(file) = tokens.first().and_then(name_of) else { return HashMap::new() };
-    let numbers: Vec<i64> = tokens[1..].iter().filter_map(Token::as_i64).collect();
-    numbers.as_chunks::<2>().0.iter().filter(|p| p[1] >= 0).map(|p| (p[0] as i32, (file.clone(), p[1] as u32))).collect()
+    let mut all = HashMap::new();
+    let kinds: [(&str, fn(i32) -> Speaker); 3] =
+        [("npc", Speaker::Npc), ("apc", Speaker::Fighter), ("monster", Speaker::Monster)];
+    for (kind, who) in kinds {
+        let tokens = s.get(&format!("{kind} image index pair")).unwrap_or_default();
+        let Some(file) = tokens.first().and_then(name_of) else { continue };
+        let numbers: Vec<i64> = tokens[1..].iter().filter_map(Token::as_i64).collect();
+        let drawn = numbers.as_chunks::<2>().0.iter().filter(|p| p[1] >= 0);
+        all.extend(drawn.map(|p| (who(p[0] as i32), (file.clone(), p[1] as u32))));
+    }
+    all
 }
 
 fn name_of(token: &Token) -> Option<String> {

@@ -33,7 +33,7 @@ impl Run {
 impl Game {
     /// Everyone needs an invitation of their own.
     pub(super) fn check_tickets(&self, members: &[Conn], dungeon: &Dungeon) -> Result<()> {
-        let Some((item, count, _)) = dungeon.tower.as_ref().and_then(|t| t.ticket) else { return Ok(()) };
+        let Some((item, count, _)) = dungeon.ticket else { return Ok(()) };
         for &member in members {
             if self.have(member, item) < count {
                 let goods = self.store.get(item)?;
@@ -45,7 +45,7 @@ impl Game {
     }
 
     pub(super) fn take_ticket(&mut self, conn: Conn, dungeon: &Dungeon) {
-        let ticket = dungeon.tower.as_ref().and_then(|t| t.ticket);
+        let ticket = dungeon.ticket;
         if let (Some((item, count, true)), Ok(play)) = (ticket, self.playing_mut(conn)) {
             play.save.bag.spend(item, count);
         }
@@ -168,7 +168,7 @@ impl Game {
             if self.is_tutorial(run) {
                 return true;
             }
-            let tickets = self.dungeons.values().filter_map(|d| d.tower.as_ref()?.ticket);
+            let tickets = self.dungeons.values().filter(|d| d.tower.is_some()).filter_map(|d| d.ticket);
             for (item, ..) in tickets.collect::<BTreeSet<_>>() {
                 if self.rng.percent(INVITATION) && self.store.get(item).is_ok() {
                     self.drop(at, [pos[0], pos[1] + 10.0], Loot::Item(item), None);

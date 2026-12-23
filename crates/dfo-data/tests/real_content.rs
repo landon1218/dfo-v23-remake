@@ -292,7 +292,7 @@ fn people_objects_and_sounds_resolve() {
         let npc = Npc::load(&CONTENT, *index, path).unwrap_or_else(|e| panic!("{path}: {e:#}"));
         for dialog in &npc.dialogs {
             dialogs += 1;
-            speakers += usize::from(dialog.lines.iter().any(|(who, _)| who != index));
+            speakers += usize::from(dialog.lines.iter().any(|(who, _)| *who != Speaker::Npc(*index)));
             assert!(!dialog.lines.is_empty() && dialog.lines.iter().all(|(_, l)| !l.contains("npc:")), "{path}: {dialog:?}");
         }
         drawn += usize::from(npc.ani.is_some_and(|a| CONTENT.exists(&a)));
@@ -462,6 +462,29 @@ fn quests_and_the_story() {
     println!("{} things wrong: {wrong:?}", wrong.len());
     let offered = quests.values().filter(|q| !q.withdrawn && !q.event);
     println!("{} quests offered, {} for creatures", offered.clone().count(), offered.filter(|q| q.creature.is_some()).count());
+
+    // What is said on the way, and letters.
+    let told: Vec<(&i32, &Said)> = quests.iter().flat_map(|(n, q)| q.said.iter().map(move |s| (n, s))).collect();
+    assert_eq!((told.len(), told.iter().filter(|(_, s)| s.won).count()), (21, 3));
+    let unknown: Vec<_> = told.iter().filter(|(_, s)| !maps.contains_key(&s.map)).map(|(n, _)| **n).collect();
+    assert!(unknown.is_empty() || unknown == [4358], "{unknown:?}");
+    let bwanga = &quests[&4007];
+    assert_eq!((bwanga.said[0].map, bwanga.said[0].difficulty), (16019, 2));
+    assert_eq!(bwanga.said[0].lines[0].0, Speaker::Monster(61806));
+    let back = dfo_data::who_says(&bwanga.thanks, Speaker::Npc(bwanga.taker));
+    assert_eq!(back.iter().map(|(who, _)| *who).collect::<Vec<_>>(), [Speaker::Npc(40), Speaker::Monster(61806)]);
+    let letters: Vec<(i32, bool)> = quests.iter().filter_map(|(n, q)| Some((*n, q.letter.as_ref()?.after))).collect();
+    assert_eq!(letters, [(3127, false), (3128, false), (3129, false), (3912, true), (3917, true), (4106, true)]);
+    assert_eq!(quests[&3912].letter.as_ref().unwrap().items, [(4326, 1)]);
+    assert!(quests[&1007].suits("gunner", 0, 2) && quests[&1007].suits("at gunner", 0, 2) && !quests[&1007].suits("mage", 0, 2));
+    assert_eq!((quests[&4601].missing, quests[&3710].labels.len()), (Some(10), 1));
+    // Nobody's words are left with their mark in them.
+    for (n, q) in &quests {
+        for words in [&q.offer, &q.thanks] {
+            let lines = dfo_data::who_says(words, Speaker::You);
+            assert!(lines.iter().all(|(_, l)| !l.contains("::")), "{n}: {lines:?}");
+        }
+    }
 
     let q = &quests[&7];
     assert_eq!((&q.after, q.giver, q.levels.0), (&vec![vec![6], vec![114]], 2, 12));

@@ -118,7 +118,7 @@ impl Actor {
         Status::ALL.iter().filter(|(s, _)| bad(s) && self.has(*s)).count()
     }
 
-    pub(crate) fn suffers(&self, name: &str) -> bool {
+    pub fn suffers(&self, name: &str) -> bool {
         Status::named(name).is_some_and(|s| self.has(s))
     }
 

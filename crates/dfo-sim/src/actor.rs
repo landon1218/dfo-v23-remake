@@ -265,6 +265,8 @@ pub struct Actor {
     pub(crate) blows: u32,
     /// Still there, but no longer in the way.
     pub(crate) let_by: bool,
+    /// Its last wound was a bloody one.
+    pub(crate) bled: bool,
     pub(crate) swing: Option<Swing>,
     frame_ms: f32,
     /// Counts down in states that last a set time.
@@ -382,6 +384,7 @@ impl Actor {
             worn: 0,
             blows: 0,
             let_by: false,
+            bled: false,
             bounced: false,
             finished: false,
             queue: VecDeque::new(),
@@ -609,6 +612,16 @@ impl Actor {
         }
     }
 
+    /// Somebody has got hold of them.
+    pub fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Names of what changes them for a while.
+    pub fn changes(&self) -> impl Iterator<Item = &str> {
+        self.named.keys().map(String::as_str)
+    }
+
     /// True if attack was just pressed or is being held down by a player (authentic DFO hold-X combo).
     pub(crate) fn wants_attack(&mut self) -> bool {
         if self.take_press(|p| p == Press::Attack).is_some() {
@@ -763,7 +776,7 @@ impl Actor {
             }
             // Programs decide for themselves what comes next.
             State::Skill(..) if self.cast.is_some() => {}
-            State::Skill(_, step) if self.finished => {
+            State::Skill(_, step) if self.finished || (self.clip().looped && self.act.is_some() && self.timer_ms <= 0.0) => {
                 let act = self.act.clone();
                 match act.filter(|a| a.steps.len() > step as usize + 1) {
                     Some(act) => self.begin_step(act, step + 1),
@@ -832,7 +845,12 @@ impl Actor {
         if self.sort() == Sort::Player && self.has(Status::Confuse) {
             (x, y) = (-x, -y);
         }
-        if x == 0 && y == 0 {
+        // Those that cannot walk, such as flowers and seal stones, have no picture for it, and without one nothing hits.
+        let rooted = !self.body.clips.contains_key(&Motion::Move);
+        if x == 0 && y == 0 || rooted {
+            if rooted && !self.control.backwards {
+                self.turn();
+            }
             if self.state != State::Stand {
                 self.stand();
             }
@@ -976,6 +994,8 @@ impl Actor {
         let Some(step) = act.steps.get(n as usize).cloned() else { return self.stand() };
         self.act = Some(act.clone());
         self.set(State::Skill(act.skill, n), step.motion);
+        // Fighters throw bombs with a picture that goes round and round. That once around is enough is a guess.
+        self.timer_ms = self.clip().frames.iter().map(|f| f.ms).sum::<f32>() / self.rate().max(0.1);
         self.swing = None;
         self.launch = step.launch;
     }
@@ -1024,7 +1044,7 @@ impl Actor {
         }
         let gravity = self.fall_speed.unwrap_or(match self.body.object.as_ref() {
             Some(o) if !o.falls => 0.0,
-            _ => GRAVITY,
+            _ => GRAVITY * (1.0 - self.stats.lightness * 0.01).max(0.1),
         });
         self.pos[2] += self.vel[2] * dt - 0.5 * gravity * dt * dt;
         self.vel[2] -= gravity * dt;

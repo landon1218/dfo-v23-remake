@@ -335,6 +335,8 @@ impl Mind {
 
     /// Steps towards the current goal.
     fn walk(&mut self, me: &Actor) -> Control {
+        // Whoever hits a corner was a little beside the way, if only by a fraction of a pixel.
+        let near = if me.blocked { 0.0 } else { THERE };
         let mut control = Control { run: self.run, ..Control::default() };
         while let Some(next) = self.path.first() {
             let gap = [next[0] - me.pos[0], next[1] - me.pos[1]];
@@ -342,8 +344,8 @@ impl Mind {
                 self.path.remove(0);
                 continue;
             }
-            control.x = if gap[0].abs() > THERE { gap[0].signum() as i8 } else { 0 };
-            control.y = if gap[1].abs() > THERE { gap[1].signum() as i8 } else { 0 };
+            control.x = if gap[0].abs() > near { gap[0].signum() as i8 } else { 0 };
+            control.y = if gap[1].abs() > near { gap[1].signum() as i8 } else { 0 };
             break;
         }
         control
@@ -479,11 +481,14 @@ impl Room {
             &mut mind.think_ms,
             &mut mind.move_ms,
             &mut mind.obey_ms,
-            &mut mind.attack_ms,
             &mut mind.wander_ms,
             &mut mind.range_ms,
         ] {
             *timer -= dt_ms;
+        }
+        // The rest comes after the attack: some last longer than their `[attack delay]`, the Exodus Golem's for one.
+        if !matches!(me.state, State::Attack(_)) {
+            mind.attack_ms -= dt_ms;
         }
         let lost = me.target.is_none_or(|t| self.actors.get(&t).is_none_or(|t| !t.alive()));
         let thinks = mind.think_ms <= 0.0;
@@ -543,7 +548,7 @@ impl Room {
         if mind.move_ms <= 0.0 {
             mind.move_ms = habits.move_think_ms.max(16.0);
             if let Some(goal) = mind.goal(&v, habits, &self.ground, &mut self.rng) {
-                mind.path = self.ground.path([me.pos[0], me.pos[1]], goal, me.reach, me.airborne());
+                mind.path = self.way_for(me, goal);
             }
         }
         let mut control = mind.walk(me);

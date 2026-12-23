@@ -12,7 +12,7 @@ use std::{
 };
 
 /// Raise this whenever a message changes shape.
-pub const VERSION: u32 = 18;
+pub const VERSION: u32 = 20;
 pub const PORT: u16 = 7050;
 /// Starting NX granted to every character.
 pub const STARTING_NX: u32 = 2_000;
@@ -229,6 +229,10 @@ pub enum ToClient {
     FloorSays { by: Option<Id>, text: String },
     /// It goes up where somebody stands.
     Fireworks { pos: [f32; 3], ani: String, sound: String },
+    /// Whoever kept the door to the boss shut is beaten.
+    BossDoorOpens,
+    /// The words with this place in the quest's list are said to you.
+    QuestSays { quest: i32, said: u8 },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -428,8 +432,18 @@ pub struct Place {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum PlaceKind {
     Town { town: i32, area: i32 },
-    /// `boss` is the cell of the boss room, `cell` the one entered.
-    Dungeon { dungeon: i32, difficulty: u8, maze: u8, cell: [u8; 2], doors: u8, boss: [u8; 2], open: bool, hell: bool },
+    /// `boss` is the cell of the boss room, `cell` the one entered. While it is `barred`, the way to the boss stays shut.
+    Dungeon {
+        dungeon: i32,
+        difficulty: u8,
+        maze: u8,
+        cell: [u8; 2],
+        doors: u8,
+        boss: [u8; 2],
+        open: bool,
+        hell: bool,
+        barred: bool,
+    },
     /// Players fight each other, those of side 0 against those of side 1. It begins after `wait_ms` and is over `ms` later.
     Duel { sides: Vec<(Id, u8)>, wait_ms: u32, ms: u32 },
 }

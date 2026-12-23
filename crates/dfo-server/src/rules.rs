@@ -98,7 +98,14 @@ pub struct ServerRules {
     pub cards: CardRules,
     pub hell: HellRules,
     pub manners: dfo_data::Manners,
+    /// `etc/worlddrop.etc`: what any monster of a level may leave, whoever it is, and the chance of each out of
+    /// [`WORLD_DROPS`].
+    world: BTreeMap<u32, Vec<(i32, u32)>>,
 }
+
+/// Ours: nothing says what the chances there are parts of. Out of 10000, as elsewhere, every monster would leave
+/// something, and out of a million nobody could ever have what quests ask for.
+const WORLD_DROPS: u32 = 100_000;
 
 fn pick(list: &[f32], i: usize) -> f32 {
     list.get(i).or(list.last()).copied().unwrap_or(1.0)
@@ -124,7 +131,14 @@ impl ServerRules {
             cards: CardRules::load(content)?,
             hell: HellRules::load(content)?,
             manners: dfo_data::Manners::load(content)?,
+            world: world_drops(content)?,
         })
+    }
+
+    /// What a monster of this level leaves besides its own things.
+    pub fn world_drops(&self, level: u32, rng: &mut Rng) -> Vec<i32> {
+        let Some((_, row)) = self.world.range(..=level).next_back() else { return Vec::new() };
+        row.iter().filter(|(_, chance)| rng.below(WORLD_DROPS) < *chance).map(|(item, _)| *item).collect()
     }
 
     pub fn exp(&self, base: f32, difficulty: usize, party: usize) -> i64 {
@@ -141,6 +155,18 @@ impl ServerRules {
     pub fn rank_bonus(&self, rank: Rank) -> f32 {
         (rank as usize).checked_sub(Rank::B as usize).map_or(0.0, |i| pick(&self.rank_exp, i))
     }
+}
+
+/// A row for each level: a number that is always 0, items with their chances, and -1.
+fn world_drops(content: &Content) -> Result<BTreeMap<u32, Vec<(i32, u32)>>> {
+    let s = content.script("etc/worlddrop.etc")?;
+    let numbers = floats(s.get("world drop").context("[world drop]")?);
+    let rows = numbers.split(|n| *n < 0.0).filter(|r| r.len() > 3);
+    let row = |r: &[f32]| {
+        let items = r[2..].chunks_exact(2).map(|p| (p[0] as i32, p[1] as u32));
+        (r[0] as u32, items.filter(|(_, chance)| *chance > 0).collect())
+    };
+    Ok(rows.map(row).collect())
 }
 
 fn roll_rarity(ends: &[u32], rng: &mut Rng) -> u32 {

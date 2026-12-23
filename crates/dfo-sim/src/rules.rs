@@ -108,6 +108,8 @@ pub struct Stats {
     pub gun_piercing: f32,
     pub jump_shots: f32,
     pub jump_power: f32,
+    /// Percent that they fall more slowly.
+    pub lightness: f32,
     pub weight: f32,
     /// How much one can carry, in grams.
     pub carries: f32,
@@ -210,6 +212,7 @@ impl Stats {
             "hit recovery" => on(&mut self.hit_recovery),
             "jump power" => on(&mut self.jump_power),
             "weight" => on(&mut self.weight),
+            "lightness" => on(&mut self.lightness),
             "inventory limit" => on(&mut self.carries),
             "all activestatus resistance" | "all active status resistance" => self.tolerance.iter_mut().for_each(on),
             other => {

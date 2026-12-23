@@ -18,9 +18,23 @@ pub struct Maze {
     pub doors: Vec<u8>,
     pub starts: Vec<[usize; 2]>,
     pub bosses: Vec<[usize; 2]>,
+    /// Only for those on this quest, at this difficulty or above.
+    pub quest: Option<(i32, Option<u8>)>,
+    /// `[map specification]`: the maps one of which is at a place, unless the boss is there.
+    pub fixed: Vec<([usize; 2], Vec<i32>)>,
+    /// `[boss map specification]`: the same for where the boss is.
+    pub fixed_boss: Vec<([usize; 2], Vec<i32>)>,
+    /// So many of these things have to be broken to finish it, besides whoever is in the last room.
+    pub breaks: Option<(i32, u32)>,
 }
 
 impl Maze {
+    /// The numbers of the maps it wants here, if it does.
+    pub fn wants(&self, cell: [usize; 2], boss: bool) -> &[i32] {
+        let listed = if boss { &self.fixed_boss } else { &self.fixed };
+        listed.iter().find(|(at, _)| *at == cell).map_or(&[], |(_, maps)| maps)
+    }
+
     pub fn door(&self, x: usize, y: usize) -> u8 {
         if x < self.size[0] { self.doors.get(y * self.size[0] + x).copied().unwrap_or(0) } else { 0 }
     }
@@ -56,8 +70,6 @@ pub type Evening = [f32; 12];
 pub struct Tower {
     /// The number of each floor's map, from the ground up.
     pub floors: Vec<i32>,
-    /// What going in takes: an item, how many, and whether they are used up.
-    pub ticket: Option<(i32, u32, bool)>,
     /// First and last floor, and the percentage of health and mana one gets back on the way there.
     recovery: Vec<(usize, usize, f32)>,
     pub lines: Vec<TowerLine>,
@@ -159,11 +171,9 @@ impl Tower {
             s.numbers("tower high skill initial cool time").unwrap_or_default(),
             s.numbers("tower high skill initial cool time rate").unwrap_or_default(),
         );
-        let ticket = s.numbers("required item").filter(|t| t.len() >= 3);
         let tables = ["tower equalization", "tower apc equalization", "tower monster equalization"];
         Some(Self {
             floors: floors.into_values().collect(),
-            ticket: ticket.map(|t| (t[0] as i32, t[1] as u32, t[2] != 0.0)),
             recovery: s
                 .blocks("tower recovery")
                 .map(|t| t.iter().filter_map(Token::as_f64).collect::<Vec<_>>())
@@ -190,6 +200,7 @@ impl Tower {
             doors: (0..most).map(|i| if i + 1 < most { RIGHT } else { 0 }).collect(),
             starts: vec![[0, 0]],
             bosses: vec![[most - 1, 0]],
+            ..Maze::default()
         }
     }
 
@@ -229,6 +240,12 @@ pub struct Dungeon {
     pub hidden: Vec<(i32, Vec<(i32, u32)>)>,
     pub tower: Option<Arc<Tower>>,
     pub hell: Option<Hell>,
+    /// What one needs to get in, how many, and whether it is used up.
+    pub ticket: Option<(i32, u32, bool)>,
+    /// How many Tokens a party may use, where that is limited.
+    pub coins: Option<u32>,
+    /// Who has to fall before the way to the boss opens: which monster, how many of it there are, and how many have to.
+    pub guards: Vec<(i32, u32, u32)>,
 }
 
 /// What is different in Hell Mode: one room is another, where a fiend is sealed away.
@@ -251,6 +268,13 @@ impl Hell {
         let coins = s.i64("hell coin limit").unwrap_or(3).max(0) as u32;
         (x >= 0.0 && y >= 0.0).then_some(Self { coins, map, cell: [x as usize, y as usize] })
     }
+}
+
+/// `[boss room entrance condition]`: a word, how many kinds there are, and three numbers for each.
+fn guards(s: &Script) -> Vec<(i32, u32, u32)> {
+    let Some(numbers) = s.numbers("boss room entrance condition") else { return Vec::new() };
+    let rows = numbers.get(1..).unwrap_or_default().chunks_exact(3);
+    rows.map(|r| (r[0] as i32, r[1] as u32, r[2] as u32)).collect()
 }
 
 /// `[special passive object item]`: list, a number nobody explains, how many rows, and the rows.
@@ -279,6 +303,15 @@ impl Dungeon {
                 let v: Vec<usize> = values.iter().filter_map(|t| Some(t.as_i64()? as usize)).collect();
                 v.chunks_exact(2).map(|c| [c[0], c[1]]).collect()
             };
+            // A place, then the maps.
+            let fixed = |tag: &str| -> Vec<([usize; 2], Vec<i32>)> {
+                let rows = m.blocks(tag).map(|b| b.iter().filter_map(|t| Some(t.as_i64()? as i32)).collect::<Vec<_>>());
+                rows.filter(|r| r.len() > 2).map(|r| ([r[0] as usize, r[1] as usize], r[2..].to_vec())).collect()
+            };
+            // The first number has only one meaning so far.
+            let quest = m.numbers("quest connection").filter(|q| q.len() >= 3);
+            // The other condition there is, `[clear map]`, only ever names the room of the boss.
+            let breaks = m.block("clear condition").and_then(|b| Script { tokens: b.to_vec() }.numbers("destroy object"));
             let Some(size) = m.numbers("size").filter(|v| v.len() >= 2) else { continue };
             // Every room is the same letter twice.
             let letters = m.str("greed").unwrap_or_default().bytes().filter(|c| (b'A'..=b'P').contains(c));
@@ -287,6 +320,10 @@ impl Dungeon {
                 doors: letters.step_by(2).map(|c| c - b'A').collect(),
                 starts: cells("start map"),
                 bosses: cells("boss map"),
+                quest: quest.map(|q| (q[1] as i32, u8::try_from(q[2] as i32).ok())),
+                fixed: fixed("map specification"),
+                fixed_boss: fixed("boss map specification"),
+                breaks: breaks.filter(|b| b.len() >= 2).map(|b| (b[0] as i32, b[1] as u32)),
             });
         }
         let tower = Tower::load(content, &s).filter(|t| !t.floors.is_empty());
@@ -314,6 +351,12 @@ impl Dungeon {
             },
             tower: tower.map(Arc::new),
             hell: Hell::read(&s),
+            ticket: s
+                .numbers("required item")
+                .filter(|t| t.len() >= 3)
+                .map(|t| (t[0] as i32, t[1] as u32, t[2] != 0.0)),
+            coins: s.i64("coin limit").and_then(|n| u32::try_from(n).ok()),
+            guards: guards(&s),
         })
     }
 }

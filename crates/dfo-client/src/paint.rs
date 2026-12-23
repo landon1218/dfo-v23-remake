@@ -84,11 +84,11 @@ impl Painter {
 
     /// A picture with its corner somewhere else.
     pub fn picture_at(&mut self, picture: &Picture, corner: Vector2, spot: Spot) {
-        self.push(picture, spot, corner + picture.size / 2.0, 0.0, Vector2::ONE);
+        self.push(picture, spot, Transform2D::from_angle_origin(0.0, corner + picture.size / 2.0));
     }
 
-    fn push(&mut self, picture: &Picture, spot: Spot, centre: Vector2, turn: f32, scale: Vector2) {
-        let place = spot.place() * Transform2D::from_angle_scale_skew_origin(turn, scale, 0.0, centre);
+    fn push(&mut self, picture: &Picture, spot: Spot, own: Transform2D) {
+        let place = spot.place() * own;
         self.0.push(Op {
             band: spot.band,
             depth: spot.depth,
@@ -107,14 +107,19 @@ impl Painter {
     }
 
     fn frame(&mut self, picture: &Picture, f: &AniFrame, spot: Spot) {
-        let scale = Vector2::new(f.scale[0], f.scale[1]);
         // It grows from the animation's origin, its place included, and is mirrored about it below zero: only so do
-        // the feet of the monsters drawn at 1.1 to 2 times their size touch the ground (`re/image_rate.py`).
-        let centre = (Vector2::new(f.pos[0], f.pos[1]) + picture.offset + picture.size / 2.0) * scale;
+        // the feet of the monsters drawn at 1.1 to 2 times their size touch the ground (`re/image_rate.py`). It is
+        // turned about the origin as well, by radians and against the clock: only so do pictures lie where their
+        // damage boxes are (`re/image_rotate.py`). That it is turned first and then scaled shows in beams, whose
+        // pieces fit together no other way.
+        let scale = Transform2D::from_angle_scale_skew_origin(0.0, Vector2::new(f.scale[0], f.scale[1]), 0.0, Vector2::ZERO);
+        let turned = scale * Transform2D::from_angle_origin(-f.rotate, Vector2::ZERO);
+        let centre = Vector2::new(f.pos[0], f.pos[1]) + picture.offset + picture.size / 2.0;
         let flip = Vector2::new(if f.flip_x { -1.0 } else { 1.0 }, if f.flip_y { -1.0 } else { 1.0 });
         let [r, g, b, a] = f.rgba.map(|c| f32::from(c) / 255.0);
         let tint = spot.tint * Color::from_rgba(r, g, b, a);
-        self.push(picture, Spot { tint, ..spot }, centre, f.rotate.to_radians(), scale * flip);
+        let own = turned * Transform2D::from_angle_scale_skew_origin(0.0, flip, 0.0, centre);
+        self.push(picture, Spot { tint, ..spot }, own);
     }
 
     /// Frame `index` of an animation. `numbers` fill the holes in its picture names.

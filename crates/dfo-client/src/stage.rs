@@ -19,7 +19,13 @@ struct Scenery {
     /// Percent of the ground's speed that this scrolls at.
     scroll: f32,
     pos: [f32; 3],
+    /// Repeated from side to side at this distance, and how far it moves up and down.
+    sky: Option<[f32; 2]>,
 }
+
+/// The Behemoth flies up and down between the clouds, once in so many seconds. How far the sky
+/// moves by it is in the files, but not how fast: this is a guess.
+const FLIGHT: f64 = 120.0;
 
 struct Backdrop {
     ani: Rc<Ani>,
@@ -91,6 +97,7 @@ const KINDLING_MS: f64 = 1000.0;
 /// One side of a room that has a door.
 struct Door {
     pos: [f32; 2],
+    to_boss: bool,
     /// Animation, when it shows (0 always, 1 closed, 2 open) and its picture number.
     parts: Vec<(Rc<Ani>, i32, [u32; 2])>,
 }
@@ -101,6 +108,8 @@ pub struct Stage {
     /// Those who only turn up in a dungeon once it is cleared. The original keeps them in the
     /// sky until then. Source: client 0050e140.
     visitors: Vec<Person>,
+    /// Those who are not in town because of a quest.
+    missing: Vec<Person>,
     camp: Option<Camp>,
     pub size: Vector2,
     /// Rows of tiles below the first, which only show by moving down.
@@ -111,6 +120,8 @@ pub struct Stage {
     doors: Vec<Door>,
     /// When the doors opened, in milliseconds on the game's clock.
     pub open_since: Option<f64>,
+    /// The same for nobody keeping the door to the boss shut.
+    pub boss_since: Option<f64>,
 }
 
 pub fn band(layer: Layer) -> Band {
@@ -152,14 +163,21 @@ impl Stage {
         let mut scenery = Vec::new();
         for p in &map.props {
             let (band, scroll) = (band(p.layer), scroll(p.layer));
-            scenery.extend(assets.ani(&p.ani).map(|ani| Scenery { ani, band, scroll, pos: p.pos }));
+            scenery.extend(assets.ani(&p.ani).map(|ani| Scenery { ani, band, scroll, pos: p.pos, sky: None }));
         }
         for o in &map.objects {
             // Anything that does something comes from the server instead.
             let Some(object) = assets.object(o.index).filter(Object::is_scenery) else { continue };
             let (band, scroll) = (band(object.layer), scroll(object.layer));
-            let ani = object.ani.as_ref().filter(|a| assets.content.exists(a)).and_then(|a| assets.ani(a));
-            scenery.extend(ani.map(|ani| Scenery { ani, band, scroll, pos: o.pos }));
+            let load = |a: &String| assets.content.exists(a).then(|| assets.ani(a)).flatten();
+            let sky = match (object.layer, &object.numbers[..]) {
+                (Layer::DistantBack | Layer::MiddleBack, &[every, height]) if every > 0 => Some([every as f32, height as f32]),
+                _ => None,
+            };
+            // The clouds are several pictures.
+            let more = object.etc_anis.iter().flatten().filter(|_| sky.is_some());
+            let anis = object.ani.iter().chain(more).filter_map(load);
+            scenery.extend(anis.map(|ani| Scenery { ani, band, scroll, pos: o.pos, sky }));
         }
         let backdrop = |(ani, layer, above): &(String, Layer, bool)| {
             Some(Backdrop { ani: assets.ani(ani)?, band: band(*layer), scroll: scroll(*layer), above: *above })
@@ -186,11 +204,16 @@ impl Stage {
             backdrops: map.backgrounds.iter().filter_map(backdrop).collect(),
             people,
             visitors,
+            missing: Vec::new(),
             camp: None,
             doors: doors(assets, &map, kind),
             open_since: match kind {
                 PlaceKind::Dungeon { open: true, .. } => Some(f64::NEG_INFINITY),
                 _ => None,
+            },
+            boss_since: match kind {
+                PlaceKind::Dungeon { barred: true, .. } => None,
+                _ => Some(f64::NEG_INFINITY),
             },
             tiles,
             scenery,
@@ -198,8 +221,11 @@ impl Stage {
         })
     }
 
-    /// The world position of the screen's corner, at first.
-    pub const CORNER: Vector2 = Vector2::new(0.0, -SKY);
+    /// The world position of the screen's corner before it first follows someone. At the bottom: the backdrops of tall
+    /// rooms begin where the screen does once one has walked up to the wall, and above them there is nothing.
+    pub fn corner(&self) -> Vector2 {
+        Vector2::new(0.0, self.more_rows as f32 * 120.0 - SKY)
+    }
 
     /// Move the screen's corner just enough to keep `focus` near the middle, within the map.
     /// Source: client 00484a30, 00486aa0 and 004869d0.
@@ -208,6 +234,12 @@ impl Stage {
         let y = (camera.y + SKY).clamp(focus[1] - 240.0, focus[1] - 160.0);
         let lowest = self.more_rows as f32 * 120.0;
         Vector2::new(x.clamp(0.0, self.size.x - VIEW.x).round(), y.clamp(0.0, lowest).round() - SKY)
+    }
+
+    /// Only these are away.
+    pub fn miss(&mut self, who: &[i32]) {
+        self.people.append(&mut self.missing);
+        self.missing = self.people.extract_if(.., |p| who.contains(&p.index)).collect();
     }
 
     /// Light the fire in front of `host`, and let the visitors come to it.
@@ -252,7 +284,9 @@ impl Stage {
             let Some(width) = width else { continue };
             // Whole pixels, or there are gaps; and one more on the left for pictures that begin further right.
             let mut x = -(camera.x * b.scroll / 100.0).rem_euclid(width).ceil() - width;
-            while x < VIEW.x {
+            // Those that drift to the left leave room on the right.
+            let drift = b.ani.frames.iter().map(|f| f.pos[0]).fold(0.0, f32::min);
+            while x + drift < VIEW.x {
                 let depth = if b.above { f32::MAX } else { f32::MIN };
                 let spot = Spot::new(b.band, depth, Vector2::new(x, -SKY - camera.y));
                 painter.play(assets, &b.ani, ms, true, &[], spot);
@@ -265,8 +299,19 @@ impl Stage {
                 painter.picture(picture, Spot::new(Band::Ground, at.y, at));
             }
         }
+        let up = 0.5 - 0.5 * (clock / 1000.0 / FLIGHT * std::f64::consts::TAU).cos() as f32;
         for s in &self.scenery {
             let x = s.pos[0] - camera.x * s.scroll / 100.0;
+            if let Some([every, height]) = s.sky {
+                let y = (s.pos[1] - s.pos[2] - camera.y - height * up).round();
+                // These move by one such distance to the left before they begin anew.
+                let mut x = x.rem_euclid(every).round() - every;
+                while x < VIEW.x + every {
+                    painter.play(assets, &s.ani, ms, true, &[], Spot::new(s.band, s.pos[1], Vector2::new(x, y)));
+                    x += every;
+                }
+                continue;
+            }
             if (-400.0..VIEW.x + 400.0).contains(&x) {
                 let at = Vector2::new(x, s.pos[1] - s.pos[2] - camera.y);
                 painter.play(assets, &s.ani, ms, true, &[], Spot::new(s.band, s.pos[1], at));
@@ -322,8 +367,10 @@ impl Stage {
         self.paint_camp(assets, painter, camera, clock);
         for d in &self.doors {
             let at = Vector2::new(d.pos[0], d.pos[1]) - camera;
+            // The way to the boss may stay shut for longer.
+            let open = if d.to_boss { self.open_since.zip(self.boss_since).map(|(a, b)| a.max(b)) } else { self.open_since };
             for (i, (ani, when, number)) in d.parts.iter().enumerate() {
-                let since = match (when, self.open_since) {
+                let since = match (when, open) {
                     (0, _) => Some(ms),
                     (1, None) => Some(ms),
                     (2, Some(opened)) => Some((clock - opened).min(1e9) as f32),
@@ -372,7 +419,7 @@ fn doors(assets: &Assets, map: &Map, kind: &PlaceKind) -> Vec<Door> {
     for ((bit, next, first, wall), pos) in sides.into_iter().zip(gates) {
         let object = if doors & bit != 0 { Some(first + usize::from(next == boss)) } else { wall };
         let Some(object) = object.and_then(|i| assets.object(*dungeon.gates.get(i)?)) else { continue };
-        out.push(Door { pos, parts: door_parts(assets, &object) });
+        out.push(Door { pos, to_boss: next == boss, parts: door_parts(assets, &object) });
     }
     out
 }

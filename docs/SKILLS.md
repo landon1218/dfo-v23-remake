@@ -73,7 +73,8 @@ Numbers: `info(column)`, `fixed(entry of [static data])`, `level`, `casting_ms`,
 | Strength | `boost(name, ms, #{strength: 50})`, `boosted`, `unboost`, `linger(ms)`, `lingers`, `heal`, `restore`, `bleed`, `cool` |
 | Pictures | `effect` (stays behind), `wear` and `drop` (moves along), `scene`, `burst`, `shake`, `flash`, `tint`, `outline`, `size` |
 | Throwing | `fling(particle file, object, x, y, z[, given])` sends a thing off as a `.ptl` says; `throw_attack` tells which attack throws |
-| Monsters | `attack_number`, `act(n)` (begin `[etc motion]` n as an act of its own; false if it cannot), `act_number` (-1 if none), `number(i)` (`[int data]`), `by_level(low, high)`, `hover(yes)` (whether a floater is up), `perish()` |
+| Monsters | `attack_number`, `act(n)` (begin `[etc motion]` n as an act of its own; false if it cannot), `act_number` (-1 if none), `number(i)` (`[int data]`), `by_level(low, high)`, `hover(yes)` (whether a floater is up), `perish()`, `blessed` (whether an Oath, a bishop's fury or the like is on it) |
+| Things of a room | `present(object)` (whether there is one), `things(object)` (all of them), `strike_as(kind, n)` (with one of the ordinary attacks), `clear_the_way()` (nobody is held back by it any more), `trap_rate` (how much faster traps are at this difficulty), `worn` (how often it was broken) |
 | Sounds | `sound`, `weapon_sound`, `hit_sound`, `say` |
 | Memory, luck | `remember`, `recall`, `chance(percent)`, `random(low, high)`, `pick(n)` |
 
@@ -83,8 +84,12 @@ Numbers: `info(column)`, `fixed(entry of [static data])`, `level`, `casting_ms`,
 `content/remake/monster/FOLDER/NAME.rhai` belongs to the `.mob` of that name and works like a passive skill: its
 `buff_tick` runs always. `content/remake/creature/NAME.rhai` are the skills of creatures, `NAME_over.rhai` those at
 full growth, and `content/remake/passiveobject/...` whatever is thrown, laid or summoned. What several share is in
-`monster/common.rhai` (`begins`, `at`, `leap_and_strike`, `leap_and_bite`, `puppeteer`, `call_others`) and
-`passiveobject/common.rhai` (`fuse`, `blast`, `explode`, `burn`, `turn_into`, `spread`).
+`monster/common.rhai` (`begins`, `at`, `feels_like`, `leap_and_strike`, `leap_and_bite`, `charge`, `seize`, `puppeteer`,
+`call_others`, `throw_net`, `pray`, `show_fury`, `throw_dagger`), `passiveobject/common.rhai` (`fuse`, `blast`, `explode`,
+`burn`, `turn_into`, `spread`) and `passiveobject/mapobject/common.rhai`, for what stands in rooms (`scaled`, `soon`, `upon`,
+`endure`, `lift`, `bog`, `turn`).
+
+`effect`, `wear` and `drop` take a file or a number: the picture with that number in the `[etc motion]` of the monster or object.
 
 ## Trying it out
 - `cargo run --release -p dfo-sim --example cast -- 0 46,64 weapon=3` uses skills 46 and 64 of class 0 against three

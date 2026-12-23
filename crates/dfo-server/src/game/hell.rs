@@ -84,6 +84,7 @@ impl Game {
         let play = self.playing(conn)?;
         let Where::Run(run, _) = play.at else { return Ok(()) };
         let Some(run) = self.runs.get(&run) else { return Ok(()) };
+        self.check_party_coins(run)?;
         let used = run.gains.get(&play.me).map_or(0, |g| g.tokens);
         if let Some(hell) = run.hell.filter(|h| used >= h.coins) {
             bail!("No more than {} Tokens can be used in Hell Mode.", hell.coins);

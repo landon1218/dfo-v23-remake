@@ -47,6 +47,8 @@ pub struct Tables {
     pub summoned: [f64; 4],
     /// The share of poison, fire, bleeding and stone between players.
     pub ailing_players: f64,
+    /// How fast traps work at each difficulty (`etc/difficultpenalty.etc`).
+    pub trap_rate: [f64; 4],
 }
 
 /// `[active status duration]` in seconds, `[active status power 1]` as the seconds at level 1 and at
@@ -137,6 +139,7 @@ impl Tables {
         let exp = numbers("character/exptable.tbl")?.iter().map(|&v| v as i64).collect();
         let etc = content.script("etc/etcparameter.etc")?;
         let several = |tag: &str| etc.numbers(tag).unwrap_or_default();
+        let traps = content.script("etc/difficultpenalty.etc").ok().and_then(|s| s.numbers("common trap explosion"));
         let (burden, summoned) = (several("equipment weight constant"), several("summoned monster status up rate"));
         Ok(Self {
             monsters,
@@ -146,6 +149,9 @@ impl Tables {
             burden: std::array::from_fn(|i| burden.get(i).copied().unwrap_or(0.0)),
             summoned: std::array::from_fn(|i| summoned.get(i).copied().unwrap_or(0.0)),
             ailing_players: etc.f64("active status user to user damage rate").unwrap_or(1.0),
+            trap_rate: std::array::from_fn(|i| {
+                traps.as_ref().and_then(|t| t.get(i)).filter(|n| **n > 0.0).map_or(1.0, |n| n / 100.0)
+            }),
         })
     }
 

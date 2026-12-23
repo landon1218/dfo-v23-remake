@@ -10,6 +10,8 @@ const BOX = Vector2(11, 306)
 ## Where the words begin, right of the portrait.
 const LEFT = 190.0
 const SAND = Color8(230, 200, 155)
+## Lines of a speech shown at a time.
+const LINES = 5
 
 var hud: Control
 var game: DfoGame
@@ -27,6 +29,10 @@ var next_dialog := {}
 ## The rest of what is being said, or empty.
 var lines := []
 var line := 0
+## Which part of it, if it is longer than the box.
+var page := 0
+## Said in passing, in a dungeon: one can go on fighting meanwhile.
+var in_passing := false
 var entries: Array[Dictionary] = []
 var selected := 0
 
@@ -112,7 +118,19 @@ func chat_with(person: Dictionary) -> void:
 	show()
 
 
+func overhear(all: Array) -> void:
+	if all.is_empty():
+		return
+	entries.clear()
+	Art.empty(topics)
+	in_passing = true
+	move_to_front()
+	say(all, 0)
+	show()
+
+
 func meet(person: Dictionary) -> void:
+	in_passing = false
 	person_cache = person
 	npc = person.index
 	game.talk_to(npc)
@@ -125,10 +143,22 @@ func meet(person: Dictionary) -> void:
 
 
 func put(words: String) -> void:
-	text.text = words
-	next.visible = not lines.is_empty()
 	scroll.visible = lines.is_empty() and not entries.is_empty()
 	text.size = Vector2(240 if scroll.visible else 410, 100)
+	text.text = words
+	text.max_lines_visible = LINES
+	show_page(0)
+
+
+func show_page(which: int) -> void:
+	page = which
+	text.lines_skipped = page * LINES
+	next.visible = more() or not lines.is_empty()
+
+
+## Whether what is being said goes on beyond the box.
+func more() -> bool:
+	return text.get_line_count() > (page + 1) * LINES
 
 
 func chat() -> void:
@@ -149,6 +179,8 @@ func say(all: Array, i: int) -> void:
 ## The next thing they say, or back to what one can ask about.
 func go_on() -> void:
 	Art.click()
+	if more():
+		return show_page(page + 1)
 	if line + 1 < lines.size():
 		return say(lines, line + 1)
 	lines = []
@@ -156,6 +188,8 @@ func go_on() -> void:
 		return hide()
 	speaker(person_cache.name, person_cache.portrait)
 	put(text.text)
+	# Its end stays while one chooses what comes next.
+	show_page((text.get_line_count() - 1) / LINES)
 
 
 func add_quest(quest: int, how: String, tag := -1) -> void:
@@ -198,14 +232,16 @@ func light() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if not visible:
 		return
-	for way in [["up", -1], ["down", 1]]:
+	for way in [["up", -1], ["down", 1]] if not in_passing else []:
 		if Controls.matches_nav(event, way[0]):
-			if entries and not next.visible:
+			if scroll.visible:
 				selected = posmod(selected + way[1], entries.size())
 				light()
 				scroll.ensure_control_visible(entries[selected].node)
 				Art.click()
 			return get_viewport().set_input_as_handled()
+	if in_passing and not event.is_action("ui_accept") and Controls.matches_nav(event, "confirm"):
+		return
 	if Controls.matches_nav(event, "confirm"):
 		get_viewport().set_input_as_handled()
 		if next.visible:

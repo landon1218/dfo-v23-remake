@@ -105,3 +105,19 @@ What is known, guessed and missing is in [PARITY.md](PARITY.md).
 
 Our own, not the original's: the places of skills in the tree (V23 has no such data) and the NX rules
 (2,000 to begin with; 100 to 250 for clearing a dungeon of one's level, 50 or 100 a quest, 150 a level).
+
+## 7. The later content (2026-12-23)
+
+- Dungeons: rooms chosen as the original's files say, layouts for those on a quest, guards before the boss, doors that stay
+  shut, tickets, Tokens that run out, dungeons won by breaking things. A bot finishes every one of them.
+- About 45 programs for traps, generators, barriers and gates, and about 60 for monsters whose attacks were code: Vilmark,
+  the Behemoth with the GBL's clergy, the later bosses. Traps are faster at higher difficulties.
+- Quests: speeches and letters, people who are away meanwhile, rooms that turn up only for them, companions to be kept alive.
+  825 quests are within reach, and by their files none of them asks for something that does not exist (`dfo-tester quests`).
+- Things found on the way that had been wrong for long:
+  - Monsters got stuck at the corners of barrels, pots and walls and walked on the spot: 486 in 1,007 rooms, now 1.
+  - Doors in 21 rooms did nothing when one walked straight at them.
+  - Whoever was thrown behind some trees of the White Land could not get out again.
+  - Fighters played by the computer (bosses, opponents in the tower, companions) all looked like Slayers.
+  - Shields, auras and glows of monsters never showed.
+  - Turned pictures were turned the wrong way.

@@ -48,6 +48,9 @@ var next := Control.new()
 var light := Art.glow(SPEECH, 11, Vector2(473, 120))
 var yes: TextureButton
 var page := 0
+## Who says what, and which of it is being said.
+var said := []
+var line := 0
 var rewards := Control.new()
 
 
@@ -202,9 +205,10 @@ func goals(on: RichTextLabel, info: Dictionary, now: Dictionary) -> void:
 func show_speech(info: Dictionary, now: Dictionary) -> void:
 	var person := game.person_by_index(return_npc) if return_npc >= 0 else {}
 	var who: String = info.get("giver_name" if mode == "offer" else "taker_name", "")
-	Talk.show_portrait(portrait, person.get("portrait", []))
-	caption.text = "%s   -   %s" % [who, info.title] if who else info.title
-	speech.text = info.thanks if mode == "finish" else info.offer
+	said = info.thanks_lines if mode == "finish" else info.offer_lines
+	line = 0
+	if said.is_empty():
+		said = [{"name": who, "portrait": person.get("portrait", []), "text": ""}]
 	last_page.add_child(rewards)
 	rewards.position = Vector2(LEFT + 40, 80)
 	task.clear()
@@ -230,6 +234,15 @@ func pages() -> int:
 
 
 func show_page() -> void:
+	var now: Dictionary = said[line]
+	var title: String = game.quest(quest).title
+	Talk.show_portrait(portrait, now.portrait)
+	caption.text = "%s   -   %s" % [now.name, title] if now.name else title
+	speech.text = now.text
+	if page >= pages() and line + 1 < said.size():
+		page = 0
+		line += 1
+		return show_page()
 	var talking := page < pages()
 	speech.visible = talking
 	speech.lines_skipped = page * LINES

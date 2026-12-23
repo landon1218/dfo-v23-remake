@@ -6,6 +6,7 @@ mod ending;
 mod exchange;
 mod forge;
 mod hell;
+mod layout;
 mod party;
 mod quest;
 mod services;
@@ -30,11 +31,11 @@ use dfo_protocol::{
     STARTING_NX, Sheet, ToClient, ToServer, encode,
 };
 use dfo_sim::{
-    Actor, Body, CHARACTERS, Control, Event, Ground, Id, Library, MONSTERS, Press, Room, Sort, TICKS_PER_SECOND, Tally,
-    rules::Rng,
+    Actor, Body, CHARACTERS, Control, DOOR_REACH, Event, Ground, Id, Library, MONSTERS, Press, Room, Sort, TICKS_PER_SECOND,
+    Tally, doorsteps, rules::Rng,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{Arc, RwLock, mpsc::SyncSender},
 };
 
@@ -58,9 +59,9 @@ const PARTY_SYNC_TICKS: u64 = 15;
 /// How often to look whether somebody has moved on.
 const CHECK_TICKS: u64 = 10;
 const SAVE_TICKS: u64 = 30 * TICKS_PER_SECOND as u64;
-/// How near counts as touching a door, across and in depth.
-const DOOR_REACH: [f32; 2] = [45.0, 35.0];
 const PICK_REACH: [f32; 2] = [45.0, 25.0];
+/// What falls lies so that one can stand this near to it.
+const DROP_REACH: [f32; 2] = [30.0, 15.0];
 /// The highest rank of monster.
 const BOSS: usize = 3;
 /// Whoever falls without being one of the monsters.
@@ -83,6 +84,8 @@ struct Play {
     me: Id,
     at: Where,
     at_gate: bool,
+    /// The door one came out at, until one has stepped away from it.
+    at_door: Option<usize>,
     party: Option<u32>,
     /// What was used lately, and the tick from which it can be used again.
     cooling: Vec<(trade::Cooling, u64)>,
@@ -152,6 +155,9 @@ struct Run {
     duel: Option<duel::Duel>,
     /// The room that is another in Hell Mode.
     hell: Option<dfo_data::Hell>,
+    plan: layout::Plan,
+    /// Who has already heard what a quest has to say: player, quest and which words.
+    said: HashSet<(Id, i32, usize)>,
 }
 
 /// What one player got out of a run.
@@ -607,7 +613,7 @@ impl Game {
         let (level, at) = (self.level(save.exp), Where::Town(town.0, town.1));
         self.ready_town(town)?;
         if let Some(session) = self.sessions.get_mut(&conn) {
-            session.play = Some(Play { character, save, level, me, at, at_gate: false, party: None, cooling: Vec::new(), contracts, owl: None, disguise: None, asked_by: None, challenged_by: None, guild_invite: None, mood: creature::Mood::default() });
+            session.play = Some(Play { character, save, level, me, at, at_gate: false, at_door: None, party: None, cooling: Vec::new(), contracts, owl: None, disguise: None, asked_by: None, challenged_by: None, guild_invite: None, mood: creature::Mood::default() });
         }
         self.arrive_in_town(conn, actor, town, None);
         self.tokens_of_day(conn);
@@ -733,8 +739,9 @@ impl Game {
 
     /// `difficulty` and `level` are for what the room itself makes.
     fn scene(&self, map_path: String, difficulty: u8, level: u32) -> Result<Scene> {
-        let map = Map::load(&self.library.content, &map_path).with_context(|| map_path.clone())?;
+        let mut map = Map::load(&self.library.content, &map_path).with_context(|| map_path.clone())?;
         let ground = Ground::load(&self.library.content, &map)?;
+        map.gates = map.gates.map(|gates| doorsteps(&ground, gates));
         let seed = self.tick as u32 ^ self.last_id.wrapping_mul(0x9e37_79b9);
         let mut room = Room::new(ground, seed).with_library(self.library.clone(), difficulty.into());
         let (mut crates, mut inside) = (BTreeMap::new(), BTreeMap::new());
@@ -919,8 +926,8 @@ impl Game {
         self.check_tickets(&members, &dungeon)?;
         let hell = if hell { Some(self.ask_for_hell(conn, index)?) } else { None };
         // The way must lead through the sealed room.
-        let suits = |m: &dfo_data::Maze| hell.is_none_or(|(h, _)| m.door(h.cell[0], h.cell[1]) != 0);
-        let mazes: Vec<usize> = (0..dungeon.mazes.len()).filter(|i| suits(&dungeon.mazes[*i])).collect();
+        let suits = |m: &dfo_data::Maze| hell.is_none_or(|(h, _)| m.quest.is_none() && m.door(h.cell[0], h.cell[1]) != 0);
+        let mazes = self.layouts(&members, &dungeon, difficulty, suits);
         let maze = mazes.get(self.rng.below(mazes.len().max(1) as u32) as usize).copied().unwrap_or(0);
         let one_of = |cells: &[[usize; 2]], rng: &mut Rng| {
             // One neither starts in the sealed room nor finds the boss there.
@@ -945,8 +952,11 @@ impl Game {
             turned: BTreeMap::new(),
             duel: None,
             hell: hell.map(|(hell, _)| hell),
+            plan: layout::Plan::default(),
+            said: HashSet::new(),
         };
         self.runs.insert(run, new);
+        self.plan(run);
         if let Err(e) = self.open_cell(run, start) {
             self.tidy(Where::Run(run, start));
             return Err(e);
@@ -993,21 +1003,22 @@ impl Game {
         let floor = dungeon.tower.as_ref().and_then(|t| self.floor_maps.get(t.floors.get(cell[0])?));
         let sealed = r.sealed(cell).and_then(|h| self.floor_maps.get(&h.map));
         let floor = floor.or(sealed);
-        let rooms = match floor {
-            Some(map) => vec![map.as_str()],
-            None => self.maps.rooms(r.index, r.doors(cell), r.is_boss(cell)),
-        };
-        // Do not show the same map twice while there are others.
-        let unused: Vec<&str> = rooms.iter().copied().filter(|m| !r.maps.values().any(|used| used == m)).collect();
-        let from = if unused.is_empty() { rooms } else { unused };
-        let map = from.get(self.rng.below(from.len().max(1) as u32) as usize);
-        let map = (*map.with_context(|| format!("{} has no map for room {cell:?}", dungeon.name))?).to_owned();
-        let ordinary = sealed.is_none() && !r.is_boss(cell) && !r.maps.is_empty() && dungeon.tower.is_none();
+        let map = floor.or(r.planned(cell)).cloned();
+        let map = map.with_context(|| format!("{} has no map for room {cell:?}", dungeon.name))?;
+        let guards = r.guards(cell).to_vec();
+        let ordinary = sealed.is_none()
+            && !r.is_boss(cell)
+            && !r.maps.is_empty()
+            && dungeon.tower.is_none()
+            && dungeon.mazes[r.maze].quest.is_none()
+            && guards.is_empty();
         let map = if ordinary { self.quest_map(run).unwrap_or(map) } else { map };
 
         let mut scene = self.scene(map.clone(), difficulty, dungeon.basis_level)?;
         scene.room.equality = dungeon.tower.as_ref().map(|t| t.equality.clone());
-        for m in &scene.map.clone().monsters {
+        let here = scene.map.clone();
+        let guards = here.guards.iter().filter(|g| guards.contains(&g.index));
+        for m in here.monsters.iter().chain(guards) {
             let level = if m.relative_level { dungeon.basis_level as i32 + m.level } else { m.level }.max(1) as u32;
             let body = match self.library.monster(m.index, level, difficulty.into()) {
                 Ok(body) => body,
@@ -1039,7 +1050,9 @@ impl Game {
             actor.left = !f.friend;
             let rank = if f.boss { BOSS } else { 0 };
             actor.rank = rank as u8;
-            if !f.friend {
+            if f.friend {
+                self.comes_along(run, id);
+            } else {
                 scene.ranks.insert(id, rank);
             }
             scene.enter(actor, rank);
@@ -1059,12 +1072,8 @@ impl Game {
         let at = Where::Run(run, cell);
         let (Some(scene), Some(r)) = (self.scenes.get(&at), self.runs.get(&run)) else { return };
         let gate = by.and_then(|side| Some((side, scene.map.gates?[side])));
-        // Far enough inside not to walk straight out again.
         let aim = match gate {
-            Some((LEFT, [x, y])) => [x + 80.0, y],
-            Some((RIGHT, [x, y])) => [x - 80.0, y],
-            Some((UP, [x, y])) => [x, y + 60.0],
-            Some((_, [x, y])) => [x, y - 60.0],
+            Some((side, gate)) => inside_of(side, gate),
             None => scene
                 .map
                 .start_area
@@ -1086,9 +1095,16 @@ impl Game {
             boss: r.boss.map(|c| c as u8),
             open: scene.open,
             hell: r.hell.is_some(),
+            barred: r.barred(),
         };
+        // Some doors are so close to each other that one comes out at the next.
+        let door = scene.map.gates.and_then(|gates| (0..4).find(|side| at_door(*side, gates[*side], spot)));
         self.put_in(conn, at, actor, kind);
+        if let Ok(play) = self.playing_mut(conn) {
+            play.at_door = door;
+        }
         self.send_score(conn, run);
+        self.quest_says(at, run, false, Some(conn));
     }
 
     fn leave_dungeon(&mut self, conn: Conn) -> Result<()> {
@@ -1383,6 +1399,7 @@ impl Game {
             for event in &events {
                 match event {
                     Event::Died { id, .. } => self.died(at, *id),
+                    Event::Broken { id } => self.broken(at, *id),
                     Event::Opened { id, .. } => self.opened(at, *id),
                     Event::Gone { id } => self.gone(at, *id),
                     Event::Spent { id, item, count } => self.spent(at, *id, *item, *count),
@@ -1511,6 +1528,16 @@ impl Game {
         self.broadcast(at, &ToClient::Appear(card));
     }
 
+    /// Some quests are about things that have to be destroyed.
+    fn broken(&mut self, at: Where, id: Id) {
+        let (Where::Run(run, _), Some(scene)) = (at, self.scenes.get(&at)) else { return };
+        // It may be gone already, but everyone still has its card.
+        let Some(Look::Object { index }) = scene.cards.get(&id).map(|card| card.look.clone()) else { return };
+        let pos = scene.room.actors.get(&id).map_or([0.0; 2], |a| [a.pos[0], a.pos[1]]);
+        self.quest_kill(at, run, pos, Target::Object(index));
+        self.broke(at, run, index);
+    }
+
     /// The room took something away.
     fn gone(&mut self, at: Where, id: Id) {
         let Some(scene) = self.scenes.get_mut(&at) else { return };
@@ -1537,13 +1564,8 @@ impl Game {
         let (pos, level, index) = ([dead.pos[0], dead.pos[1]], dead.body.stats.level, dead.body.index);
         let fighter = dead.body.role.as_ref().map(|r| r.index);
         let carries = dead.body.role.as_ref().map(|r| r.who.drops.clone()).unwrap_or_default();
-        // Players and things have no rank.
-        let Some(rank) = scene.ranks.remove(&id) else {
-            if dead.sort() == Sort::Object {
-                self.quest_kill(at, run, pos, Target::Object(index));
-            }
-            return;
-        };
+        // Players have no rank.
+        let Some(rank) = scene.ranks.remove(&id) else { return };
         // The rest give up once their last leader falls.
         if rank == BOSS && !scene.ranks.values().any(|r| *r == BOSS) {
             scene.room.fell_all(MONSTERS);
@@ -1559,6 +1581,9 @@ impl Game {
             self.fiend_loot(at, pos, index, level);
         }
         self.quest_kill(at, run, pos, fighter.map_or(Target::Monster(index), Target::Character));
+        if fighter.is_none() {
+            self.guard_fell(run, index);
+        }
         let tower = self.runs.get(&run).and_then(|r| r.dungeon.tower.clone());
         let weight = tower.as_ref().map_or(1.0, |t| if fighter.is_some() { t.rewards.fighter } else { t.rewards.monster });
         for (id, conn) in players {
@@ -1584,11 +1609,12 @@ impl Game {
             return;
         }
         scene.open = true;
-        scene.room.open_gates();
+        self.let_by(at, run);
         self.broadcast(at, &ToClient::DoorsOpen);
         self.quest_room(at);
+        self.quest_says(at, run, true, None);
         self.floor_beaten(at, run, cell);
-        if self.runs.get(&run).is_some_and(|r| r.is_boss(cell) && !r.cleared) {
+        if self.runs.get(&run).is_some_and(|r| r.is_boss(cell) && !r.cleared && r.ends_with_boss()) {
             self.finish_run(at, run);
         }
     }
@@ -1596,7 +1622,7 @@ impl Game {
     fn drop(&mut self, at: Where, pos: [f32; 2], what: Loot, owner: Option<Id>) {
         let id = self.fresh_id();
         let Some(scene) = self.scenes.get_mut(&at) else { return };
-        let drop = Drop { id, pos, what, owner };
+        let drop = Drop { id, pos: scene.room.lands(pos, DROP_REACH), what, owner };
         scene.drops.push(drop.clone());
         self.broadcast(at, &ToClient::Drop(drop));
     }
@@ -1609,7 +1635,10 @@ impl Game {
         if level <= before {
             return self.send_sheet(conn);
         }
-        (before + 1..=level).for_each(|reached| self.level_gold(conn, reached));
+        for reached in before + 1..=level {
+            self.level_gold(conn, reached);
+            self.level_letters(conn, reached);
+        }
         if let Ok(play) = self.playing_mut(conn) {
             play.level = level;
             play.save.skill_points += SKILL_POINTS_PER_LEVEL * (level - before);
@@ -1676,23 +1705,39 @@ impl Game {
     }
 
     fn check_doors(&mut self, at: Where, run: u32, cell: [usize; 2]) {
-        let Some(scene) = self.scenes.get(&at).filter(|s| s.open) else { return };
+        let Some(gates) = self.scenes.get(&at).and_then(|s| s.map.gates) else { return };
+        let mut here = Vec::new();
+        for (_, conn, pos) in self.standing(at) {
+            let Ok(play) = self.playing_mut(conn) else { continue };
+            play.at_door = play.at_door.filter(|side| at_door(*side, gates[*side], pos));
+            here.push((play.at_door, pos));
+        }
+        if !self.scenes.get(&at).is_some_and(|s| s.open) {
+            return;
+        }
         // Nobody wanders off once the boss is down.
         let Some(r) = self.runs.get(&run).filter(|r| !r.cleared) else { return };
-        let Some(gates) = scene.map.gates else { return };
-        let (doors, here) = (r.doors(cell), self.standing(at));
+        let doors = r.doors(cell);
         let tower = r.dungeon.tower.is_some();
-        let reach = if tower { tower::STAIRS } else { DOOR_REACH };
-        let touched = SIDES.iter().zip(gates).find(|((bit, ..), gate)| {
+        let touched = SIDES.iter().zip(gates).enumerate().find(|(side, ((bit, ..), gate))| {
+            let reach = if tower { tower::STAIRS } else { DOOR_REACH[side / 2] };
             let near = |p: &[f32; 2]| (0..2).all(|i| (p[i] - gate[i]).abs() <= reach[i]);
-            doors & bit != 0 && here.iter().any(|(.., p)| near(p))
+            doors & bit != 0 && here.iter().any(|(came, p)| *came != Some(*side) && near(p))
         });
-        let Some((&(_, [dx, dy], by), _)) = touched else { return };
+        let Some((_, (&(_, [dx, dy], by), _))) = touched else { return };
         let (Some(x), Some(y)) = (cell[0].checked_add_signed(dx), cell[1].checked_add_signed(dy)) else { return };
+        if r.is_boss([x, y]) && r.barred() {
+            // Said once in a while, not for as long as one stands there.
+            if let Some(text) = self.still_barred(run).filter(|_| self.tick.is_multiple_of(u64::from(TICKS_PER_SECOND) * 3)) {
+                self.broadcast(at, &ToClient::Notice { text });
+            }
+            return;
+        }
         let new = !self.scenes.contains_key(&Where::Run(run, [x, y]));
         if let Err(e) = self.open_cell(run, [x, y]) {
             return eprintln!("next room: {e:#}");
         }
+        self.bring_company(at, Where::Run(run, [x, y]), run, by);
         // The whole party goes through together, the fallen included.
         let party: Vec<(Id, Conn)> =
             self.scenes.get(&at).map(|s| s.players.iter().map(|(i, c)| (*i, *c)).collect()).unwrap_or_default();
@@ -1714,7 +1759,7 @@ fn card_of(a: &Actor, rank: usize) -> ActorCard {
     let index = a.body.index;
     let look = match a.sort() {
         Sort::Player if a.body.role.is_some() => Look::Fighter {
-            job: index,
+            job: a.body.role.as_ref().map_or(0, |r| r.who.job),
             worn: a.body.role.iter().flat_map(|r| &r.who.worn).map(|(item, _)| *item).collect(),
             rank: rank as u8,
             enemy: a.team == MONSTERS,
@@ -1737,6 +1782,20 @@ fn player_card(play: &Play, hp_max: f32) -> ActorCard {
         }
     };
     ActorCard { id: play.me, name: play.save.name.clone(), look, level: play.level, hp_max, badge: None }
+}
+
+fn at_door(side: usize, gate: [f32; 2], pos: [f32; 2]) -> bool {
+    (0..2).all(|i| (pos[i] - gate[i]).abs() <= DOOR_REACH[side / 2][i])
+}
+
+/// Far enough inside of a door not to walk straight out again.
+fn inside_of(side: usize, [x, y]: [f32; 2]) -> [f32; 2] {
+    match side {
+        LEFT => [x + 80.0, y],
+        RIGHT => [x - 80.0, y],
+        UP => [x, y + 60.0],
+        _ => [x, y - 60.0],
+    }
 }
 
 /// The closest place to `aim` where a fighter fits and no exit triggers.

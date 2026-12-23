@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use dfo_data::{
     Action, Amplify, Ani, AudioTags, CashShop, Character, Content, Creature, CutIn, Lessons, Raising, Dungeon, Emoticon, Episode, Equipment, Goods, GoodsList, GraphicEffect, GuildRules, List,
-    Monster, Npc, Object, Particle, Prices, Quest, QuestRules, RegionMap, Reseal, Shine, Shop, Skill, Tables, Town, Upgrades, Voices, WorldMap, fill_image_name, normalize_job,
+    Monster, Npc, Object, Particle, Prices, Quest, QuestRules, RegionMap, Reseal, Shine, Shop, Skill, Speaker, Tables, Town, Upgrades, Voices, WorldMap, fill_image_name, normalize_job,
     quest_list,
 };
 use dfo_formats::{Packs, Script};
@@ -149,7 +149,7 @@ pub struct Assets {
     pub episodes: Vec<Episode>,
     pub regions: Vec<RegionMap>,
     /// Large pictures of people for conversations.
-    pub portraits: HashMap<i32, (String, u32)>,
+    pub portraits: HashMap<Speaker, (String, u32)>,
     fighters: List,
     npcs: List,
     objects: List,
@@ -426,6 +426,11 @@ impl Assets {
     pub fn fighter_name(&self, index: i32) -> String {
         let script = self.fighters.get(&index).and_then(|path| self.script(path));
         script.map(|s| self.content.tag_text(&s, "minimum info")).unwrap_or_default()
+    }
+
+    pub fn fighter_job(&self, index: i32) -> Option<i32> {
+        let script = self.fighters.get(&index).and_then(|path| self.script(path))?;
+        Some(script.get("minimum info")?.get(1)?.as_i64()? as i32)
     }
 
     pub fn object(&self, index: i32) -> Option<Object> {

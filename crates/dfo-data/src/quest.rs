@@ -1,6 +1,11 @@
 //! Quests: who gives them, what they ask for and what they pay.
 
-use crate::{Content, List, name, stackable::counted, tag_name};
+use crate::{
+    Content, List, name,
+    stackable::counted,
+    tag_name,
+    things::{Speaker, who_says},
+};
 use anyhow::{Context, Result, bail};
 use dfo_formats::{Script, Token};
 use std::collections::HashMap;
@@ -103,6 +108,28 @@ pub enum Reward {
     ExpertJob(i32),
 }
 
+/// Something said in a dungeon to whoever is on the quest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Said {
+    pub map: i32,
+    /// Once the room is won, not on coming in.
+    pub won: bool,
+    /// Or above.
+    pub difficulty: u8,
+    pub lines: Vec<(Speaker, String)>,
+}
+
+/// A letter that has to do with a quest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QuestLetter {
+    /// It comes with the quest's end, or else on reaching the level for it.
+    pub after: bool,
+    pub title: String,
+    pub text: String,
+    /// Item 0 is gold, and here it is as much as it says.
+    pub items: Vec<(i32, u32)>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Quest {
     pub name: String,
@@ -115,7 +142,8 @@ pub struct Quest {
     /// Nobody offers it: withdrawn, or part of an event.
     pub withdrawn: bool,
     pub event: bool,
-    pub jobs: Vec<String>,
+    /// Classes, some with the only sub-class it is for. None is everyone.
+    pub jobs: Vec<(String, Option<i32>)>,
     pub grow_type: Option<i32>,
     pub levels: (u32, u32),
     /// All of any one of these must be done before.
@@ -144,6 +172,12 @@ pub struct Quest {
     pub task: String,
     /// What is said once it is done.
     pub thanks: String,
+    /// What its parts are called, for those that have a name of their own.
+    pub labels: Vec<String>,
+    pub said: Vec<Said>,
+    pub letter: Option<QuestLetter>,
+    /// This person is not in town as long as it lasts.
+    pub missing: Option<i32>,
 }
 
 fn ints(tokens: &[Token]) -> Vec<i32> {
@@ -169,6 +203,21 @@ fn target(kind: i32, index: i32) -> Target {
 }
 
 impl Quest {
+    /// Whether it can be done with these dungeons, items and rooms. Some of the data is for places that are not in the game.
+    pub fn possible(&self, there: impl Fn(i32) -> bool, exists: impl Fn(i32) -> bool, room: impl Fn(i32) -> bool) -> bool {
+        let there = |dungeon: Option<i32>| dungeon.is_none_or(&there);
+        match &self.goal {
+            Goal::Bring(things) => things.iter().filter(|(item, _)| *item != 0).all(|(item, _)| {
+                let mut places = self.finds.iter().filter(|f| f.item == *item).peekable();
+                exists(*item) && (places.peek().is_none() || places.any(|f| there(f.dungeon)))
+            }),
+            Goal::Clear { dungeon, .. } => there(*dungeon),
+            Goal::Hunt(prey) => prey.iter().all(|p| there(p.dungeon)),
+            Goal::Room { map, .. } => room(*map),
+            Goal::Meet(_) | Goal::Rank(_) => true,
+        }
+    }
+
     pub fn load(content: &Content, file: &str) -> Result<Self> {
         let s = content.script(file)?;
         let int = |tag: &str| s.i64(tag).map(|n| n as i32);
@@ -216,7 +265,7 @@ impl Quest {
             taker: int("complete npc index").and_then(some).unwrap_or(giver),
             withdrawn: int("exposed by npc") == Some(0),
             event: int("event") == Some(1),
-            jobs: s.get("job").unwrap_or_default().iter().filter_map(name).filter(|j| j != "all").collect(),
+            jobs: classes(&s),
             grow_type: int("grow type").and_then(some),
             levels: (
                 levels.first().map_or(1, |l| (*l).max(1) as u32),
@@ -243,15 +292,51 @@ impl Quest {
             offer: content.tag_text(&s, "depend message"),
             task: content.tag_text(&s, "condition message"),
             thanks: content.tag_text(&s, "solve message"),
+            labels: block("substitutive names").iter().filter_map(|t| content.display(t)).collect(),
+            said: s.blocks("dialog").filter_map(|t| Said::read(content, t, giver)).collect(),
+            letter: int("mail time").map(|when| QuestLetter {
+                after: when == 1,
+                title: content.tag_text(&s, "mail title"),
+                text: content.tag_text(&s, "mail contents"),
+                items: counted(block("mail enclose")),
+            }),
+            missing: int("delete npc index").and_then(some),
         })
     }
 
     /// Whether someone of this class and level could have it, whatever was done before.
     pub fn suits(&self, job: &str, grow_type: i32, level: u32) -> bool {
-        (self.jobs.is_empty() || self.jobs.iter().any(|j| crate::normalize_job(j) == crate::normalize_job(job)))
+        let fits = |(j, grow): &(String, Option<i32>)| {
+            crate::normalize_job(j) == crate::normalize_job(job) && grow.is_none_or(|g| g == grow_type)
+        };
+        (self.jobs.is_empty() || self.jobs.iter().any(fits))
             && self.grow_type.is_none_or(|g| g == grow_type)
             && (self.levels.0..=self.levels.1).contains(&level)
     }
+}
+
+impl Said {
+    /// 0, whether it is for the end, the room and difficulty for coming in, 0, 0, the room for the
+    /// end, and the words. The rooms and difficulties fit what the quests with them ask for.
+    fn read(content: &Content, tokens: &[Token], giver: i32) -> Option<Self> {
+        let numbers = ints(tokens);
+        let at = |i: usize| numbers.get(i).copied().unwrap_or(0);
+        let won = at(1) == 1;
+        let words = content.display(tokens.get(numbers.len())?)?;
+        let map = if won { at(6) } else { at(2) };
+        let lines = who_says(&words, Speaker::Npc(giver));
+        Some(Self { map, won, difficulty: hard(at(3)).unwrap_or(0), lines }).filter(|s| s.map > 0 && !s.lines.is_empty())
+    }
+}
+
+/// Who may have it. `[target character]` lists several classes, each with its sub-class; its last
+/// number is -1 everywhere.
+fn classes(s: &Script) -> Vec<(String, Option<i32>)> {
+    if let Some(list) = s.block("target character") {
+        let one = |(i, t): (usize, &Token)| Some((name(t)?, list.get(i + 1).and_then(Token::as_i64).and_then(|n| some(n as i32))));
+        return list.iter().enumerate().filter_map(one).collect();
+    }
+    s.get("job").unwrap_or_default().iter().filter_map(name).filter(|j| j != "all").map(|j| (j, None)).collect()
 }
 
 /// Who if anyone, dungeon, difficulty, item, count, chance and most.

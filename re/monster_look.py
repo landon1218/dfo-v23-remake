@@ -1,6 +1,6 @@
 """Draw monsters with their gear: monster_look.py OUT.png [--body ORDER] MOB[+EQU,EQU…][@MOTION:FRAME] …
 MOB is a path below monster/, EQU below equipment/monster/, with `=0:3` for the numbers in its pictures. Without +EQU the file's own [equipment] is worn."""
-import functools, os, re, struct, subprocess, sys
+import functools, math, os, re, struct, subprocess, sys
 from PIL import Image, ImageDraw
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PVF = os.path.join(ROOT, "re", "pvf")
@@ -45,6 +45,26 @@ def frame(ani, n):
     pos = re.search(r"\[IMAGE POS\]\s*(-?\d+)\s+(-?\d+)", part)
     glow = "DODGE" in part.upper()
     return (image[1], int(image[2]), int(pos[1]), int(pos[2]), glow) if image and image[1] else None
+
+
+def placed(ani, n, x, y, picture):
+    """A picture whose corner is at x, y as its frame sizes and turns it: its new corner and itself."""
+    parts = re.split(r"\[FRAME\d+\]", text(ani))[1:]
+    part = parts[min(n, len(parts) - 1)]
+    turn = float((re.search(r"\[IMAGE ROTATE\]\s*(-?[\d.]+)", part) or [0, 0])[1])
+    rate = re.search(r"\[IMAGE RATE\]\s*(-?[\d.]+)\s+(-?[\d.]+)", part)
+    sx, sy = (float(rate[1]), float(rate[2])) if rate else (1, 1)
+    if turn == 0 and (sx, sy) == (1, 1): return x, y, picture
+    w, h = picture.size
+    c, s = math.cos(turn), math.sin(turn)
+    ends = [(sx * (X * c + Y * s), sy * (Y * c - X * s)) for X in (x, x + w) for Y in (y, y + h)]
+    left, top = (math.floor(min(e[i] for e in ends)) for i in (0, 1))
+    right, bottom = (math.ceil(max(e[i] for e in ends)) for i in (0, 1))
+    # From each place on the new picture back to the one it shows.
+    a, b, d, e = c / sx, -s / sy, s / sx, c / sy
+    size = (max(1, right - left), max(1, bottom - top))
+    turned = picture.transform(size, Image.AFFINE, (a, b, a * left + b * top - x, d, e, d * left + e * top - y), Image.BILINEAR)
+    return left, top, turned
 
 
 def layers(spec, body):
@@ -99,4 +119,5 @@ def main():
     sheet.save(out)
 
 
-main()
+if __name__ == "__main__":
+    main()
