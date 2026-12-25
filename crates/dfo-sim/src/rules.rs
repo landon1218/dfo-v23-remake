@@ -98,6 +98,9 @@ pub struct Stats {
     /// Percent more experience.
     pub learning: f32,
     pub hit_recovery: f32,
+    /// How often a monster strikes when it can, in percent, and from how far off it sees someone (0: everyone).
+    pub warlike: f32,
+    pub sight: f32,
     /// Percent longer that those struck reel.
     pub stun_given: f32,
     /// What the Gunner's skills change about the gun in hand: percent less wait between shots, percent faster
@@ -210,6 +213,8 @@ impl Stats {
             "physical cut" => on(&mut self.physical_cut),
             "magical cut" => on(&mut self.magical_cut),
             "hit recovery" => on(&mut self.hit_recovery),
+            "warlike" => on(&mut self.warlike),
+            "sight" => on(&mut self.sight),
             "jump power" => on(&mut self.jump_power),
             "weight" => on(&mut self.weight),
             "lightness" => on(&mut self.lightness),

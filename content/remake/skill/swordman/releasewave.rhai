@@ -7,7 +7,8 @@ fn start(me) {
     me.last(me.fixed(0));
     me.effect("releasewave1", 1);
     me.effect("releasewave2", -1);
-    me.sound("WAVE_EMISSION");
+    me.sound("SM_WAVE");
+    me.sound("WAVE_CREATE");
     me.make(20018, 0, 0, 0, #{ power: me.info(0) });
     me.shake(3, 200);
 }

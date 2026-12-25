@@ -9,6 +9,7 @@ fn start(me) {
         me.play("etc", 90);
         me.stop_lingering();
         me.make(20058, 200, 0, 0, #{ power: me.info(9), ms: me.tuned("we finish eye time"), light: me.tuned("we finish light delay") });
+        me.remember("wave eye ends", 1);
         return;
     }
     if me.stage == 0 {
@@ -16,10 +17,12 @@ fn start(me) {
         let ms = me.casting_ms / me.cast_speed;
         me.within(ms);
         me.casting(ms);
-        return me.sound("SM_WAVE_EYE");
+        return me.sound("A_DARK");
     }
     me.play("etc", 90);
     me.linger(me.fixed(0));
+    me.effect("waveeye/aurarange1", -101);
+    me.effect("waveeye/aurarange2", -100);
     me.flash([200, 200, 400, 200, 0, 0, 0]);
 }
 
@@ -40,6 +43,14 @@ fn frame(me, n) {
 
 fn tick(me) { if (me.stage == 10 || me.stage == 11) && me.frame >= 3 && me.pressed("attack") { me.enter(me.stage + 1); } }
 fn over(me) { if me.stage == 0 && this.ends != true { me.enter(1); } else { me.done(); } }
+
+// It is dark behind everyone for as long as it lasts.
+fn buff_start(me) {
+    me.remember("wave eye ends", 0);
+    me.darken(85);
+}
+
+fn buff_end(me) { if me.recall("wave eye ends") == 0 { me.darken(0); } }
 
 fn buff_tick(me) {
     if !me.every(250) { return; }

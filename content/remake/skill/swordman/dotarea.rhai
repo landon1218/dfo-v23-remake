@@ -7,7 +7,9 @@ fn start(me) {
         this.off = true;
         return me.last(200);
     }
-    if this.spell(me, 300) { me.linger(0); }
+    if !this.spell(me, 300) { return me.sound("SM_KILL_WAVE"); }
+    me.sound("KILL_WAVE_LOOP");
+    me.linger(0);
 }
 
 fn over(me) { if me.stage == 0 && this.off != true { me.enter(1); } else { me.done(); } }

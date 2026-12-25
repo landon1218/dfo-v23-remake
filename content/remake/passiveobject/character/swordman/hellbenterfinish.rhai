@@ -10,6 +10,7 @@ fn start(me) {
     me.wear(7, 1);
     me.strike_as("stand", 0);
     me.power(this.power);
+    me.pour("hellbenterloop", 0, 0, 0);
     this.n = 0;
 }
 
@@ -31,6 +32,8 @@ fn tick(me) {
         me.power(this.last);
         for foe in me.foes_round(this.reach + 60) { me.hit(foe); }
         me.shake(10, 500);
+        me.burst("passiveobject/character/swordman/particle/hellbenterdisappear.ptl", 0, 0, 0);
+        for n in 1..=2 { me.scene("passiveobject/character/swordman/animation/hellbenterfinish/disappear" + n, 0, n, 0); }
         me.done();
     }
 }

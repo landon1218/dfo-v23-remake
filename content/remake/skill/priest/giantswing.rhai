@@ -2,6 +2,8 @@
 // more and the faster he turns, then a last great swing. Columns: 0 a turn's percent, 1 the last swing's percent,
 // 2 turns, 3 most turns. Fixed: 0 and 1 speed across and in depth, 2 presses a second for the most turns, 3 how fast
 // he turns then, in percent. Code: 00712390 and 0070d7d0 state 0x17 (stage 0 ready, 1 a turn, 2 the last).
+fn ready(me) { this.armed(me) }
+
 fn start(me) {
     me.play("etc", me.stage + 4);
     switch me.stage {

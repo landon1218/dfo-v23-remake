@@ -670,8 +670,10 @@ impl Game {
         if let Ok(play) = self.playing_mut(conn)
             && play.save.token_day != today()
         {
+            let days = if play.save.token_day == 0 { 0 } else { today().saturating_sub(play.save.token_day) };
             super::trade::daily_tokens(&mut play.save);
             play.save.tokens += play.more_tokens();
+            self.fade(conn, days);
         }
     }
 }

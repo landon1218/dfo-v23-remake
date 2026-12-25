@@ -8,6 +8,7 @@ fn start(me) {
         wide: me.info(1), strength: me.info(2), time: me.info(0) + 400, untouchable: me.fixed(1),
     });
     me.sound("FT_NEN_GUARD");
+    me.sound("P_NENGUARD_START");
 }
 
 fn over(me) { this.after_spell(me); }

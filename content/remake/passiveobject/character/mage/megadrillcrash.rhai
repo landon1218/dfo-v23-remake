@@ -1,5 +1,9 @@
-// Mega Drill landing shockwave (23053).
+// The Mega Drill hitting the ground (23053), with dust on both sides.
+const ANI = "passiveobject/character/mage/animation/megadrill/crash";
+
 fn start(me) {
-    me.strike(0);
-    me.power(this.power);
+    for part in ["floor", "over", "under"] { this.both_halves(me, global::ANI + part); }
+    me.effect(global::ANI + "crash", 1);
+    me.effect(global::ANI + "dust", 1);
+    me.shake(6, 250);
 }

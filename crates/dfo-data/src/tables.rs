@@ -32,8 +32,9 @@ pub struct Difficulty {
 
 #[derive(Debug, Clone)]
 pub struct Tables {
-    /// Level 1 first.
-    pub monsters: Vec<MonsterBase>,
+    /// By `[ability table]`: 0 everyone, 1 the summoned, 2 the War Rooms, 3 the Chaos dungeons; each level (the dungeon's
+    /// number for the last two) with what it gives, lowest first.
+    pub monsters: [Vec<(u32, MonsterBase)>; 4],
     /// Normal, expert, master, king.
     pub difficulty: [Difficulty; 4],
     /// Total experience needed to leave level 1, 2, 3…
@@ -99,14 +100,11 @@ impl Tables {
         let numbers = |path: &str| -> Result<Vec<f64>> {
             Ok(content.script(path)?.tokens.iter().filter_map(|t| t.as_f64()).collect())
         };
-        let rows = numbers("monster/monsterbaseparameter.tbl")?;
-        ensure!(rows.len() % 11 == 0, "monster base table has {} numbers", rows.len());
-        let monsters = rows
-            .chunks_exact(11)
-            .enumerate()
-            .map(|(i, r)| {
-                ensure!(r[0] == (i + 1) as f64, "monster base table: level {} at row {}", r[0], i + 1);
-                Ok(MonsterBase {
+        let strengths = |of: &str| -> Result<Vec<(u32, MonsterBase)>> {
+            let rows = numbers(&format!("monster/{of}monsterbaseparameter.tbl"))?;
+            ensure!(!rows.is_empty() && rows.len() % 11 == 0, "the {of} monster table has {} numbers", rows.len());
+            let row = |r: &[f64]| {
+                let base = MonsterBase {
                     strength: r[1],
                     vitality: r[2],
                     intelligence: r[3],
@@ -117,9 +115,14 @@ impl Tables {
                     physical_defense: r[8],
                     magical_attack: r[9],
                     magical_defense: r[10],
-                })
-            })
-            .collect::<Result<_>>()?;
+                };
+                (r[0] as u32, base)
+            };
+            let rows: Vec<_> = rows.chunks_exact(11).map(row).collect();
+            ensure!(rows.is_sorted_by_key(|r| r.0), "the {of} monster table is out of order");
+            Ok(rows)
+        };
+        let monsters = [strengths("")?, strengths("summon")?, strengths("warroom")?, strengths("chaos")?];
         let d = numbers("monster/monsterapcdifficultybonus.tbl")?;
         ensure!(d.len() >= 44, "difficulty table has {} numbers", d.len());
         let difficulty = std::array::from_fn(|i| {
@@ -156,7 +159,13 @@ impl Tables {
     }
 
     pub fn monster(&self, level: u32) -> MonsterBase {
-        self.monsters[(level.max(1) as usize - 1).min(self.monsters.len() - 1)]
+        self.strength(0, level)
+    }
+
+    /// The same out of one of the other tables. A level beyond them gets the nearest there is.
+    pub fn strength(&self, table: usize, level: u32) -> MonsterBase {
+        let rows = &self.monsters[table.min(self.monsters.len() - 1)];
+        rows[rows.partition_point(|r| r.0 <= level).max(1) - 1].1
     }
 
     /// The level a total amount of experience amounts to.

@@ -5,13 +5,15 @@ const USE = ["skill"];
 
 fn start(me) {
     me.play("etc", 46);
+    me.effect(this.own(me, "airraid", "atairraid"), 1);
+    if this.female(me) { me.scene("atairraiddust", 0, 0, 0); }
     me.shift(me.fixed(3), 0);
     me.move_at(max(120, me.info(0)), 0, me.fixed(2));
     me.strike(5);
     me.power(me.info(2));
     me.raise(me.info(3));
     this.second = false;
-    this.voice(me, "GN_AIRRAID", "FG_SONIC_SPIKE");
+    if this.female(me) { me.sound("FG_SONIC_SPIKE"); }
 }
 
 fn frame(me, n) {

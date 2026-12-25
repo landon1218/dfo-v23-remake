@@ -13,6 +13,8 @@ const EFFECTS = "interface/status_icon.img"
 const CORNER = Vector2(8, 40)
 const WIDE = 230.0
 const LIME = Color8(120, 222, 57)
+## The skill that stands for the Enchanter's craft.
+const ENCHANTING = 191
 
 ## Slots of the gear: where they stand, and where their picture lies in frame 14.
 const GEAR = {
@@ -227,7 +229,7 @@ func refresh() -> void:
 		for cell: Control in cells[name]:
 			cell.put(sheet.worn.get(name, {}))
 	for one in figures:
-		one.dress(game, sheet.job, sheet.outfit)
+		one.dress(game, sheet.job, sheet.grow_type, sheet.outfit)
 	pet.show_creature(game, sheet.worn.get("creature", {}).get("index", -1))
 
 	var span := maxi(sheet.exp_to - sheet.exp_from, 1)
@@ -239,7 +241,7 @@ func refresh() -> void:
 	duels.text = "%d Won  %d Lost" % [sheet.duels_won, sheet.duels_lost]
 	duels.mouse_filter = MOUSE_FILTER_STOP
 	duels.tooltip_text = "%s Victory Points\n%s / %s to the next rank" % [Bag.commas(sheet.medals), Bag.commas(sheet.duel_points - sheet.duel_from), Bag.commas(maxi(sheet.duel_to - sheet.duel_from, 0))]
-	duel_rank.texture = Art.tex("interface/pvp_ranksmall.img", sheet.rank)
+	duel_rank.texture = Art.tex("interface/pvp_ranksmall.img", Art.small_rank(sheet.rank))
 	purse.text = Bag.commas(sheet.gold)
 
 	var st: Dictionary = sheet.stats
@@ -277,6 +279,8 @@ func list_skills() -> void:
 			rows.append([info.level * 1000 + skill, info, sheet.skills[skill]])
 	rows.sort_custom(func(a, b): return a[0] < b[0])
 	skill_words.text = "%d %s    SP %d" % [rows.size(), "skill" if rows.size() == 1 else "skills", sheet.skill_points]
+	if sheet.craft > 0:
+		rows.push_front([0, {"name": "Magical Enhancement", "icon": game.skill(sheet.job, ENCHANTING).get("icon")}, sheet.craft_level])
 	for row: Array in rows:
 		var bar := Art.bar(Vector2.ZERO, Vector2(211, 32))
 		var icon := TextureRect.new()
@@ -286,6 +290,9 @@ func list_skills() -> void:
 		bar.add_child(icon)
 		bar.add_child(Art.field(row[1].name, Vector2(35, 9), 130))
 		bar.add_child(Art.field("Lv. %d" % row[2], Vector2(165, 9), 40, LIME, HORIZONTAL_ALIGNMENT_RIGHT))
+		if row[0] == 0:
+			bar.mouse_filter = MOUSE_FILTER_PASS
+			bar.tooltip_text = "Enchantment Specialist\n%d / %d to the next level" % [sheet.craft_exp - sheet.craft_from, sheet.craft_to - sheet.craft_from]
 		skill_list.add_child(bar)
 
 

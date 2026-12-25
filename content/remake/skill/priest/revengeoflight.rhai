@@ -9,6 +9,7 @@ fn start(me) {
         me.sound("GET_01");
         return;
     }
+    me.sound("ROL_OUT");
     me.drop("revengeoflight/cast");
     me.linger(me.info(0));
     for friend in this.party_near(me, me.fixed(0)) {

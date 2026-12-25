@@ -4,11 +4,13 @@
 fn start(me) {
     if !this.spell(me, me.fixed(1)) {
         me.wear("blesscast1", 1);
+        for n in 1..=2 { me.pour("blessparticle" + n, 0, 0, 0); }
         me.sound("R_PR_BLESS");
         me.sound("GET_01");
         return;
     }
     me.drop("blesscast1");
+    for n in 1..=2 { me.stem("blessparticle" + n); }
     me.effect("blesscast2", 1);
     me.sound("BLESS_SEND");
     for friend in this.party_near(me, me.fixed(0)) {
@@ -23,4 +25,7 @@ fn start(me) {
 }
 
 fn over(me) { this.after_spell(me); }
-fn leave(me) { me.drop("blesscast1"); }
+fn leave(me) {
+    me.drop("blesscast1");
+    for n in 1..=2 { me.stem("blessparticle" + n); }
+}

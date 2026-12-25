@@ -108,12 +108,18 @@ fn companion_skills(job: i32, stem: &str) -> Vec<(u16, u8)> {
             if stem.contains("wave") || stem.contains("ghost") {
                 out.push((52, 5)); // Wave Manifestation Brand
             }
-            if stem.contains("frenzy") || stem.contains("blood") {
-                out.push((65, 5)); // Frenzy
+            if stem == "outragebreak" {
+                out.push((76, 5)); // Frenzy
+            }
+            if stem == "ghoststepslash" {
+                out.push((18, 5)); // Ghost Step
             }
         }
         1 => {
             out.push((51, 5)); // Sliding Grab
+            if stem == "illusionbomb" {
+                out.push((8, 5)); // Doppelganger
+            }
         }
         2 | 5 => {
             if stem == "robotsexplosion" {
@@ -128,10 +134,14 @@ fn companion_skills(job: i32, stem: &str) -> Vec<(u16, u8)> {
             }
         }
         3 => {
+            if stem == "bellatrix" {
+                out.push((5, 5)); // Neutral Chaser
+            }
             if stem.contains("chaser") {
                 out.push((5, 5)); // Neutral Chaser
                 out.push((6, 5)); // Fire Chaser
                 out.push((40, 5)); // Chaser Generator
+                out.extend([(7, 5), (8, 5), (9, 5), (14, 5)]); // the other Chasers, Palm Strike
             }
             if stem.contains("summonspirit") && stem.contains("higher")
                 || stem == "summonecheverra"
@@ -143,15 +153,15 @@ fn companion_skills(job: i32, stem: &str) -> Vec<(u16, u8)> {
                 out.push((22, 5)); // Naias
                 out.push((23, 5)); // Stalker
                 out.push((24, 5)); // Wisp
-                out.push((79, 5)); // Flame Hulk
+                out.extend([(76, 5), (77, 5), (78, 5), (79, 5)]); // Dead Murker, Glarine, Aquarius, Flame Hulk
             }
         }
         4 => {
             if stem.starts_with("ducking") {
                 out.push((2, 5)); // Ducking Dash
             }
-            if stem == "willdriver" {
-                out.push((14, 5));
+            if ["sway", "hurricaneroll", "shadowboxer"].contains(&stem) {
+                out.push((13, 5)); // Will Driver
             }
             if stem == "doubleshadowboxer" {
                 out.push((35, 5)); // Shadow Clone
@@ -162,20 +172,142 @@ fn companion_skills(job: i32, stem: &str) -> Vec<(u16, u8)> {
     out
 }
 
-/// Optional prerequisite skill to cast right before the target skill so states/summons/chasers exist.
-fn pre_cast_skill(job: i32, stem: &str) -> Option<(u16, f32)> {
+/// What is done around a skill.
+#[derive(Clone, Copy)]
+enum Do {
+    Skill(u16),
+    Attack,
+    Jump,
+    Run,
+    Halt,
+}
+
+/// How a skill is tried: what is done and when (in ms), when the skill itself follows, where the enemies stand, and
+/// for how long it is watched.
+struct Trial {
+    acts: Vec<(f32, Do)>,
+    start: Option<f32>,
+    foes: [f32; 3],
+    lying: bool,
+    /// They neither reel nor move when struck.
+    firm: bool,
+    watch: f32,
+}
+
+/// Active skills that strike nobody: they strengthen, guard, call or move.
+const PEACEFUL: [&[&str]; 5] = [
+    &[
+        "guard", "reflectguard", "autoguard", "ghoststep", "khazan", "darktoleranceup", "overdrive", "reckless", "bremen",
+        "wavemark", "frenzy", "keiga", "kalla", "epidemicrasa", "sacrifice", "diehard",
+    ],
+    &[
+        "crouch", "superarmor", "lightenchantweapon", "attackspeedup", "lighttoleranceup", "slowdownpowerup",
+        "enchantpoison", "aimvitalpoint", "nenguard", "doublethrow", "provocation", "definitegrab",
+        "nenmonsterwhitetiger", "muscleshift",
+    ],
+    &[
+        "flamebullet", "freezebullet", "bulletguard", "silverbullet", "improvepiercing", "stayonjumpshoot",
+        "highanglesliding", "improvehitdelay", "camouflage", "robotics", "revolvercriticaldamageup",
+        "subweaponstuckdown",
+    ],
+    &[
+        "magicaltempoup", "warpondamage", "disenchant", "elementalchain", "aurashield", "chaserautocreate",
+        "mpregenrateup", "chillingpowder", "deathpowder", "sweetcandybar", "provocationdoll",
+    ],
+    &[
+        "ducking", "striking", "changehptomp", "emblemofsafeguard", "fountainoflife", "divinelight", "revengeoflight",
+        "deflectwall", "shadowboxer", "oppressiontalisman", "gloriousbless", "chakraofpassion", "chakraofcalmness",
+        "cure", "bless", "hyunmoo", "sway", "hpmaxuppersonal", "hpmaxupparty", "healwind", "slowheal", "fastheal",
+    ],
+];
+
+fn is_peaceful(job: i32, stem: &str) -> bool {
+    const ALL: [&str; 5] = ["backstep", "jumppowerup", "magicalattackup", "superarmoroncast", "quickstanding"];
+    ALL.contains(&stem) || PEACEFUL[if job == 5 { 2 } else { job as usize }].contains(&stem)
+}
+
+fn trial(job: i32, skill: u16, stem: &str) -> Trial {
+    use Do::{Attack, Halt, Jump, Run, Skill};
+    let near = [55.0, 120.0, 220.0];
+    let plain = Trial { acts: Vec::new(), start: None, foes: near, lying: false, firm: false, watch: 5400.0 };
+    let after = |acts: Vec<(f32, Do)>, start: f32| Trial { acts, start: Some(start), ..plain };
+    let summons = |lower: u16| vec![(16.0, Skill(lower)), (1100.0, Skill(lower)), (2200.0, Skill(lower))];
+    let again = |times: &[f32]| times.iter().map(|&at| (at, Skill(skill))).collect::<Vec<_>>();
     match (job, stem) {
-        (4, "duckingstraight" | "duckingbodyblow" | "duckingupper") => Some((2, 120.0)),
-        (2 | 5, "robotsexplosion") => Some((27, 400.0)),
-        (2 | 5, "g2") => Some((79, 300.0)),
-        (2 | 5, "g3") => Some((79, 300.0)),
-        (3, "chaserlaunch" | "chasersexplosion") => Some((40, 300.0)),
-        (3, "sacrificespirit" | "followme" | "summonmonsterreckless") => Some((21, 700.0)),
-        (3, "summonspiritfirehigher") => Some((21, 700.0)),
-        (3, "summonspiritwaterhigher") => Some((22, 700.0)),
-        (3, "summonspiritdarkhigher") => Some((23, 700.0)),
-        (3, "summonspiritlighthigher") => Some((24, 700.0)),
-        _ => None,
+        (0, "backstepcutter") => Trial { foes: [-60.0, -20.0, 40.0], ..after(vec![(16.0, Skill(169))], 120.0) },
+        (0, "weaponcombo") => after(vec![(16.0, Attack), (250.0, Attack), (500.0, Attack), (750.0, Attack)], 900.0),
+        (0, "outragebreak") => after(vec![(16.0, Skill(76))], 1500.0),
+        (0, "ghoststepslash") => Trial {
+            foes: [250.0, 380.0, 500.0],
+            ..after(vec![(16.0, Skill(18)), (900.0, Run), (1700.0, Halt)], 1500.0)
+        },
+        // What ends it comes with the key.
+        (0, "waveeye") => Trial { acts: again(&[4000.0]), start: Some(50.0), watch: 9500.0, ..plain },
+        (0, "hellbenter") => Trial { acts: again(&[3000.0]), start: Some(50.0), watch: 6500.0, ..plain },
+        (0, "blache") => Trial { watch: 11_000.0, ..plain },
+        (0, "dashattackmultihit") | (4, "secondupper") => after(vec![(16.0, Run), (300.0, Attack), (720.0, Halt)], 420.0),
+        (1, "dashafterdash") => Trial {
+            foes: [150.0, 190.0, 240.0],
+            ..after(vec![(16.0, Run), (300.0, Attack), (720.0, Halt), (800.0, Skill(skill)), (1200.0, Skill(skill))], 420.0)
+        },
+        (1, "mount" | "holdup") => Trial { lying: true, ..plain },
+        (1, "stomp") => Trial { foes: [30.0, 50.0, 120.0], ..after(vec![(16.0, Jump)], 350.0) },
+        (1, "strongestlowkick") => Trial { watch: 8000.0, ..plain },
+        // Her side's blows make the flowers bloom.
+        (1, "nenflower") => {
+            Trial { watch: 9000.0, ..after((0..20).map(|n| (1000.0 + n as f32 * 300.0, Attack)).collect(), 50.0) }
+        }
+        (1, "poisonmist") => Trial { acts: again(&[3000.0]), start: Some(50.0), watch: 5500.0, ..plain },
+        (2 | 5, "robotrx78" | "robotexs" | "robottempester" | "sparrowfactory") => {
+            Trial { foes: [140.0, 220.0, 300.0], watch: 12_000.0, ..plain }
+        }
+        (2 | 5, "robotez8") => Trial { watch: 12_000.0, ..plain },
+        (2 | 5, "robotsexplosion") => after(vec![(16.0, Skill(27))], 400.0),
+        (2 | 5, "g2" | "g3") => after(vec![(16.0, Skill(79))], 1500.0),
+        (2 | 5, "walkshoot") => after((0..8).map(|n| (500.0 + n as f32 * 250.0, Attack)).collect(), 50.0),
+        (2 | 5, "turningshoot") => Trial { foes: [-130.0, -180.0, 120.0], ..plain },
+        (2 | 5, "grenadenone" | "grenadelight" | "grenadewater") => {
+            Trial { acts: again(&[900.0, 1800.0]), start: Some(50.0), ..plain }
+        }
+        // Out of a blow taken from the one who strikes at 200 ms.
+        (3, "warpondamage") => after(Vec::new(), 520.0),
+        // Right after the palm strike her Chasers can be sent.
+        (3, "chaserlaunch") => after(vec![(16.0, Skill(40)), (1500.0, Skill(14))], 2300.0),
+        (3, "chasersexplosion") => after(vec![(16.0, Skill(40))], 1500.0),
+        (3, "bellatrix") => {
+            // Each chain of basic attacks gives one of the four Chasers it takes.
+            let acts = (0..56).map(|n| (16.0 + n as f32 * 250.0, Attack)).collect();
+            Trial { foes: [80.0, 220.0, 360.0], firm: true, watch: 12_000.0, ..after(acts, 14_200.0) }
+        }
+        (3, "summonspiritfire" | "summonspiritwater" | "summonspiritdark" | "summonspiritlight" | "summonhodor") => {
+            Trial { watch: 9000.0, ..plain }
+        }
+        (3, "summonsandor" | "summonauxo" | "summonluis") => Trial { watch: 9000.0, ..plain },
+        (3, "summonbabydragon") => Trial { foes: [120.0, 200.0, 300.0], watch: 14_000.0, ..plain },
+        (3, "thunderstrike") => after((0..6).map(|n| (900.0 + n as f32 * 300.0, Attack)).collect(), 50.0),
+        (3, "sacrificespirit" | "followme" | "summonmonsterreckless" | "summonspiritfirehigher") => after(summons(21), 3400.0),
+        (3, "summonspiritwaterhigher") => after(summons(22), 3400.0),
+        (3, "summonspiritdarkhigher") => after(summons(23), 3400.0),
+        (3, "summonspiritlighthigher") => after(summons(24), 3400.0),
+        (3, "summonecheverra") => {
+            // Three of the higher spirits, each of which takes lower ones with it.
+            let mut all = Vec::new();
+            for (n, (lower, higher)) in [(21, 79), (22, 78), (23, 76)].into_iter().enumerate() {
+                let at = n as f32 * 5000.0;
+                all.extend(summons(lower).into_iter().map(|(ms, what)| (ms + at, what)));
+                all.push((at + 3400.0, Skill(higher)));
+            }
+            after(all, 15_500.0)
+        }
+        (4, "duckingstraight" | "duckingbodyblow" | "duckingupper") => after(vec![(16.0, Skill(2))], 120.0),
+        // Two of them pass the ball round; the second stands further on.
+        (4, "baekho") => Trial {
+            foes: [180.0, 280.0, 380.0],
+            ..after(vec![(16.0, Skill(skill)), (1200.0, Run), (3600.0, Halt)], 6200.0)
+        },
+        // What the Monk does within the circle of his weapon.
+        (4, "sway" | "hurricaneroll" | "shadowboxer") => after(vec![(16.0, Skill(13))], 1500.0),
+        _ => plain,
     }
 }
 
@@ -210,6 +342,8 @@ fn test_one_skill(
     for item_id in [3037, 3038, 3039, 3040, 3041, 3042] {
         me.pockets.insert(item_id, 999);
     }
+    // Item 0 is gold.
+    me.pockets.insert(0, 1_000_000);
     let before_stats = format!("{:?}", me.stats);
     room.add(me);
 
@@ -219,14 +353,18 @@ fn test_one_skill(
     room.add(ally);
 
     // Add enemies at melee, mid, and far range (plus one lying down, one attacking back if needed).
-    for (i, x) in [55.0f32, 120.0, 220.0].iter().enumerate() {
+    let trial = trial(job, skill, &stem);
+    for (i, x) in trial.foes.iter().enumerate() {
         let id = 2 + i as u32;
         let mut target = Actor::new(id, MONSTERS, dummy_body.clone(), [1000.0 + x, 300.0 + i as f32 * 4.0, 0.0]);
         target.left = true;
         room.add(target);
         let t = room.actors.get_mut(&id).unwrap();
         (t.stats.hp_max, t.hp) = (1e7, 1e7);
-        if i == 2 && (stem.contains("down") || stem.contains("punisher") || stem.contains("spriggan")) {
+        if trial.firm {
+            t.shield_for(dfo_data::DamageType::SuperArmor, 1e9);
+        }
+        if trial.lying || i == 2 && (stem.contains("down") || stem.contains("punisher") || stem.contains("spriggan")) {
             t.lie_down();
         }
     }
@@ -259,9 +397,8 @@ fn test_one_skill(
     let air_only = program.used("air") && program.used("not standing");
     let jump_down = program.used("jump when down");
     let use_again = program.used("again");
-    let pre_cast = pre_cast_skill(job, &stem);
-    let start_ms = match pre_cast {
-        Some((_, d)) => d,
+    let start_ms = match trial.start {
+        Some(ms) => ms,
         None if air_only => 180.0,
         None if jump_down => 600.0,
         None if program.used("hurt") && program.used("not standing") => 320.0,
@@ -287,7 +424,9 @@ fn test_one_skill(
     let mut missing_assets = BTreeSet::new();
     let mut missing_sounds = BTreeSet::new();
 
-    let total_ms = 4200.0f32;
+    let total_ms = start_ms + trial.watch;
+    // Once the skill itself is over, ordinary blows show what it added to them.
+    let blows_from = total_ms - 1200.0;
     let total_ticks = (total_ms / 1000.0 * TICKS_PER_SECOND as f32) as u32;
 
     for tick in 0..total_ticks {
@@ -295,10 +434,20 @@ fn test_one_skill(
         let due = |at: f32| ms >= at && ms - TICK * 1000.0 < at;
 
         if let Some(me) = room.actors.get_mut(&1) {
-            if let Some((pre, _)) = pre_cast.filter(|_| due(16.0)) {
-                me.control.presses.push(Press::Skill(pre));
+            for (_, what) in trial.acts.iter().filter(|(at, _)| due(*at)) {
+                match what {
+                    Do::Skill(which) => me.control.presses.push(Press::Skill(*which)),
+                    Do::Attack => me.control.presses.push(Press::Attack),
+                    Do::Jump => me.control.presses.push(Press::Jump),
+                    Do::Run => (me.control.x, me.control.run) = (1, true),
+                    Do::Halt => (me.control.x, me.control.run) = (0, false),
+                }
             }
-            if air_only && due(16.0) {
+            if ms < start_ms && !trial.acts.is_empty() {
+                me.mp = me.stats.mp_max;
+                me.cooldowns.clear();
+            }
+            if air_only && trial.start.is_none() && due(16.0) {
                 me.control.presses.push(Press::Jump);
             }
             if jump_down && me.state == State::Lying && due(start_ms) {
@@ -306,10 +455,10 @@ fn test_one_skill(
             } else if own.info.active && due(start_ms) {
                 me.control.presses.push(Press::Skill(skill));
             }
-            if !own.info.active && tick % 12 == 0 && ms < 2000.0 {
+            if tick % 12 == 0 && if own.info.active { ms > blows_from } else { ms < 2000.0 } {
                 me.control.presses.push(Press::Attack);
             }
-            if use_again && (due(start_ms + 280.0) || due(start_ms + 560.0) || due(start_ms + 850.0)) {
+            if use_again && trial.acts.is_empty() && stem != "dotarea" && (due(start_ms + 280.0) || due(start_ms + 560.0) || due(start_ms + 850.0)) {
                 me.control.presses.push(Press::Skill(skill));
             }
             // Hold skill key briefly (helps charged / channelled skills) then release.
@@ -329,7 +478,9 @@ fn test_one_skill(
         room.step();
 
         if let Some(me) = room.actors.get(&1) {
-            if matches!(me.state, State::Skill(s, _) if s == skill) {
+            // The leap back is a motion of its own.
+            let leaps = stem == "backstep" && (me.pos[0] - 1000.0).abs() > 50.0;
+            if leaps || matches!(me.state, State::Skill(s, _) if s == skill) {
                 entered_skill = true;
             }
             if format!("{:?}", me.stats) != before_stats {
@@ -358,11 +509,11 @@ fn test_one_skill(
 
         for ev in std::mem::take(&mut room.events) {
             match ev {
-                Event::Hit { to, amount, .. } if to != 1 && to != 50 => {
+                Event::Hit { to, amount, .. } if to != 1 && to != 50 && (!own.info.active || ms < blows_from) => {
                     hits += 1;
                     total_damage += amount;
                 }
-                Event::Hurt { to, amount } if to != 1 && to != 50 => {
+                Event::Hurt { to, amount } if to != 1 && to != 50 && (!own.info.active || ms < blows_from) => {
                     hits += 1;
                     total_damage += amount;
                 }
@@ -374,13 +525,20 @@ fn test_one_skill(
                     }
                 }
                 Event::Show { show, .. } => match show {
-                    Show::Attach { file, .. } | Show::Animation { file, .. } | Show::Particle { file, .. } => {
-                        if !file.is_empty() && !env.content.exists(&file) {
+                    Show::Attach { file, .. }
+                    | Show::Animation { file, .. }
+                    | Show::Pour { file, .. }
+                    | Show::Orbit { file, .. }
+                    | Show::Particle { file, .. } => {
+                        if !file.is_empty() && !env.content.exists(&dfo_data::real_file(&file)) {
                             missing_assets.insert(file);
                         }
                     }
                     Show::Sound(tag) => {
-                        if !tag.is_empty() && env.audio.get(&tag).is_none() {
+                        // Over as soon as it has begun.
+                        entered_skill |= stem == "chaserlaunch" && tag.starts_with("LAUNCH_");
+                        // Each class has its own sound for this one.
+                        if !tag.is_empty() && tag != "back step" && env.audio.get(&tag).is_none() {
                             missing_sounds.insert(tag);
                         }
                     }
@@ -397,7 +555,7 @@ fn test_one_skill(
 
     let status = if !script_errors.is_empty() || !missing_assets.is_empty() {
         "FAIL"
-    } else if own.info.active && !entered_skill && !buffed && !jump_down {
+    } else if own.info.active && (!entered_skill || hits == 0 && !is_peaceful(job, &stem)) {
         "WARN"
     } else if !missing_sounds.is_empty() {
         "WARN"

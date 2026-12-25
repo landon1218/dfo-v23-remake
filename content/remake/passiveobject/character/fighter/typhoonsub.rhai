@@ -8,6 +8,9 @@ fn start(me) {
     this.high = [];
     if this.lifted { this.draw_in(me, this.foe); }
     me.strike(-1);
+    me.wear("typhoon/spincore", -1);
+    for n in 1..=3 { me.pour("typhoon" + n, 0, 0, 0); }
+    me.pour("typhoonpaper1", 0, 0, 0);
 }
 
 fn draw_in(me, foe) {
@@ -62,6 +65,10 @@ fn high_reach() { if this.reach_high == () { 300 } else { this.reach_high } }
 
 fn burst(me) {
     me.enter(1);
+    me.drop("typhoon/spincore");
+    for n in 1..=3 { me.stem("typhoon" + n); }
+    me.stem("typhoonpaper1");
+    me.burst("passiveobject/character/fighter/particle/typhoonpaper2.ptl", 0, 0, 0);
     me.play("etc", 0);
     me.effect(1, -1);
     me.strike(0);

@@ -55,6 +55,10 @@ pub struct Monster {
     pub face: Option<(String, u32)>,
     pub level: [u32; 2],
     pub categories: Vec<String>,
+    /// `[ability table]`: which table of strength by level it follows, 1 for the summoned.
+    pub ability_table: usize,
+    /// `[summon skill status up rate]`: percent more of each of the ten values of that table per level of the skill.
+    pub skill_rise: [f32; 10],
     /// `[ability category]`: stat, add (`+`) or multiply (`*`), percent.
     pub abilities: Vec<(String, char, f64)>,
     pub stats: BTreeMap<String, Range>,
@@ -362,6 +366,8 @@ impl Monster {
             }),
             level: pair("level").unwrap_or([1.0, 1.0]).map(|v| v as u32),
             categories: s.block("category").unwrap_or_default().iter().filter_map(crate::name).collect(),
+            ability_table: s.f64("ability table").unwrap_or(0.0) as usize,
+            skill_rise: numbers_of(&s, "summon skill status up rate"),
             abilities: abilities.collect(),
             stats,
             attack_delay: s.f64("attack delay").unwrap_or(0.0),

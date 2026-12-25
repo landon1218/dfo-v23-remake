@@ -22,6 +22,7 @@ fn start(me) {
     me.armor("none");
     me.strike(14);
     me.percent(me.info(0));
+    me.unholy(me.fixed(2));
     me.slide(me.fixed(0), me.fixed(1));
     me.sound("PR_HC_ATK");
     me.sound("H_COUNTER");

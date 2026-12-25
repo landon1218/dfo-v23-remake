@@ -6,5 +6,9 @@ fn start(me) {
 }
 
 fn tick(me) {
-    if me.barrier_left <= 0 { me.done(); }
+    if me.barrier_left <= 0 {
+        me.sound("DW_OUT");
+        me.burst("passiveobject/character/priest/particle/deflectwall.ptl", 0, 0, 0);
+        me.done();
+    }
 }

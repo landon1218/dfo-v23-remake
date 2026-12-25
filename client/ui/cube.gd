@@ -78,7 +78,7 @@ func refresh() -> void:
 	for cell in pair:
 		if cell.item and int(sheet.bag.get(cell.get_meta("from"), {}).get("index", 0)) != cell.item.index:
 			cell.put({})
-	figure.dress(game, sheet.job, sheet.outfit)
+	figure.dress(game, sheet.job, sheet.grow_type, sheet.outfit)
 	var there := pair.filter(func(cell): return not cell.item.is_empty())
 	var kinds := there.map(func(cell): return game.item(cell.item.index).slot)
 	go.disabled = there.size() < 2 or kinds[0] != kinds[1]

@@ -12,7 +12,7 @@ use std::{
 };
 
 /// Raise this whenever a message changes shape.
-pub const VERSION: u32 = 20;
+pub const VERSION: u32 = 21;
 pub const PORT: u16 = 7050;
 /// Starting NX granted to every character.
 pub const STARTING_NX: u32 = 2_000;
@@ -102,6 +102,8 @@ pub enum ToServer {
     Craft { place: u16, count: u32 },
     /// Have somebody make what a recipe of theirs says.
     Produce { recipe: i32, count: u32 },
+    /// As an Enchanter, use the scroll at one place on the gear at another.
+    Enchant { scroll: u16, on: u16 },
     /// Put two pieces of clothing into the cube at `place`.
     Compose { place: u16, pair: [u16; 2], option: u8 },
     /// One piece of clothing for a token.
@@ -119,6 +121,8 @@ pub enum ToServer {
     /// Ask someone in the same place to fight, with one's party if one leads it.
     Challenge { name: String },
     AnswerChallenge { from: String, accept: bool },
+    /// Duel rooms and the tournament.
+    Arena(ArenaStep),
     Guild(GuildStep),
     ReadMail,
     SendMail { to: String, text: String, gold: i64, place: u16, count: u32 },
@@ -214,10 +218,21 @@ pub enum ToClient {
     /// Somebody wants to fight.
     Challenged { from: String },
     DuelOver(DuelEnd),
+    /// Who fights, who is out and how long it takes, whenever that changes.
+    DuelGoes(DuelState),
+    /// The duel rooms there are and the tournament, to whoever looks at them.
+    Arenas { rooms: Vec<RoomCard>, cup: Cup },
+    /// The room one is in, whenever something about it changes.
+    Room(Option<DuelRoom>),
+    RoomSaid { from: String, text: String },
+    /// Somebody asks one into their room.
+    RoomInvite { from: String, room: u32, name: String },
     /// One's guild, whenever something about it changes.
     Guild(Option<Guild>),
     GuildInvite { from: String, guild: String },
     GuildSaid { from: String, text: String },
+    /// Another guild declares war on one's own.
+    WarDeclared { from: String, guild: String },
     Mail(Vec<Letter>),
     /// Someone's creature says something, or gives its cry as well.
     CreatureSays { id: Id, text: String, cries: bool },
@@ -227,6 +242,8 @@ pub enum ToClient {
     CreatureGoes { id: Id, to: [f32; 2] },
     /// On a floor of a tower: somebody there, or whoever keeps it, says something.
     FloorSays { by: Option<Id>, text: String },
+    /// You are beaten, and have so long to get up again with a Token.
+    Down(Down),
     /// It goes up where somebody stands.
     Fireworks { pos: [f32; 3], ani: String, sound: String },
     /// Whoever kept the door to the boss shut is beaten.
@@ -295,6 +312,9 @@ pub enum Forging {
     Fell,
     Broke,
     Dismantled,
+    /// A monster card went into it, or was lost in the attempt.
+    Enchanted,
+    CardLost,
 }
 
 /// Something in a bag, worn or lying in storage: one piece or a stack.
@@ -338,6 +358,9 @@ pub struct Item {
     /// When it was put away to rest, in Unix time, or 0 while it is along.
     #[serde(default)]
     pub resting: u32,
+    /// The monster card an Enchanter has put into it, by its number as an item.
+    #[serde(default)]
+    pub card: i32,
 }
 
 /// What titles always are, and what everything was before pieces differed.
@@ -369,6 +392,7 @@ impl Item {
             exp: 0,
             food: 100,
             resting: 0,
+            card: 0,
         }
     }
 
@@ -444,9 +468,182 @@ pub enum PlaceKind {
         hell: bool,
         barred: bool,
     },
-    /// Players fight each other, those of side 0 against those of side 1. It begins after `wait_ms` and is over `ms` later.
-    Duel { sides: Vec<(Id, u8)>, wait_ms: u32, ms: u32 },
+    /// Players fight each other, each side against all others. It begins after `wait_ms` and is over `ms` later.
+    Duel { mode: DuelMode, sides: Vec<(Id, u8)>, wait_ms: u32, ms: u32 },
 }
+
+/// The ways to fight each other, by the names of the original's pictures.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DuelMode {
+    /// Everyone for themselves.
+    Brawl,
+    #[default]
+    Team,
+    /// Two sides, of which one fights at a time. Whoever falls is followed by the next.
+    Elimination,
+    /// Everyone for themselves, and nobody stays down: who has struck down the most wins.
+    Deathmatch,
+    TeamDeathmatch,
+}
+
+impl DuelMode {
+    pub const ALL: [Self; 5] = [Self::Brawl, Self::Team, Self::Elimination, Self::Deathmatch, Self::TeamDeathmatch];
+
+    pub fn everyone_alone(self) -> bool {
+        matches!(self, Self::Brawl | Self::Deathmatch)
+    }
+
+    /// Whether the fallen come back.
+    pub fn returns(self) -> bool {
+        matches!(self, Self::Deathmatch | Self::TeamDeathmatch)
+    }
+
+    /// How many sides there can be.
+    pub fn sides(self) -> u8 {
+        match self {
+            Self::Brawl | Self::Deathmatch => ROOM_SEATS as u8,
+            Self::Team => 3,
+            Self::Elimination | Self::TeamDeathmatch => 2,
+        }
+    }
+}
+
+/// As many as the original's window has lines.
+pub const ROOM_SEATS: usize = 8;
+/// The side of those who only watch.
+pub const WATCHES: u8 = 200;
+
+/// Something one does about duel rooms.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ArenaStep {
+    Look,
+    /// Without a password anybody can come in.
+    Open { name: String, mode: DuelMode, password: String },
+    Join { room: u32, password: String },
+    Leave,
+    /// What only the master of the room decides: how one fights, and where. 0 is anywhere.
+    Mode { mode: DuelMode },
+    Map { map: i32 },
+    /// Whose turn it is to fight on which side: of oneself, or of others and computer players if one is the master.
+    Side { seat: u8, side: u8 },
+    Ready { ready: bool },
+    Invite { name: String },
+    /// Take in one of the sparring partners, by their place in the list.
+    Partner { which: u8, side: u8 },
+    /// Whether sparring partners fight or only stand there.
+    Spar { fight: bool },
+    Dismiss { seat: u8 },
+    Start,
+    Say { text: String },
+    /// Take part in the next tournament, or no longer.
+    EnterCup,
+    LeaveCup,
+    /// Whoever came first says when it begins. Computer players take the places that are left.
+    StartCup,
+}
+
+/// One room in the list.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoomCard {
+    pub id: u32,
+    pub name: String,
+    pub master: String,
+    pub mode: DuelMode,
+    pub map: i32,
+    pub seats: u8,
+    pub locked: bool,
+    pub fighting: bool,
+    /// The two guilds that settle something there.
+    pub war: Option<[Badge; 2]>,
+}
+
+/// The room one is in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DuelRoom {
+    pub id: u32,
+    pub name: String,
+    pub mode: DuelMode,
+    pub map: i32,
+    pub locked: bool,
+    pub fighting: bool,
+    pub spar: bool,
+    pub war: Option<[Badge; 2]>,
+    /// The one who opened it comes first, unless they have left.
+    pub seats: Vec<Seat>,
+    /// Which one is oneself.
+    pub you: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Seat {
+    pub name: String,
+    pub job: i32,
+    pub grow_type: u8,
+    pub level: u32,
+    pub rank: u8,
+    pub side: u8,
+    pub ready: bool,
+    /// The picture of a sparring partner, if it is one.
+    pub partner: Option<u8>,
+}
+
+/// How a duel stands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DuelState {
+    /// Until time is up, not counting what is left of the countdown.
+    pub left_ms: u32,
+    pub fighters: Vec<Fights>,
+    /// How many one has to strike down to win at once.
+    pub goal: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Fights {
+    pub id: Id,
+    pub name: String,
+    pub side: u8,
+    pub how: Fate,
+    /// Whom one has struck down, and how often one fell.
+    pub felled: u32,
+    pub fell: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Fate {
+    Fights,
+    /// Its turn comes later.
+    Waits,
+    Out,
+    /// Comes back after so many ms.
+    Returns(u32),
+}
+
+/// The tournament, before it, during it and after it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Cup {
+    /// Those who take part, in the order in which they meet.
+    pub entrants: Vec<Entrant>,
+    /// Who came through each round, by their place among the entrants. The first list is everyone.
+    pub rounds: Vec<Vec<u8>>,
+    /// One takes part, and one can begin it.
+    pub mine: bool,
+    pub master: bool,
+    pub going: bool,
+    /// Until the next round begins.
+    pub next_ms: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Entrant {
+    pub name: String,
+    pub job: i32,
+    pub level: u32,
+    pub rank: u8,
+    pub partner: Option<u8>,
+}
+
+/// The most who fit into a tournament.
+pub const CUP: usize = 8;
 
 /// How a duel went for one of those in it.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -456,8 +653,16 @@ pub struct DuelEnd {
     /// What one gets for it, or loses.
     pub points: i64,
     pub medals: u32,
-    /// The rank before and now, from 0 to 29.
+    /// The rank before and now, from 0 to 29, and up to 34 for those who are among the best of all.
     pub ranks: [u8; 2],
+}
+
+/// How long one may still use a Token, how many were used already, and how many may be where they are counted.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Down {
+    pub ms: u32,
+    pub used: u32,
+    pub most: Option<u32>,
 }
 
 /// Where one stands among those who fight each other.
@@ -493,6 +698,9 @@ pub enum GuildStep {
     Say { text: String },
     /// A letter to all of them.
     Write { text: String },
+    /// Declare war on another guild, or answer one that has.
+    War { guild: String },
+    AnswerWar { accept: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -513,6 +721,8 @@ pub struct Guild {
     pub rank: u8,
     /// Gold for a letter to everyone.
     pub letter: i64,
+    /// Wars against other guilds that were won and lost.
+    pub wars: [u32; 2],
     pub members: Vec<GuildMember>,
     pub lessons: Vec<GuildLesson>,
 }
@@ -567,12 +777,12 @@ pub struct ActorCard {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Look {
-    /// `shine` is how far the weapon is reinforced.
-    Player { job: i32, worn: Vec<i32>, shine: u8 },
+    /// `grow_type` is the sub-class, and `shine` how far the weapon is reinforced.
+    Player { job: i32, grow_type: u8, worn: Vec<i32>, shine: u8 },
     /// `rank` goes from 0 for an ordinary one to 3 for a boss.
     Monster { index: i32, rank: u8 },
     /// A player character that the computer plays, on whichever side. Ranks are those of monsters.
-    Fighter { job: i32, worn: Vec<i32>, rank: u8, enemy: bool, shine: u8 },
+    Fighter { job: i32, grow_type: u8, worn: Vec<i32>, rank: u8, enemy: bool, shine: u8 },
     /// Thrown, left behind or part of the room.
     Object { index: i32 },
     /// A player who looks like somebody else for a while.
@@ -666,6 +876,8 @@ pub struct Sheet {
     pub skills: Vec<(u16, u8)>,
     pub skill_points: u32,
     pub quests: Vec<QuestState>,
+    /// One's craft besides fighting, 1 for the Enchanter's, and how much one has learned of it.
+    pub craft: (u8, u32),
 }
 
 /// The creature one has along.

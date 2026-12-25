@@ -17,7 +17,7 @@ fn start(me) {
     me.make(20010, 0, 0, 0, #{ power: me.info(0) * more, raise: me.fixed(2), hits: me.fixed(0) });
     me.make(20009, 50, 0, 0, #{
         power: me.info(0) * more, raise: me.fixed(1), from: 10, to: 13, hits: me.fixed(0),
-        layers: [[0, 1], [1, 2], [2, -1], [3, -2], [4, -3]], sound: "BLOOD_BLAST",
+        layers: [[0, 1], [1, 2], [2, -1], [3, -2], [4, -3]], sound: "BLOOD_SPREAD",
     });
     me.shake(5, 800);
 }

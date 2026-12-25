@@ -25,6 +25,7 @@ const RESULTS = {
 	"kept": ["STRENGTHEN_ZERO", "Oh my, the reinforcing machine must have malfunctioned! Phew, at least your equipment is still intact."],
 	"broke": ["EQUIP_BROKEN", "Oh, my god! I'm so sorry! The reinforcing machine disassembled your equipment *Sweat*"],
 	"dismantled": ["", "You have successfully disassembled the item."],
+	"enchanted": ["STRENGTHEN_SUCCESS", ""], "card lost": ["STRENGTHEN_FAIL", ""],
 }
 const STATS = {
 	"equipment physical attack": "Physical Attack Strength", "equipment magical attack": "Magic Attack Strength",

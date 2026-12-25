@@ -1,6 +1,7 @@
 // Lunar Curtain: friends stand the dark better, enemies worse.
 fn start(me) {
     if !this.spell(me, me.fixed(0)) { return me.sound("SM_MOON_CURTAIN"); }
+    me.sound("BUFF_MOONCURTAIN");
     let size = me.fixed(1) / 2 * 0.0055;
     me.effect("mooncurtain_floor", -3, 0, 0, size);
     me.effect("mooncurtain_eff_under", -2, 0, 0, size);

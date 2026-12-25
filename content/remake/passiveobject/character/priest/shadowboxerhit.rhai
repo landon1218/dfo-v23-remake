@@ -1,10 +1,9 @@
-// Shadow Clone echo hit (24007): strikes the nearest foe once with the clone's physical damage.
+// A blow of the Monk's shadow (24007): it strikes whom he struck, if that one is still near. Its maker gives power, near
+// and prey.
 fn start(me) {
     me.strike(0);
     me.power(this.power);
-    for foe in me.foes(60, 60, 40) {
-        me.hit_once(foe);
-        break;
-    }
+    let foe = this.prey;
+    if foe.alive && abs(foe.x - me.x) <= this.near && abs(foe.y - me.y) <= this.near { me.hit_once(foe); }
     me.done();
 }

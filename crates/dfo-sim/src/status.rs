@@ -185,14 +185,13 @@ impl Room {
     /// Try to give someone a status effect. The numbers are those of the scripts:
     /// chance in percent, level, time in ms, and up to four strengths.
     pub fn afflict(&mut self, by: Option<Id>, to: Id, name: &str, numbers: &[f32]) {
+        if name.trim() == "weakness" {
+            return self.weaken(by, to, numbers);
+        }
         let Some(status) = Status::named(name) else { return };
         let at = |i: usize| numbers.get(i).copied().unwrap_or(0.0);
         let Some(target) = self.actors.get(&to).filter(|a| a.alive() && !a.untouchable()) else { return };
-        // Level 0 means whatever the attacker's is.
-        let own = by.and_then(|id| self.actors.get(&id)).map_or(target.stats.level, |a| a.stats.level) as f32;
-        let level = if at(1) > 0.0 { at(1) } else { own };
-        let ahead = level - target.stats.level as f32;
-        let chance = at(0) * (1.0 + PER_LEVEL * ahead) + POINTS_PER_LEVEL * ahead;
+        let (level, ahead, chance) = self.odds(by, target, at(0), at(1));
         let chance = chance * (1.0 - target.stats.tolerance[status as usize] / 100.0);
         // What cannot be thrown around cannot be frozen or put to sleep either.
         let firm = target.sort() == Sort::Object || target.armor() == dfo_data::DamageType::Unbreakable;
@@ -210,6 +209,27 @@ impl Room {
             power[1] *= by_level;
         }
         self.impose(by, to, status, ms, level, power);
+    }
+
+    /// Level of an effect, by how many levels it is above its target, and its chance then.
+    fn odds(&self, by: Option<Id>, target: &Actor, chance: f32, level: f32) -> (f32, f32, f32) {
+        // Level 0 means whatever the attacker's is.
+        let own = by.and_then(|id| self.actors.get(&id)).map_or(target.stats.level, |a| a.stats.level) as f32;
+        let level = if level > 0.0 { level } else { own };
+        let ahead = level - target.stats.level as f32;
+        (level, ahead, chance * (1.0 + PER_LEVEL * ahead) + POINTS_PER_LEVEL * ahead)
+    }
+
+    /// "Chance, level, how much it hurts, going by the health that is left", as the original's files explain it. It
+    /// does not last, and so it never kills.
+    fn weaken(&mut self, by: Option<Id>, to: Id, numbers: &[f32]) {
+        let &[chance, level, percent, ..] = numbers else { return };
+        let Some(target) = self.actors.get(&to).filter(|a| a.alive() && !a.untouchable()) else { return };
+        let (_, _, likely) = self.odds(by, target, chance, level);
+        let amount = (target.hp * (percent * 0.01).clamp(0.0, 0.99)).floor();
+        if target.sort() != Sort::Object && chance > 0.0 && self.rng.percent(likely) {
+            self.drain(to, amount, by);
+        }
     }
 
     /// Give someone a status effect by its level alone, with no roll and the time that the original's table gives

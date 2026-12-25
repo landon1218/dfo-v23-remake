@@ -12,4 +12,8 @@ fn start(me) {
     me.sound("R_WHITESWORD");
 }
 
+fn hit(me, foe) {
+    for n in 1..=2 { foe.scene("character/priest/effect/animation/bladeofpurewhite/hit" + n, 0, n, foe.height / 2); }
+}
+
 fn frame(me, n) { if n == 4 { me.sound("R_PR_ATK_02"); } }

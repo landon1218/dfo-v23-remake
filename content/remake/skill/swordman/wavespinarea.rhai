@@ -29,6 +29,7 @@ fn tick(me) {
             if foe.z > me.fixed(5) || this.foes.len() > 11 { continue; }
             if foe.held || !me.hold(foe, (foe.x - me.x) * me.ahead, foe.y - me.y, foe.z) { continue; }
             this.foes.push(foe);
+            foe.scene("character/swordman/effect/animation/wavespinarea/create", 0, 1, foe.height / 2);
         }
     }
     while me.pressed("any") { this.keys += 1; }

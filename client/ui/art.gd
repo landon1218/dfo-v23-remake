@@ -11,6 +11,8 @@ static var made_theme: Theme
 const GOLD = Color(0.91, 0.79, 0.53)
 const DIM = Color(0.62, 0.62, 0.66)
 const BAD = Color(1.0, 0.36, 0.3)
+## The first of the titles that the best duelists have in the place of a rank.
+const TITLE = 30
 ## Common to legendary, as the original colours item names.
 const RARITY = [Color.WHITE, Color(0.41, 0.84, 0.93), Color(0.70, 0.42, 1.0), Color(1.0, 0.0, 0.94), Color(1.0, 0.69, 0.0), Color(1.0, 0.4, 0.4)]
 
@@ -28,6 +30,14 @@ static func pic(file: String, frame: int, at := Vector2.ZERO) -> TextureRect:
 	node.texture = tex(file, frame)
 	node.position = at
 	node.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return node
+
+
+## A picture made as large as `size`. It only takes that size once it is there.
+static func sized(file: String, frame: int, at: Vector2, size: Vector2) -> TextureRect:
+	var node := pic(file, frame, at)
+	node.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	node.ready.connect(func(): node.size = size)
 	return node
 
 
@@ -62,6 +72,16 @@ static func offset(file: String, frame: int) -> Vector2:
 	if not offsets.has(key):
 		offsets[key] = game.texture_offset(file, frame)
 	return offsets[key]
+
+
+## Which of `interface/pvp_ranksmall.img` a duel rank has: the titles above all ranks come in black and with a glow.
+static func small_rank(rank: int) -> int:
+	return rank if rank < TITLE else TITLE + 1 + (rank - TITLE) * 2
+
+
+## The same for `interface/pvp_result.img`.
+static func large_rank(rank: int) -> int:
+	return rank if rank < TITLE else 46 + rank - TITLE
 
 
 ## A number from pictures of digits, `zero` being the first, with `gap` pixels between them.

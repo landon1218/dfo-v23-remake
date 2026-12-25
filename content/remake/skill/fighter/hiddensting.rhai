@@ -7,6 +7,7 @@ fn start(me) {
     me.power(me.info(0));
     me.status("bleeding", [me.info(2) / 10, me.info(5), me.info(3), me.info(4)]);
     me.effect("hiddenstingpin", 1);
+    me.sound("FT_HIDDEN_STING");
     me.sound("HS_ATK");
 }
 

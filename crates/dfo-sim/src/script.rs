@@ -87,6 +87,8 @@ pub struct Flight {
     fall: f32,
     /// How much faster or slower than the file says.
     rate: f32,
+    /// Slides along the ground by now.
+    down: bool,
 }
 
 /// Where in its source's area something starts. The file's own `[creation pos]` is
@@ -114,7 +116,7 @@ impl Flight {
             tilt += rng.between(-path.spread[1], path.spread[1]) / 2.0;
         }
         let rate = 1.0 + vary(&path, rng);
-        Self { path, ms: 0.0, turn: turn.to_radians(), tilt: tilt.to_radians(), left, fall: 0.0, rate }
+        Self { path, ms: 0.0, turn: turn.to_radians(), tilt: tilt.to_radians(), left, fall: 0.0, rate, down: false }
     }
 
     /// Turn it aside and tilt it up by some degrees.
@@ -136,7 +138,7 @@ impl Flight {
     }
 
     /// Settle what happens at the ground; true once the flight is over.
-    pub(crate) fn lands(&self, actor: &mut Actor) -> bool {
+    pub(crate) fn lands(&mut self, actor: &mut Actor) -> bool {
         if self.path.life_ms > 0.0 && self.ms >= self.path.life_ms {
             actor.gone = true;
             return true;
@@ -144,13 +146,19 @@ impl Flight {
         if actor.pos[2] > 0.0 || actor.vel[2] >= 0.0 {
             return false;
         }
+        // Its program hears of it once.
+        let touches = |actor: &mut Actor| actor.cast.iter_mut().for_each(|c| c.landed = true);
         match self.path.landing {
             Landing::Pierce => false,
             Landing::Slide => {
                 actor.pos[2] = 0.0;
+                if !std::mem::replace(&mut self.down, true) {
+                    touches(actor);
+                }
                 false
             }
             Landing::Stop => {
+                touches(actor);
                 (actor.pos[2], actor.vel) = (0.0, [0.0; 3]);
                 // It stays as long as the file says it lives.
                 let left = self.path.life_ms - self.ms;
@@ -184,6 +192,8 @@ pub(crate) struct Arrival {
     pub shot: Option<([f32; 2], Arc<GunKit>)>,
     /// For what programs make: the skill behind it, and what they tell it.
     pub given: Option<(Option<Arc<Learned>>, Dynamic)>,
+    /// For the summoned: the level of the skill that calls them.
+    pub skill_level: f32,
 }
 
 impl Arrival {
@@ -203,6 +213,7 @@ impl Arrival {
             by: Some(maker.id),
             shot: None,
             given: None,
+            skill_level: 0.0,
         }
     }
 }
@@ -861,6 +872,7 @@ impl Room {
             life_ms: s.life_ms,
             by: Some(me),
             shot: None,
+            skill_level: 0.0,
             given: None,
         };
         match &s.particle {
@@ -941,8 +953,11 @@ impl Room {
             if let Some(maker) = arrival.by.and_then(|by| self.actors.get(&by)) {
                 a.target = maker.target;
                 if arrival.sort == Sort::Monster && maker.sort() == Sort::Player {
-                    let wit = maker.stats.intelligence;
-                    a.raised = library.tables.summoned.map(|each| each as f32 * wit);
+                    let [physical, magical, health, mana] =
+                        library.tables.summoned.map(|each| each as f32 * maker.stats.intelligence);
+                    let by_wit = [0.0, 0.0, 0.0, 0.0, health, mana, physical, 0.0, magical, 0.0];
+                    let by_skill = a.body.skill_rise.map(|each| each * arrival.skill_level);
+                    a.raised = std::array::from_fn(|i| by_wit[i] + by_skill[i]);
                     a.refresh_stats();
                     (a.hp, a.mp) = (a.stats.hp_max, a.stats.mp_max);
                 }

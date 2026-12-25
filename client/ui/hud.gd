@@ -42,6 +42,7 @@ const Cube = preload("res://ui/cube.gd")
 const Mail = preload("res://ui/mail.gd")
 const Trade = preload("res://ui/trade.gd")
 const Duel = preload("res://ui/duel.gd")
+const Arena = preload("res://ui/arena.gd")
 const Guild = preload("res://ui/guild.gd")
 const Using = preload("res://ui/using.gd")
 const ViewInfo = preload("res://ui/view_info.gd")
@@ -49,6 +50,7 @@ const Opened = preload("res://ui/opened.gd")
 const Blessings = preload("res://ui/blessings.gd")
 const Shouts = preload("res://ui/shouts.gd")
 const TestBench = preload("res://ui/test_bench.gd")
+const GoDown = preload("res://ui/go_down.gd")
 
 const HUD = "interface/mainhud.img"
 const EPLP = "interface/eplp.img"
@@ -114,6 +116,7 @@ var cube := Cube.new()
 var mail := Mail.new()
 var trade := Trade.new()
 var duel := Duel.new()
+var arena := Arena.new()
 var guild := Guild.new()
 var view_info := ViewInfo.new()
 var using := Using.new()
@@ -169,11 +172,11 @@ func _ready() -> void:
 	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(hint)
 	chat.position = Vector2(4, 290)
-	for window in [duel, chat, bag, shop, forge, safe, craft, cube, mail, trade, view_info, skills, status, quests, talk, npc_menu, quest, party, guild, nx_shop, town_map, guide_book, lessons, esc_menu, settings, bench]:
+	for window in [duel, chat, arena, bag, shop, forge, safe, craft, cube, mail, trade, view_info, skills, status, quests, talk, npc_menu, quest, party, guild, nx_shop, town_map, guide_book, lessons, esc_menu, settings, bench]:
 		window.hud = self
 		window.game = game
 		add_child(window)
-	for window in [bag, shop, forge, safe, craft, cube, mail, trade, view_info, skills, status, quests, talk, npc_menu, quest, party, guild, nx_shop, town_map, esc_menu, settings, bench]:
+	for window in [arena, bag, shop, forge, safe, craft, cube, mail, trade, view_info, skills, status, quests, talk, npc_menu, quest, party, guild, nx_shop, town_map, esc_menu, settings, bench]:
 		window.hide()
 	if main and main.options.has("test-bench"):
 		bench.show()
@@ -474,6 +477,9 @@ func refresh_key_labels() -> void:
 func placed(info: Dictionary) -> void:
 	var entering: bool = info.has("dungeon") and (over or not place.has("dungeon"))
 	over = false
+	if info.has("duel"):
+		info.name = Arena.FIELDS.get(info.arena, info.name)
+	var before := place
 	place = info
 	for window in [dungeon_select, result]:
 		if window:
@@ -496,6 +502,7 @@ func placed(info: Dictionary) -> void:
 	elif not info.has("duel"):
 		cover_with(Art.tex(Art.COMMON, 129), 0.12, "")
 	duel.placed(info)
+	arena.placed(info, before)
 	lessons.placed(info)
 	if lessons.in_clearing():
 		minimap.hide()
@@ -677,7 +684,7 @@ func update_hover_and_cursor() -> void:
 
 
 func pointer_over_window(mpos: Vector2) -> bool:
-	for w in [my_info_popup, bag, shop, forge, safe, craft, cube, mail, trade, view_info, skills, status, quests, party, bench]:
+	for w in [my_info_popup, arena, bag, shop, forge, safe, craft, cube, mail, trade, view_info, skills, status, quests, party, guild, bench]:
 		if w.visible and w.get_global_rect().has_point(mpos):
 			return true
 	return false
@@ -804,7 +811,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		last_tap["right"] = now
 		return
 
-	if Controls.matches_event(event, "attack"):
+	if Controls.matches_event(event, "attack") and revive:
+		if revive.counting():
+			game.revive()
+	elif Controls.matches_event(event, "attack"):
 		game.attack()
 		lessons.did("attack")
 	elif Controls.matches_event(event, "jump"):
@@ -839,6 +849,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		party.open_mode("friends")
 	elif Controls.matches_event(event, "guild"):
 		guild.toggle()
+	elif Controls.matches_event(event, "arena"):
+		arena.toggle()
 	elif Controls.matches_event(event, "names"):
 		captions.show_item_names = not captions.show_item_names
 	elif Controls.matches_event(event, "nx_shop"):
@@ -894,7 +906,7 @@ func escape() -> void:
 	if dungeon_select:
 		dungeon_select.close()
 		return
-	for window in [my_info_popup, settings, esc_menu, guide_book, town_map, nx_shop, npc_menu, talk, quest, shop, forge, safe, craft, cube, mail, view_info, bag, quests, skills, status, party, guild]:
+	for window in [my_info_popup, settings, esc_menu, guide_book, town_map, nx_shop, npc_menu, talk, quest, shop, forge, safe, craft, cube, mail, view_info, bag, quests, skills, status, party, guild, arena]:
 		if window.visible:
 			if window == settings:
 				settings.cancel_and_close()
@@ -935,14 +947,9 @@ func choose_dungeon(list: Array[Dictionary]) -> void:
 
 
 func ask_revive() -> void:
-	revive = Art.pic(EPLP, 0, Vector2(185, 140))
-	var again := Art.picture_button(EPLP, [1, 2, 3, 4], Vector2(116, 66))
-	again.pressed.connect(game.revive)
-	revive.add_child(again)
-	revive.add_child(Art.label("Tokens: %d" % game.sheet().tokens, Vector2(12, 12), Art.GOLD))
-	var town := Art.picture_button(EPLP, [9, 10, 11, 12], Vector2(85, 104))
-	town.pressed.connect(game.leave_dungeon)
-	revive.add_child(town)
+	revive = GoDown.new()
+	revive.game = game
+	revive.hell = place.get("hell", false)
 	add_child(revive)
 
 

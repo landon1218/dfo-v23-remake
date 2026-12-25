@@ -313,7 +313,7 @@ fn reinforcing_dismantling_and_the_safe() {
             Forging::Kept => assert_eq!(got.upgrade, before),
             Forging::Fell => assert!(got.upgrade < before),
             Forging::Broke => assert!(before >= 7 && !got.parts.is_empty(), "{got:?}"),
-            Forging::Dismantled => panic!("{got:?}"),
+            _ => panic!("{got:?}"),
         }
         seen.insert(format!("{:?}", got.how));
     }
@@ -651,7 +651,7 @@ fn players_duel_as_equals() {
     rival.send(ToServer::AnswerChallenge { from: "Hero".into(), accept: true });
     hero.until("reach the arena", 5, |b| dueling(b) && b.actors.len() >= 2, nothing);
     rival.until("reach the arena too", 5, |b| dueling(b) && b.actors.len() >= 2, nothing);
-    let PlaceKind::Duel { sides, wait_ms, ms } = hero.place.clone().unwrap().kind else { unreachable!() };
+    let PlaceKind::Duel { sides, wait_ms, ms, .. } = hero.place.clone().unwrap().kind else { unreachable!() };
     assert_eq!((sides.len(), ms), (2, 180_000));
     // Both have about the same health now, whatever their level.
     let (a, b) = (hero.sheet.hp_max, rival.sheet.hp_max);

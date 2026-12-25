@@ -1,0 +1,14 @@
+// Pole Master's Expertise: the Battle Mage's own chain of basic attacks, which she has as motions 9 to 11 of her
+// [etc motion]. From which frame the next blow can follow is ours.
+[motion]
+`attack 0` `etc 9`
+`attack 1` `etc 10`
+`attack 2` `etc 11`
+[/motion]
+[attack info]
+`attack 0` 9
+`attack 1` 10
+`attack 2` 11
+[/attack info]
+[combo frames] 3 7
+[sure footed] 1

@@ -1,7 +1,10 @@
 //! The whole game world. One thread owns it: connections hand it messages, and
 //! `tick` moves every room forward one step.
 
+mod arena;
 mod creature;
+mod duel;
+mod enchant;
 mod ending;
 mod exchange;
 mod forge;
@@ -10,7 +13,6 @@ mod layout;
 mod party;
 mod quest;
 mod services;
-mod duel;
 pub mod guild;
 mod tower;
 mod trade;
@@ -23,7 +25,8 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use dfo_data::{
-    Amplify, CashShop, Character, Composer, ContractKind, Duels, Dungeon, GuildRules, Inside, Lucky, Map, MapIndex, Npc, Prices, Quest, QuestRules, Reseal, Scraps, Shop, Skill, Target, Town, Upgrades,
+    Amplify, CashShop, Character, Composer, ContractKind, Duels, Dungeon, Enchanting, GuildRules, Inside, Lucky, Map,
+    MapIndex, Npc, Prices, Quest, QuestRules, Reseal, Scraps, Shop, Skill, Target, Town, Upgrades,
     WorldMap,
 };
 use dfo_protocol::{
@@ -98,10 +101,17 @@ struct Play {
     /// Who wants to trade.
     asked_by: Option<Conn>,
     challenged_by: Option<Conn>,
+    /// The duel room one is in, and one that one has been asked into.
+    room: Option<u32>,
+    room_invite: Option<u32>,
+    /// The guild that declares war on one's own.
+    war_with: Option<i64>,
     /// The guild that would like to have one.
     guild_invite: Option<i64>,
     /// What the creature is busy with.
     mood: creature::Mood,
+    /// When one was beaten in a dungeon.
+    fell: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -217,6 +227,7 @@ pub struct Game {
     prices: Prices,
     upgrades: Upgrades,
     amplify: Amplify,
+    enchanting: Enchanting,
     reseal: Reseal,
     lucky: Lucky,
     composer: Composer,
@@ -236,6 +247,8 @@ pub struct Game {
     /// Rooms that quests are about, by number.
     quest_rooms: BTreeMap<i32, String>,
     duels: Duels,
+    /// The points of all whose place among everybody counts, by character.
+    ladder: BTreeMap<i64, i64>,
     guild_rules: GuildRules,
     guilds: BTreeMap<i64, guild::Fellowship>,
     /// The maps of the floors of towers.
@@ -247,6 +260,8 @@ pub struct Game {
     scenes: BTreeMap<Where, Scene>,
     runs: BTreeMap<u32, Run>,
     parties: BTreeMap<u32, party::Party>,
+    rooms: BTreeMap<u32, arena::DuelRoom>,
+    cup: arena::Tournament,
     rng: Rng,
     last_id: u32,
     tick: u64,
@@ -287,10 +302,12 @@ impl Game {
         for (index, path) in present("worldmap/worldmap.usa.lst")? {
             world_maps.insert(index, quest::secrets(&quests, WorldMap::load(&content, &path)?.dungeons));
         }
+        let duels = Duels::load(&content)?;
         Ok(Self {
             quest_rules: QuestRules::load(&content)?,
             quest_rooms: quest::rooms(&quests, &content.list("map/map.usa.lst")?),
-            duels: Duels::load(&content)?,
+            ladder: db.duelists(duels.contended())?.into_iter().collect(),
+            duels,
             guild_rules: GuildRules::load(&content)?,
             guilds: db.guilds()?.into_iter().collect(),
             floor_maps: tower::floors(&dungeons, &content.list("map/map.usa.lst")?),
@@ -305,6 +322,7 @@ impl Game {
             prices: Prices::load(&content)?,
             upgrades: Upgrades::load(&content)?,
             amplify: Amplify::load(&content)?,
+            enchanting: Enchanting::load(&content)?,
             reseal: Reseal::load(&content)?,
             lucky: Lucky::load(&content)?,
             composer: Composer::load(&content)?,
@@ -327,6 +345,8 @@ impl Game {
             scenes: BTreeMap::new(),
             runs: BTreeMap::new(),
             parties: BTreeMap::new(),
+            rooms: BTreeMap::new(),
+            cup: arena::Tournament::default(),
             rng: Rng(seed),
             last_id: 0,
             tick: 0,
@@ -470,6 +490,8 @@ impl Game {
             }
             ToServer::ListPlayers => self.list_players(conn),
             ToServer::Guild(step) => self.guild(conn, step),
+            ToServer::Arena(step) => self.arena(conn, step),
+            ToServer::Enchant { scroll, on } => self.enchant(conn, scroll, on),
             ToServer::CreateParty { title } => self.create_party(conn, title),
             ToServer::JoinParty { party } => self.join_party(conn, party),
             ToServer::InviteParty { target } => self.invite_party(conn, target),
@@ -555,6 +577,7 @@ impl Game {
             medals: 0,
             duel_points: 0,
             duels: [0; 2],
+            duels_lost_running: 0,
             safe: 0,
             skills,
             skill_points: 0,
@@ -576,6 +599,8 @@ impl Game {
             tired_day: 0,
             ahead: false,
             creature_names: BTreeMap::new(),
+            craft: 0,
+            craft_exp: 0,
         };
         self.db.create(account, &save)?;
         self.list_characters(conn, account)
@@ -613,7 +638,7 @@ impl Game {
         let (level, at) = (self.level(save.exp), Where::Town(town.0, town.1));
         self.ready_town(town)?;
         if let Some(session) = self.sessions.get_mut(&conn) {
-            session.play = Some(Play { character, save, level, me, at, at_gate: false, at_door: None, party: None, cooling: Vec::new(), contracts, owl: None, disguise: None, asked_by: None, challenged_by: None, guild_invite: None, mood: creature::Mood::default() });
+            session.play = Some(Play { character, save, level, me, at, at_gate: false, at_door: None, party: None, cooling: Vec::new(), contracts, owl: None, disguise: None, asked_by: None, challenged_by: None, room: None, room_invite: None, war_with: None, guild_invite: None, mood: creature::Mood::default(), fell: None });
         }
         self.arrive_in_town(conn, actor, town, None);
         self.tokens_of_day(conn);
@@ -645,6 +670,8 @@ impl Game {
         self.take_free_card(conn);
         self.leave_party_quiet(conn);
         self.leave_table(conn);
+        self.leave_room(conn);
+        self.leave_cup(conn);
         self.guild_sees(conn, false);
         let Some(play) = self.sessions.get_mut(&conn).and_then(|s| s.play.take()) else { return };
         self.store(&play);
@@ -712,7 +739,7 @@ impl Game {
             tokens: save.tokens,
             nx: save.nx,
             medals: save.medals,
-            standing: self.standing_of(save),
+            standing: self.standing_of(play),
             job: save.job,
             safe: play.safe_size(),
             contracts: play.contracts.iter().map(|(kind, until)| (*kind as u8, *until)).collect(),
@@ -724,6 +751,7 @@ impl Game {
             skills: save.skills.iter().map(|(s, l)| (*s, *l)).collect(),
             skill_points: save.skill_points,
             quests: self.quest_states(conn),
+            craft: (save.craft, save.craft_exp),
         };
         self.send(conn, &ToClient::Sheet(sheet));
     }
@@ -825,6 +853,12 @@ impl Game {
         // The dead stay gone for whoever comes in later.
         for (_, card) in scene.cards.iter().filter(|(id, _)| scene.room.actors.contains_key(id)) {
             self.send(conn, &ToClient::Appear(card.clone()));
+        }
+        let worn = scene.room.actors.values().filter(|a| a.id != me);
+        let worn = worn.flat_map(|a| a.wears.iter().map(|show| Event::Show { by: a.id, show: show.clone() }));
+        let worn: Vec<Event> = worn.collect();
+        if !worn.is_empty() {
+            self.send(conn, &ToClient::Events(worn));
         }
         for drop in &scene.drops {
             self.send(conn, &ToClient::Drop(drop.clone()));
@@ -966,6 +1000,7 @@ impl Game {
         }
         let mut departed = Vec::new();
         for &member in &members {
+            self.leave_room(member);
             self.take_free_card(member);
             let Ok(play) = self.playing(member) else { continue };
             let (from, me) = (play.at, play.me);
@@ -1123,6 +1158,10 @@ impl Game {
             let learning = matches!(at, Where::Run(run, _) if self.is_tutorial(run));
             fell = !actor.alive() && !cleared && !duel && !learning;
             actor.team = CHARACTERS;
+            if duel {
+                actor.set_comfort(None);
+                actor.begin_anew([actor.pos[0], actor.pos[1]], actor.left);
+            }
             actor.revive(1.0);
             self.arrive_in_town(conn, actor, town, None);
         }
@@ -1140,9 +1179,11 @@ impl Game {
         let Ok(play) = self.playing(conn) else { return };
         let (at, me) = (play.at, play.me);
         let town = matches!(at, Where::Town(..));
-        // Nobody moves until a duel begins, nor once it is decided.
-        if self.duel_of(conn).is_some_and(|d| !d.fighting(self.tick)) {
-            control = Control::default();
+        // Nobody moves until a duel begins, nor once it is decided. Those who watch only walk about.
+        match self.duel_of(conn).map(|d| d.allows(me, self.tick)) {
+            Some(duel::Allowed::Nothing) => control = Control::default(),
+            Some(duel::Allowed::Walking) => (control.presses, control.held) = (Vec::new(), Vec::new()),
+            Some(duel::Allowed::Everything) | None => {}
         }
         // No fighting in town.
         control.presses.retain(|p| !town || *p == Press::Jump);
@@ -1151,7 +1192,7 @@ impl Game {
         }
         control.held.retain(|_| !town);
         control.held.truncate(8);
-        let bag = self.playing(conn).map(|p| p.save.bag.clone()).unwrap_or_default();
+        let (bag, gold) = self.playing(conn).map(|p| (p.save.bag.clone(), p.save.gold)).unwrap_or_default();
         let Some(actor) = self.actor(conn) else { return };
         for press in &control.presses {
             let skills = match press {
@@ -1160,7 +1201,9 @@ impl Game {
                 _ => continue,
             };
             for (item, _) in skills.iter().filter_map(|s| actor.skills.get(s)?.costs()).collect::<Vec<_>>() {
-                actor.pockets.insert(item, bag.count(item));
+                // Item 0 is gold: that is what hiring Sandor costs.
+                let has = if item == 0 { gold.min(u32::MAX as _) as u32 } else { bag.count(item) };
+                actor.pockets.insert(item, has);
             }
         }
         // Several messages can arrive between two ticks; none of their presses may get lost.
@@ -1383,6 +1426,7 @@ impl Game {
             {
                 for event in &events {
                     match event {
+                        Event::Died { id, by } => self.felled(at, run, *id, *by),
                         Event::Gone { id } => self.gone(at, *id),
                         Event::Spent { id, item, count } => self.spent(at, *id, *item, *count),
                         _ => {}
@@ -1421,9 +1465,11 @@ impl Game {
             self.sync_parties();
         }
         if self.tick.is_multiple_of(CHECK_TICKS) {
+            self.run_cup();
             let all: Vec<Conn> = self.sessions.iter().filter(|(_, s)| s.play.is_some()).map(|(c, _)| *c).collect();
             for conn in all {
                 self.watch_steps(conn);
+                self.count_down(conn);
                 self.mind_creature(conn, CHECK_TICKS);
                 if self.tick.is_multiple_of(CHECK_TICKS * 20)
                     && let Err(e) = self.expire(conn)
@@ -1460,9 +1506,14 @@ impl Game {
     /// A skill used something out of the bag.
     fn spent(&mut self, at: Where, id: Id, item: i32, count: u32) {
         let Some(conn) = self.scenes.get(&at).and_then(|s| s.players.get(&id)).copied() else { return };
-        if let Ok(play) = self.playing_mut(conn)
-            && play.save.bag.spend(item, count)
-        {
+        let Ok(play) = self.playing_mut(conn) else { return };
+        let paid = if item == 0 {
+            play.save.gold -= play.save.gold.min(count.into());
+            true
+        } else {
+            play.save.bag.spend(item, count)
+        };
+        if paid {
             self.send_sheet(conn);
         }
     }
@@ -1560,6 +1611,9 @@ impl Game {
     /// Pay for a monster of the dungeon. What others summon is worth nothing.
     fn died(&mut self, at: Where, id: Id) {
         let (Where::Run(run, _), Some(scene)) = (at, self.scenes.get_mut(&at)) else { return };
+        if let Some(&conn) = scene.players.get(&id) {
+            return self.goes_down(conn, run);
+        }
         let Some(dead) = scene.room.actors.get(&id) else { return };
         let (pos, level, index) = ([dead.pos[0], dead.pos[1]], dead.body.stats.level, dead.body.index);
         let fighter = dead.body.role.as_ref().map(|r| r.index);
@@ -1760,6 +1814,7 @@ fn card_of(a: &Actor, rank: usize) -> ActorCard {
     let look = match a.sort() {
         Sort::Player if a.body.role.is_some() => Look::Fighter {
             job: a.body.role.as_ref().map_or(0, |r| r.who.job),
+            grow_type: a.body.role.as_ref().map_or(0, |r| r.who.grow_type as u8),
             worn: a.body.role.iter().flat_map(|r| &r.who.worn).map(|(item, _)| *item).collect(),
             rank: rank as u8,
             enemy: a.team == MONSTERS,
@@ -1778,7 +1833,7 @@ fn player_card(play: &Play, hp_max: f32) -> ActorCard {
         Some((index, ..)) => Look::Npc { index },
         None => {
             let shine = play.save.worn.get("weapon").map_or(0, |i| i.upgrade);
-            Look::Player { job: play.save.job, worn: worn(), shine }
+            Look::Player { job: play.save.job, grow_type: play.save.grow_type, worn: worn(), shine }
         }
     };
     ActorCard { id: play.me, name: play.save.name.clone(), look, level: play.level, hp_max, badge: None }

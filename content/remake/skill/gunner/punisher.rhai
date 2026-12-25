@@ -1,9 +1,12 @@
-// Punisher / Spriggan: pins an enemy and fires 5 rapid shots into them with splash shockwaves (22207).
-// Columns: 0 shot %, 1 splash power. Fixed: 0 shots (5), 1 post invincibility ms (500).
-// Gunner etc motion 12 (TryTread), 13 (TreadShoot), etc attack 2 (TryTread.atk).
+// Punisher, hers Spriggan: steps on someone and shoots them again and again; each shot's shock (22207) also strikes those
+// around.
+// Columns: 0 percent of a shot, 1 power of the shock. Fixed: 0 how many shots, 1 ms without harm after it.
+// Motions 12 (to step) and 13 (to shoot), attack 2. Motion 13 waits in frames of ten seconds for the shots: his in the
+// ninth and the thirteenth, hers in every other one.
 fn start(me) {
     if me.stage == 0 {
         me.play("etc", 12);
+        me.effect(this.own(me, "", "at") + "trytread", 1);
         me.strike(2);
         this.held = ();
         this.shots = 0;
@@ -11,9 +14,8 @@ fn start(me) {
     }
     me.play("etc", 13);
     me.disarm();
-    me.invincible(me.fixed(1) + 900);
-    this.next_shot = 100.0;
-    this.voice(me, "GN_PUNISHER", "FG_SPGUN_01");
+    me.invincible(me.fixed(1) + 2000);
+    this.next = if this.female(me) { 100 } else { 800 };
 }
 
 fn hit(me, foe) {
@@ -26,22 +28,31 @@ fn hit(me, foe) {
 }
 
 fn tick(me) {
-    if me.stage != 1 { return; }
-    if this.shots < me.fixed(0) && me.age >= this.next_shot {
-        this.shots += 1;
-        this.next_shot += 150;
-        me.make(22207, 32, 0, 10, #{ percent: me.info(0), power: me.info(1) });
+    if me.stage != 1 || me.age < this.next { return; }
+    if this.shots >= me.fixed(0) {
+        // Off again: out of the frame it waits in, once more if there is another.
+        this.next = me.age + 260;
+        if me.frame + 1 >= me.frames { me.done(); } else { me.set_frame(me.frame + 1); }
+        return;
     }
+    this.shots += 1;
+    this.next += 150;
+    me.effect("shooteffect/" + this.own(me, "", "at") + "tread" + this.gun_name(me), 1);
+    me.effect("tread", 1, 32, 0);
+    me.effect("treadshootdust1", 1, 32, 0);
+    me.shot_sound();
+    if this.held != () && this.held.alive {
+        this.as_bullet(me, me.info(0));
+        me.hit(this.held);
+        me.disarm();
+    }
+    me.make(22207, 32, 0, 0, #{ power: me.info(1) });
 }
 
-fn over(me) {
-    if me.stage == 1 && this.held != () {
-        me.throw_off(this.held, 160, 220);
-        this.held = ();
-    }
-    me.done();
-}
+fn over(me) { me.done(); }
 
 fn leave(me) {
-    if this.held != () { me.release(this.held); }
+    if this.held == () { return; }
+    if this.shots > 0 { me.throw_off(this.held, 160, 220); } else { me.release(this.held); }
+    this.held = ();
 }

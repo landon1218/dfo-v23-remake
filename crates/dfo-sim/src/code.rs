@@ -75,6 +75,19 @@ impl Default for Programs {
     }
 }
 
+/// Functions run without what stands outside them, so each `global::NAME` becomes what `const NAME = ...;` at the
+/// beginning of a line of the same file says.
+fn fill_in(text: &str) -> String {
+    let constant = |line: &str| -> Option<(String, String)> {
+        let (name, value) = line.strip_prefix("const ")?.split_once(" = ")?;
+        Some((format!("global::{name}"), value.split_once(';')?.0.to_owned()))
+    };
+    let mut constants: Vec<_> = text.lines().filter_map(constant).collect();
+    // The longest first, since one name can begin another.
+    constants.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+    constants.iter().fold(text.to_owned(), |text, (name, value)| text.replace(name, value))
+}
+
 impl Programs {
     /// The program in a file, if there is such a file. Mistakes in it are told once.
     pub fn get(&self, content: &Content, file: &str) -> Option<Arc<Program>> {
@@ -89,7 +102,7 @@ impl Programs {
     }
 
     pub fn compile(&self, content: &Content, file: &str) -> Result<Program> {
-        let read = |file: &str| self.engine.compile(content.text(file)?).map_err(|e| anyhow!("{e}"));
+        let read = |file: &str| self.engine.compile(fill_in(&content.text(file)?)).map_err(|e| anyhow!("{e}"));
         let ast = read(file)?;
         let words = |v: Dynamic| -> Vec<String> {
             let list = if v.is_array() { v.cast::<Array>() } else { vec![v] };
@@ -333,7 +346,7 @@ pub struct Cast {
     pub(crate) begun: bool,
     /// Frames reached and people struck since the last look.
     pub(crate) reached: Vec<usize>,
-    pub(crate) struck: Vec<Id>,
+    pub(crate) struck: Vec<(Id, bool)>,
     pub(crate) hurt_by: Vec<(Id, f32)>,
     pub(crate) landed: bool,
     /// Whom it keeps where, from its own place.
@@ -380,6 +393,8 @@ pub(crate) enum Slot {
     Now,
     /// What a skill left behind, or a skill that always works.
     Buff(u16),
+    /// What is over, while its program hears of that.
+    Parting,
     /// Nothing that keeps data.
     Passing,
 }
@@ -399,6 +414,7 @@ impl Actor {
         match slot {
             Slot::Now => self.cast.as_mut(),
             Slot::Buff(skill) => self.buffs.get_mut(&skill),
+            Slot::Parting => self.parting.as_mut(),
             Slot::Passing => None,
         }
     }
@@ -491,7 +507,8 @@ impl Actor {
             }
             // Muscle Shift lets any skill follow another a few times.
             State::Skill(now, _) => now != learned.skill && (program.used("skill") || self.shifts_left() >= 1.0),
-            State::Flinch | State::Thrown | State::Lying | State::GetUp => program.used("hurt"),
+            State::Lying | State::GetUp => program.used("lying") || program.used("hurt"),
+            State::Flinch | State::Thrown => program.used("hurt"),
             _ => false,
         }
     }
@@ -523,7 +540,8 @@ impl Actor {
 enum Call {
     Start,
     Frame(usize),
-    Hit(Id),
+    /// Struck someone; whether its own body did, and not a thing of its.
+    Hit(Id, bool),
     Hurt(Id, f32),
     /// Is about to be struck, and can still do something about it.
     Threat(Id),
@@ -539,8 +557,8 @@ impl Call {
             (Self::Start, false) => "start",
             (Self::Start, true) => "buff_start",
             (Self::Frame(_), _) => "frame",
-            (Self::Hit(_), false) => "hit",
-            (Self::Hit(_), true) => "buff_hit",
+            (Self::Hit(..), false) => "hit",
+            (Self::Hit(..), true) => "buff_hit",
             (Self::Hurt(..), false) => "hurt",
             (Self::Hurt(..), true) => "buff_hurt",
             (Self::Threat(_), _) => "buff_threat",
@@ -596,9 +614,12 @@ impl Room {
     fn tell(&mut self, id: Id, slot: Slot, cast: &mut Cast, call: &Call, buff: bool) -> bool {
         let name = call.name(buff);
         let (program, learned) = (cast.program.clone(), cast.learned.clone());
+        if let (Call::Hit(_, by_hand), Some(a)) = (call, self.actors.get_mut(&id)) {
+            a.by_hand = *by_hand;
+        }
         _ = self.run(&program, learned, id, slot, name, &mut cast.data, |me| match call {
             Call::Frame(n) => vec![Dynamic::from(*n as i64)],
-            Call::Hit(foe) | Call::Threat(foe) => vec![Dynamic::from(me.other(*foe))],
+            Call::Hit(foe, _) | Call::Threat(foe) => vec![Dynamic::from(me.other(*foe))],
             Call::Hurt(foe, amount) => vec![Dynamic::from(me.other(*foe)), Dynamic::from(f64::from(*amount))],
             _ => vec![],
         });
@@ -646,6 +667,11 @@ impl Room {
         self.keep_holds();
         for a in self.actors.values_mut() {
             let (id, cooled, spent) = (a.id, std::mem::take(&mut a.cooled), std::mem::take(&mut a.spent));
+            while let Some(i) = a.glows.iter().position(|(_, left)| *left <= 0.0) {
+                let show = Show::Detach(a.glows.swap_remove(i).0);
+                a.note_show(&show);
+                self.events.push(Event::Show { by: id, show });
+            }
             self.events.extend(cooled.into_iter().map(|(skill, ms)| Event::Cooling { id, skill, ms }));
             self.events.extend(spent.into_iter().map(|(item, count)| Event::Spent { id, item, count }));
         }
@@ -662,24 +688,36 @@ impl Room {
             if cast.begun {
                 self.let_go(id, &cast);
                 self.events.push(Event::Show { by: id, show: Show::Detach(String::new()) });
-                self.tell(id, Slot::Passing, &mut cast, &Call::Leave, false);
+                self.part(id, &mut cast, false);
             }
         }
         for mut cast in buffs {
             self.let_go(id, &cast);
-            self.tell(id, Slot::Passing, &mut cast, &Call::Leave, true);
+            self.part(id, &mut cast, true);
+        }
+    }
+
+    /// Tell a program that it is over. It can still ask how far it came.
+    fn part(&mut self, id: Id, cast: &mut Cast, buff: bool) {
+        let copy = Cast { stage: cast.stage, age_ms: cast.age_ms, ..Cast::new(cast.program.clone(), cast.learned.clone()) };
+        if let Some(a) = self.actors.get_mut(&id) {
+            a.parting = Some(copy);
+        }
+        self.tell(id, Slot::Parting, cast, &Call::Leave, buff);
+        if let Some(a) = self.actors.get_mut(&id) {
+            a.parting = None;
         }
     }
 
     /// An object goes: its program still hears of what it struck last.
     pub(crate) fn last_words(&mut self, id: Id) {
         let struck = self.actors.get_mut(&id).and_then(|a| a.cast.as_mut()).map(|c| std::mem::take(&mut c.struck));
-        for foe in struck.unwrap_or_default() {
-            self.tell_now(id, Slot::Now, Call::Hit(foe));
+        for (foe, by_hand) in struck.unwrap_or_default() {
+            self.tell_now(id, Slot::Now, Call::Hit(foe, by_hand));
         }
         if let Some(mut cast) = self.actors.get_mut(&id).and_then(|a| a.cast.take()) {
             self.let_go(id, &cast);
-            self.tell(id, Slot::Passing, &mut cast, &Call::Leave, false);
+            self.part(id, &mut cast, false);
         }
     }
 
@@ -704,7 +742,7 @@ impl Room {
             }
             let stage = cast.stage;
             let (struck, hurt) = (std::mem::take(&mut cast.struck), std::mem::take(&mut cast.hurt_by));
-            let mut calls: Vec<Call> = struck.into_iter().map(Call::Hit).collect();
+            let mut calls: Vec<Call> = struck.into_iter().map(|(foe, by_hand)| Call::Hit(foe, by_hand)).collect();
             calls.extend(hurt.into_iter().map(|(foe, amount)| Call::Hurt(foe, amount)));
             if !stuck {
                 cast.age_ms += dt_ms;
@@ -765,7 +803,7 @@ impl Room {
                 calls.push(Call::Start);
             }
             cast.age_ms += dt_ms;
-            calls.extend(std::mem::take(&mut cast.struck).into_iter().map(Call::Hit));
+            calls.extend(std::mem::take(&mut cast.struck).into_iter().map(|(foe, by_hand)| Call::Hit(foe, by_hand)));
             calls.extend(std::mem::take(&mut cast.hurt_by).into_iter().map(|(foe, amount)| Call::Hurt(foe, amount)));
             calls.push(Call::Tick);
             for call in calls {
@@ -795,10 +833,10 @@ impl Room {
     /// Someone struck another: programs on both sides hear of it.
     pub(crate) fn tell_of_hit(&mut self, by: Id, owner: Id, to: Id, amount: f32) {
         if let Some(a) = self.actors.get_mut(&by) {
-            a.cast.iter_mut().for_each(|c| c.struck.push(to));
+            a.cast.iter_mut().for_each(|c| c.struck.push((to, true)));
         }
         if let Some(a) = self.actors.get_mut(&owner) {
-            a.buffs.values_mut().for_each(|c| c.struck.push(to));
+            a.buffs.values_mut().for_each(|c| c.struck.push((to, by == owner)));
         }
         if let Some(a) = self.actors.get_mut(&to) {
             a.cast.iter_mut().chain(a.buffs.values_mut()).for_each(|c| c.hurt_by.push((owner, amount)));

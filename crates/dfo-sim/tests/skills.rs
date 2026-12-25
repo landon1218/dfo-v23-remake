@@ -130,11 +130,14 @@ fn hodor(more: f32) -> (Stats, Stats) {
 
 #[test]
 fn clever_summoners_call_stronger_servants() {
-    let ((me, plain), (wise, better)) = (hodor(0.0), hodor(100.0));
-    let more = |of: &Stats| 1.0 + of.intelligence * 0.002;
+    let [(me, plain), (wise, better), (_, best)] = [0.0, 100.0, 200.0].map(hodor);
     assert!(wise.intelligence > me.intelligence + 99.0);
-    for (a, b) in [(plain.hp_max, better.hp_max), (plain.physical_attack.0, better.physical_attack.0)] {
-        assert!((b / a - more(&wise) / more(&me)).abs() < 0.001, "{a} {b}");
+    // Each point adds 0.2 % of what a servant has by itself, beside what the skill's level gives.
+    for of in [|s: &Stats| s.hp_max, |s: &Stats| s.physical_attack.0] {
+        let [a, b, c] = [&plain, &better, &best].map(of);
+        let own = (b - a) / 0.2;
+        assert!((b - a - (c - b)).abs() < 0.01 * a, "{a} {b} {c}");
+        assert!(own > 0.5 * a && a > own * (1.0 + me.intelligence * 0.002) * 0.999, "{a} {own}");
     }
 }
 

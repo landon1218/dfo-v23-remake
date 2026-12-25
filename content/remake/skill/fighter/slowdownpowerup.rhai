@@ -6,6 +6,7 @@ fn start(me) {
         strength: me.info(1), attack_speed: this.share(-me.fixed(0) / 10), stun_given: me.fixed(1) - 100,
     });
     me.sound("FT_STRONG_FIST");
+    me.sound("BUFF_POWERFIST");
 }
 
 fn over(me) { this.after_spell(me); }

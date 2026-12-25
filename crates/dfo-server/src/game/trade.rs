@@ -1,11 +1,11 @@
 //! Items: wearing, moving, using, buying, selling, repairing, wearing out and dropping them.
 
-use super::{BOSS, Conn, Game, Where, services::{Source, now}};
+use super::{BOSS, Conn, Game, Play, Where, duel::ticks, services::{Source, now}};
 use crate::db::Save;
 use anyhow::{Context, Result, bail, ensure};
 use dfo_data::{ContractKind, Effect, Equipment, Goods, Monster, Tab};
 use dfo_protocol::{
-    Item, Loot, NX_SAFE_UPGRADE, NX_SKILL_RESET, NX_TOKEN_10, NX_TOKEN_30, NxPurchase, Repair, SAFES, STORAGE,
+    Down, Item, Loot, NX_SAFE_UPGRADE, NX_SKILL_RESET, NX_TOKEN_10, NX_TOKEN_30, NxPurchase, Repair, SAFES, STORAGE,
     ToClient, nx_item_price, nx_virtual_price, places,
 };
 use dfo_sim::{Event, State, TICKS_PER_SECOND};
@@ -17,6 +17,8 @@ const DUNGEON_SHOP: i32 = 1000;
 pub(super) const VICTORY_POINTS: i32 = 2;
 const NO_SHOP: &str = "There is no such shop here.";
 const GUNNERS: [i32; 2] = [2, 5];
+/// How long one may use a Token after a fall: the original has the digits from 9 to 0 for it.
+const TOKEN_MS: u32 = 10_000;
 /// Ours: everyone has at least this many tokens each day.
 const DAILY_TOKENS: u32 = 5;
 
@@ -34,6 +36,8 @@ pub(super) struct Spoils {
 pub(super) enum Cooling {
     Group(i32),
     Item(i32),
+    /// The weapon in hand, away from town.
+    Weapon,
 }
 
 /// Creatures rest from the moment they are put away.
@@ -135,6 +139,21 @@ impl Game {
         ensure!(suits, "Your class cannot use {}.", e.name);
         let learned = |skill| play.save.skills.get(&skill).is_some_and(|&level| level > 0);
         ensure!(e.required_skill.is_none_or(learned), "You have not learned the skill needed to use {}.", e.name);
+        if e.slot == "weapon" && !matches!(play.at, Where::Town(..)) {
+            // Rapid Weapon Switch takes some percent off.
+            let me = self.scenes.get(&play.at).and_then(|s| s.room.actors.get(&play.me));
+            let quick = me.and_then(|a| a.skills.values().find(|l| l.name == "fastequip"));
+            let less = quick.map_or(0.0, |l| l.column(0));
+            let ticks = e.cooldown_ms * 0.001 * (1.0 - less * 0.01) * TICKS_PER_SECOND as f32;
+            let now = self.tick;
+            let cooling = &mut self.playing_mut(conn)?.cooling;
+            cooling.retain(|(_, until)| *until > now);
+            if let Some((_, until)) = cooling.iter().find(|(k, _)| *k == Cooling::Weapon) {
+                let seconds = (until - now).div_ceil(TICKS_PER_SECOND as u64);
+                bail!("You can change your weapon again in {seconds} s.");
+            }
+            cooling.push((Cooling::Weapon, now + ticks as u64));
+        }
         let creature = e.slot == "creature";
         // A creature leaves its egg when one takes it along.
         let item = if creature { self.taken_along(item) } else { item };
@@ -248,15 +267,51 @@ impl Game {
         Ok(())
     }
 
+    /// Beaten: a few seconds are left to get up again with a Token.
+    pub(super) fn goes_down(&mut self, conn: Conn, run: u32) {
+        let (Some(r), Ok(play)) = (self.runs.get(&run), self.playing(conn)) else { return };
+        let (used, most) = self.coins(r, play.me);
+        let tick = self.tick;
+        self.send(conn, &ToClient::Down(Down { ms: TOKEN_MS, used, most }));
+        if let Ok(play) = self.playing_mut(conn) {
+            play.fell = Some(tick);
+        }
+    }
+
+    /// Once nobody in a dungeon can go on, everybody is back in town.
+    pub(super) fn count_down(&mut self, conn: Conn) {
+        let up = self.actor(conn).is_none_or(|a| a.alive());
+        let now = self.tick;
+        let late = |p: &Play| p.fell.is_some_and(|fell| now >= fell + ticks(TOKEN_MS));
+        let Ok(play) = self.playing_mut(conn) else { return };
+        if up {
+            play.fell = None;
+        }
+        let Where::Run(run, _) = play.at else { return };
+        if !late(play) || self.runs.get(&run).is_none_or(|r| r.cleared) {
+            return;
+        }
+        let here = |p: &&Play| matches!(p.at, Where::Run(r, _) if r == run);
+        if self.sessions.values().filter_map(|s| s.play.as_ref()).filter(here).all(late)
+            && let Err(e) = self.leave_dungeon(conn)
+        {
+            eprintln!("back to town: {e:#}");
+        }
+    }
+
     pub(super) fn revive(&mut self, conn: Conn) -> Result<()> {
         if self.actor(conn).context("You are not in the game.")?.alive() {
             bail!("You are not down.");
         }
         ensure!(self.duel_of(conn).is_none(), "Nobody gets up again in a duel.");
         self.check_coins(conn)?;
+        // The last one is still on the screen when a press sets out.
+        let late = |fell: u64| self.tick > fell + ticks(TOKEN_MS + 500);
+        ensure!(!self.playing(conn)?.fell.is_some_and(late), "It is too late to use a Token.");
         let play = self.playing_mut(conn)?;
         ensure!(play.save.tokens > 0, "No more Tokens are available.");
         play.save.tokens -= 1;
+        play.fell = None;
         let (at, me, text) = (play.at, play.me, format!("{} has used a Token.", play.save.name));
         if let Where::Run(run, _) = at
             && let Some(run) = self.runs.get_mut(&run)
@@ -507,6 +562,7 @@ impl Game {
                 piece.at_quality(item.quality);
                 piece.choose(item.option);
                 self.set_emblems(&mut piece, item.emblems);
+                self.set_card(&mut piece, item.card);
                 if item.ability > 0 {
                     self.amplify.upgrades.apply(&mut piece, item.upgrade);
                     if let Some((stat, n)) = self.amplify.worth(&e, item.ability, item.upgrade) {
@@ -557,7 +613,8 @@ impl Game {
             let spoils = self.spoils(monster);
             let champion = spoils.champion.iter().filter(|_| (1..BOSS).contains(&rank));
             let lone = spoils.lone.iter().map(|(item, chances)| (*item, chances[difficulty.min(3)]));
-            for (item, chance) in spoils.own.iter().chain(champion).copied().chain(lone) {
+            let crafts = self.enchanting.drops.get(&monster).cloned().unwrap_or_default();
+            for (item, chance) in spoils.own.iter().chain(champion).copied().chain(lone).chain(crafts) {
                 if self.rng.percent(chance as f32 / 100.0) && self.store.get(item).is_ok() {
                     fallen.push(Loot::Item(item));
                 }

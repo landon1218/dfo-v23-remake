@@ -1,6 +1,2 @@
-// Furnace coal fire explosion (23060).
-fn start(me) {
-    me.strike(0);
-    me.power(this.power);
-    if this.size != () { me.size(this.size); }
-}
+// A burning coal blowing up (23060).
+fn start(me) { this.fireworks(me, "fire"); }

@@ -1,0 +1,55 @@
+// Teana, whom the Battle Mage turns into: a body of her own, bones and light. `etc 100` to `102` are ours: Sky Toss,
+// Broad Swing and coming down after the change. She cannot use other skills.
+[whole] 1
+[motion]
+`waiting` `character/mage/animation/bellatrix/staynone.ani`
+`rest` `character/mage/animation/bellatrix/staynone.ani`
+`move` `character/mage/animation/bellatrix/movenone.ani`
+`dash` `character/mage/animation/bellatrix/movenone.ani`
+`simple rest` `character/mage/animation/bellatrix/staynone.ani`
+`simple move` `character/mage/animation/bellatrix/movenone.ani`
+`sit` `character/mage/animation/bellatrix/sitnone.ani`
+`jump` `character/mage/animation/bellatrix/jumpnone.ani`
+`getitem` `character/mage/animation/bellatrix/getitemnone.ani`
+`buff` `character/mage/animation/bellatrix/buffnone.ani`
+`attack 0` `character/mage/animation/bellatrix/attack1none.ani`
+`attack 1` `character/mage/animation/bellatrix/attack2none.ani`
+`attack 2` `character/mage/animation/bellatrix/attack3none.ani`
+`dashattack` `character/mage/animation/bellatrix/dashattacknone.ani`
+`jumpattack` `character/mage/animation/bellatrix/jumpattacknone.ani`
+`etc 100` `character/mage/animation/bellatrix/uppernone.ani`
+`etc 101` `character/mage/animation/bellatrix/swingnone.ani`
+`etc 102` `character/mage/animation/bellatrix/changenone.ani`
+[/motion]
+[light]
+`waiting` `character/mage/animation/bellatrix/staydodge.ani`
+`rest` `character/mage/animation/bellatrix/staydodge.ani`
+`move` `character/mage/animation/bellatrix/movedodge.ani`
+`dash` `character/mage/animation/bellatrix/movedodge.ani`
+`simple rest` `character/mage/animation/bellatrix/staydodge.ani`
+`simple move` `character/mage/animation/bellatrix/movedodge.ani`
+`sit` `character/mage/animation/bellatrix/sitdodge.ani`
+`jump` `character/mage/animation/bellatrix/jumpdodge.ani`
+`getitem` `character/mage/animation/bellatrix/getitemdodge.ani`
+`buff` `character/mage/animation/bellatrix/buffdodge.ani`
+`attack 0` `character/mage/animation/bellatrix/attack1dodge.ani`
+`attack 1` `character/mage/animation/bellatrix/attack2dodge.ani`
+`attack 2` `character/mage/animation/bellatrix/attack3dodge.ani`
+`dashattack` `character/mage/animation/bellatrix/dashattackdodge.ani`
+`jumpattack` `character/mage/animation/bellatrix/jumpattackdodge.ani`
+`etc 100` `character/mage/animation/bellatrix/upperdodge.ani`
+`etc 101` `character/mage/animation/bellatrix/swingdodge.ani`
+`etc 102` `character/mage/animation/bellatrix/changedodge.ani`
+[/light]
+[attack info]
+`attack 0` 16
+`attack 1` 17
+`attack 2` 18
+`jumpattack` 19
+`dashattack` 20
+[/attack info]
+[combo frames] 3 3
+[sure footed] 1
+[skill]
+`backstep` `bellatrix` `chaserlaunch`
+[/skill]

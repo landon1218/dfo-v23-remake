@@ -1,0 +1,3 @@
+// The Monk with two shadows, which box as he does a moment later: how many, and how many ms after him
+// (`sb shadow delay` in data/skill/priest.sd).
+[shadows] 2 150

@@ -1,20 +1,11 @@
-// G-14 Buster grenade (22219): arcs forward and detonates on landing or fuse expiry.
-fn start(me) {
-    me.move_at(260, 0, 180);
-    me.gravity(1300);
-    me.last(this.fuse);
-    this.blown = false;
-}
-
-fn detonate(me) {
-    if this.blown { return; }
-    this.blown = true;
-    me.stop();
-    me.strike(0);
-    me.power(this.power);
+// G-14 Buster (22219). What the three have in common is in the Gunner's `common.rhai`.
+fn go_off(me) {
+    if !this.grenade_bursts(me) { return; }
+    me.sound("FIRE_EXPLOSION_CREATE");
     me.shake(6, 180);
-    me.last(150);
 }
 
-fn land(me) { this.detonate(me); }
-fn over(me) { if !this.blown { this.detonate(me); } else { me.done(); } }
+fn hit(me, foe) { this.go_off(me); }
+fn land(me) { this.grenade_lands(me); }
+fn tick(me) { if me.age >= this.wait { this.go_off(me); } }
+fn over(me) { if this.burst == true { me.done(); } }

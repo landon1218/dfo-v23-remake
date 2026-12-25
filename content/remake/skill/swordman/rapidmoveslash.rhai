@@ -10,10 +10,12 @@ fn start(me) {
     if me.stage == 0 {
         me.stop();
         me.play("etc", if final_one { 48 } else { 47 });
+        this.sabre(me, "ready", final_one);
         me.sound(if this.n == 0 { "SM_MENGRYONG_START" } else if final_one { "SM_MENGRYONG_FIN" } else { "R_SM_MENGRYONG" });
         return;
     }
     me.play("etc", if final_one { 50 } else { 49 });
+    this.sabre(me, "move", final_one);
     this.blow(me, if final_one { 46 } else { 45 }, me.info(if final_one { 1 } else { 0 }));
     if this.master_of(me, 5, "lightswordmastery", 2) {
         me.status("lightning", [
@@ -28,6 +30,12 @@ fn start(me) {
     let size = switch me.weapon { 3 => 1.0, 0 => 0.85, _ => 0.9 };
     me.effect(if final_one { "rapidmoveslash/slash2" } else { "rapidmoveslash/slash1" }, 5, 0, 0, size);
     this.n += 1;
+}
+
+// The blade of light: three layers behind him, three before him.
+fn sabre(me, what, final_one) {
+    if me.weapon != 5 { return; }
+    for n in 1..=6 { me.effect("rapidmoveslash/light" + what + (if final_one { 2 } else { 1 }) + "-" + n, if n <= 3 { n - 4 } else { n - 3 }); }
 }
 
 fn tick(me) {

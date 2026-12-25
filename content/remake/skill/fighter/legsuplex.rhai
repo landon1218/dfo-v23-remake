@@ -87,7 +87,7 @@ fn land(me) {
 
 fn crash(me, x) {
     me.make(21016, x, 0, 0, #{
-        power: this.grab_power(me, me.info(1), true, false), spare: this.target, size: this.grab_size(me, 100),
+        power: this.grab_power(me, me.info(1), true, false), spare: this.target, size: this.grab_size(me, 100), kick: me.stage == 2,
     });
     me.shake(10, 200);
 }

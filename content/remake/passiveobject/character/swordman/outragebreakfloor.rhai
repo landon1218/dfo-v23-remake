@@ -1,6 +1,8 @@
 // The broken ground: bursts, then blood shoots up out of it again and again.
 fn start(me) {
     for layer in this.layers { me.effect(layer[0], layer[1]); }
+    me.effect("outragebreak/floor_impact_ldodge", 3);
+    me.burst("passiveobject/character/swordman/particle/outragebreak_light_part.ptl", 0, 0, 0);
     this.n = 0;
 }
 

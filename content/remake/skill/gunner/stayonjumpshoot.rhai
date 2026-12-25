@@ -1,7 +1,9 @@
 // Aerial Fire: increases airborne shot count and aerial shot damage for its duration.
 // Columns: 0 duration ms, 1 damage bonus %, 2-6 extra jump shots by weapon.
 fn start(me) {
-    if !this.spell(me, 200) { return; }
+    if !this.spell(me, 200) { return this.voice(me, "GN_AIRSHOT", "FG_SKYSHOT"); }
+    me.sound("BUFF_TAKE");
+    me.effect(this.own(me, "stayonjumpshoot", "stayonjumpshootat"), 1);
     me.linger(me.info(0));
 }
 

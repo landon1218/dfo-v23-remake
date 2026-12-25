@@ -1,16 +1,27 @@
-// FM-92 Stinger main rocket (22240): climbs upward then splits into cluster bomblets (22241).
+// The rocket of the FM-92 Stinger (22240). It strikes nobody: it comes apart, and its bombs do.
 fn start(me) {
-    me.move_at(240, 0, 420);
-    me.last(380);
+    me.wear(0, 1);
 }
 
-fn over(me) {
-    for i in 0..this.count {
-        me.make(this.sub_id, (i - 1.5) * 45, (i % 2 - 0.5) * 35, 0, #{
-            percent: this.percent,
-            power: this.power,
-            lift: this.lift,
+fn tick(me) {
+    if this.apart == true || me.age < this.soonest { return; }
+    if me.age < this.latest && me.recall("apart") <= 0 { return; }
+    this.apart = true;
+    me.drop(0);
+    me.sound("STINGER_SEPARATE");
+    me.play("etc", 2);
+    me.effect(1, 1);
+    me.burst("passiveobject/character/gunner/particle/stingerdisjoint.ptl", 0, 0, 0);
+    for i in 0..this.count.to_int() {
+        // Spread out ahead and in depth, two and two.
+        me.fling("passiveobject/character/gunner/particle/stingersub.ptl", this.bomb, i * 25 - 40, (i % 2) * 50 - 25, 0, #{
+            percent: this.part,
+            plus: this.more,
+            raise: this.lift,
         });
     }
-    me.done();
+    me.last(me.age + 300);
 }
+
+fn land(me) { me.done(); }
+fn over(me) { if this.apart == true { me.done(); } }

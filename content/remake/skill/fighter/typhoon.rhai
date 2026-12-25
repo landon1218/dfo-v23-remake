@@ -26,12 +26,17 @@ fn start(me) {
                 direct: this.grab_power(me, me.info(0), false, false), indirect: this.grab_power(me, me.info(1), true, false),
                 reach: reach, high: me.fixed(3), pull: [me.info(9), me.info(10)],
             });
+            // The wind around her: in front, behind and on the ground.
+            for layer in [["spin1-1", -1], ["spin1-2", 1], ["spin2-1", -2], ["spin2-2", 2], ["spin3", -100], ["spin4", -101]] {
+                me.wear("typhoon/" + layer[0], layer[1]);
+            }
             me.sound("GIGANTIC_TYPHOON_LOOP");
         }
         _ => {
             me.stop();
+            this.calm(me);
             me.play("etc", 25);
-            me.sound("GIGANTIC_TYPHOON_UP");
+            me.effect("typhoon/finish1", 1);
             this.burst = false;
         }
     }
@@ -69,7 +74,10 @@ fn frame(me, n) {
 
 fn over(me) { if me.stage == 1 { me.enter(2); } else { me.done(); } }
 
+fn calm(me) { for name in ["spin1-1", "spin1-2", "spin2-1", "spin2-2", "spin3", "spin4"] { me.drop("typhoon/" + name); } }
+
 fn leave(me) {
+    this.calm(me);
     for twister in me.made(21017) { twister.remember("burst", 1); }
     me.invincible(if this.target == () { 0 } else { me.fixed(1) });
     this.let_be(me, me.fixed(1));

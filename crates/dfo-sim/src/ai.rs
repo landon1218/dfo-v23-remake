@@ -11,6 +11,7 @@ use crate::{
     room::{Event, Ground, Room, Show},
     rules::Rng,
     script::{CHARACTERS, NO_SIDE, apart, state_number},
+    status::Status,
 };
 use dfo_data::{Amount, Ask, Compare, Kind, Looks, Node, Side};
 use std::collections::BTreeMap;
@@ -69,6 +70,8 @@ pub struct Mind {
     hp_seen: Option<f32>,
     /// Only for fighters that press keys.
     hands: Hands,
+    /// Shots it has seen coming, whether it got out of their way or not.
+    shots: Vec<Id>,
 }
 
 /// What it can see of the room.
@@ -227,7 +230,7 @@ impl Mind {
         let beside = |a: &Actor, gap: f32| [a.pos[0] + if here[0] < a.pos[0] { -gap } else { gap }, a.pos[1]];
         match self.plan {
             // Straight for the target.
-            0 => v.target.map(|t| beside(t, t.reach[0])),
+            0 => v.target.map(|t| beside(t, stand_off(v.me, t, habits))),
             1 => v.target.map(|t| beside(t, habits.keep_distance)),
             // Away from it, sideways, until far enough.
             2 => {
@@ -451,7 +454,7 @@ impl Room {
         let seen = |a: &&Actor| {
             let foe = a.team != me.team || turncoat && a.id != me.id;
             let enemy = a.sort() != Sort::Object && foe && a.team != NO_SIDE && a.alive() && a.hidden_ms <= 0.0;
-            enemy && (habits.sight <= 0.0 || apart(me, a) <= habits.sight)
+            enemy && (me.stats.sight <= 0.0 || apart(me, a) <= me.stats.sight)
         };
         self.actors.values().filter(seen).map(|a| (score(a), a.id)).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, id)| id)
     }
@@ -470,10 +473,12 @@ impl Room {
     }
 
     fn think_one(&mut self, id: Id, mind: &mut Mind, dt_ms: f32) {
-        // Things on no side, such as the Nen Master's flowers, do not think, nor do fixtures someone summoned, such as
-        // her doppelgangers: their programs move them if anything does.
+        // Things on no side, such as the Nen Master's flowers, do not think, nor do summoned fixtures that see nothing,
+        // such as her doppelgangers: their programs move them if anything does.
         let tame = |a: &Actor| a.team == CHARACTERS && a.master.is_some();
-        let still = |a: &Actor| a.team == NO_SIDE || tame(a) && a.body.categories.iter().any(|c| c == "fixture");
+        let blind = |a: &Actor| a.body.stats.sight <= 0.0;
+        let fixture = |a: &Actor| a.body.categories.iter().any(|c| c == "fixture");
+        let still = |a: &Actor| a.idle || a.team == NO_SIDE || tame(a) && blind(a) && fixture(a);
         let Some(me) = self.actors.get(&id).filter(|a| a.alive() && !a.gone && !still(a)) else { return };
         let body = me.body.clone();
         let Some(habits) = &body.habits else { return };
@@ -516,7 +521,7 @@ impl Room {
                 None => mind.pick(&v, habits, &mut self.rng).map(f32::from),
             };
             let attack = attack.filter(|n| *n >= 0.0 && me.age_ms > SHY_MS).map(|n| n as u8);
-            if let Some(n) = attack.filter(|_| self.rng.percent(habits.warlike)) {
+            if let Some(n) = attack.filter(|_| self.rng.percent(me.stats.warlike)) {
                 return self.strike(id, mind, n);
             }
             if mind.obey_ms <= 0.0 {
@@ -526,6 +531,8 @@ impl Room {
                 mind.strays = astray.then(|| self.rng.below(3) as u8 + 2);
             }
             match (&habits.minds, mind.strays) {
+                // Whoever is confused finds nobody any more. How the original does it is not known.
+                _ if me.has(Status::Confuse) => mind.choose_plan(4, habits, &mut self.rng),
                 (Some(_), Some(plan)) => mind.choose_plan(plan, habits, &mut self.rng),
                 (Some(minds), None) => {
                     let how = mind.answer(&minds.movement.nodes, &v, Moment::Thinking, &mut self.rng);
@@ -537,7 +544,7 @@ impl Room {
                 }
                 // Older ones either go for someone or roam about.
                 (None, _) => {
-                    let keen = v.target.is_some() && self.rng.percent(habits.warlike);
+                    let keen = v.target.is_some() && self.rng.percent(me.stats.warlike);
                     if keen || mind.plan != 0 || self.rng.percent(30.0) {
                         let plan = if keen { 0 } else { 4 };
                         mind.choose_plan(plan, habits, &mut self.rng);
@@ -594,13 +601,13 @@ impl Room {
             self.answer_by_keys(id, &mut mind, moment, with);
         } else if let Some(me) = self.actors.get(&id).filter(|a| a.alive()) {
             let body = me.body.clone();
-            if let Some((habits, minds)) = body.habits.as_ref().and_then(|h| Some((h, h.minds.as_ref()?))) {
+            if let Some(minds) = body.habits.as_ref().and_then(|h| h.minds.as_ref()) {
                 let v = View { me, target: me.target.and_then(|t| self.actors.get(&t)), all: &self.actors };
                 let answer = mind.answer(&minds.event.nodes, &v, moment, &mut self.rng).filter(|n| *n >= 0.0);
                 let busy = moment == Moment::Hit && !me.can_act();
                 let again = answer.is_some_and(|n| me.state == State::Attack(n as u8));
                 answered = answer.is_some() && !again;
-                if let Some(n) = answer.filter(|_| !busy && !again && self.rng.percent(habits.warlike)) {
+                if let Some(n) = answer.filter(|_| !busy && !again && self.rng.percent(me.stats.warlike)) {
                     self.strike(id, &mut mind, n as u8);
                 }
             }
@@ -649,6 +656,27 @@ impl Mind {
         });
         found.map(|c| c.attack)
     }
+}
+
+/// How far from its target an older monster stands: against it, unless whatever it does by itself reaches over whoever is
+/// that close, as the axe of the Tau Captain does, or not even that far, as the bite of ghosts.
+fn stand_off(me: &Actor, target: &Actor, habits: &Habits) -> f32 {
+    let close = target.reach[0];
+    if habits.minds.is_some() {
+        return close;
+    }
+    let areas = habits.attacks.iter().filter(|c| c.weight > 0.0).map(|c| c.area.map_or(0.0, |a| a[0]));
+    // Without an area its boxes decide.
+    let far = areas.map(|far| if far > 0.0 { far } else { f32::MAX }).fold(0.0, f32::max);
+    if far > 0.0 && far < close + THERE {
+        return (far - 2.0 * THERE).max(0.0);
+    }
+    let mine = habits.attacks.iter().filter(|c| c.weight > 0.0).filter_map(|c| me.body.clips.get(&Motion::Attack(c.attack)));
+    // What begins higher than that goes over their head.
+    let (body, chest) = (15.0, 60.0);
+    let low = mine.flat_map(|clip| &clip.frames).flat_map(|f| &f.hits).filter(|b| b.pos[2] < chest);
+    let nearest = low.map(|b| b.pos[0]).reduce(f32::min);
+    nearest.filter(|near| *near > close + body).map_or(close, |near| near + body)
 }
 
 /// Whether any box of the attack would touch someone standing there.

@@ -1,5 +1,7 @@
-// Teana Swing Explosion (23024).
+// Teana's Broad Swing blows up (23024).
 fn start(me) {
-    me.strike(0);
-    me.power(this.power);
+    me.effect("character/mage/effect/animation/chaser/firehit1", 1, 0, 0);
+    me.effect("character/mage/effect/animation/chaser/firehit3", 1, 0, 0);
+    this.fireworks(me, "none");
+    me.shake(8, 300);
 }

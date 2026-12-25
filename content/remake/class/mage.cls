@@ -24,3 +24,12 @@
 `cooling down`	`WZ_NOMANA`
 `throw`	`R_WZ_THROW`
 [/voice]
+
+// What shows that one has become this sub-class: worn on top of everything else, or specks that rise from this place
+// (ahead, before, up) all the time.
+[sub-class look]
+2	`equipment/character/mage/growtype/summoner.equ`	0 0 0
+3	`equipment/character/mage/growtype/battlemage.equ`	0 0 0
+4	`equipment/character/mage/growtype/witch.equ`	0 0 0
+1	`character/mage/effect/particle/elementalmaster.ptl`	0 1 0
+[/sub-class look]

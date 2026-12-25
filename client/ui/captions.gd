@@ -11,6 +11,8 @@ const WIDE = 150
 var game: DfoGame
 var show_item_names := true
 var show_player_names := true
+## Colours of the sides in a duel, by fighter.
+var sides := {}
 
 
 func _init() -> void:
@@ -41,7 +43,8 @@ func _draw() -> void:
 			at.x += roundf(mark.get_width() / 2.0) + 1
 			draw_texture(mark, at - Vector2(mark.get_width() + 3, 11))
 		draw_string_outline(font, at, caption.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, 2, Color.BLACK)
-		draw_string(font, at, caption.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, COLOURS[caption.kind])
+		var colour: Color = sides.get(caption.get("id", 0), COLOURS[caption.kind])
+		draw_string(font, at, caption.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, colour)
 
 
 func draw_drops(font: Font) -> void:

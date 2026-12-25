@@ -48,6 +48,7 @@ func rows() -> Array:
 			["Block", "community", 20, true, func(): hud.party.open_mode("block")],
 		],
 		[
+			["Arena", "contents", 0, not inside, func(): hud.arena.open()],
 			["Item Shop", "service", 0, not inside, func(): hud.nx_shop.open_shop()],
 			["Tutorial", "myinfo", 12, true, func(): hud.guide_book.open()],
 		],

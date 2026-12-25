@@ -67,9 +67,9 @@ impl INode2D for DfoPuppet {
 #[godot_api]
 impl DfoPuppet {
     #[func]
-    fn dress(&mut self, game: Gd<DfoGame>, job: i32, worn: PackedInt32Array) {
+    fn dress(&mut self, game: Gd<DfoGame>, job: i32, grow_type: u8, worn: PackedInt32Array) {
         self.assets = game.bind().assets();
-        let look = Look::Player { job, worn: worn.to_vec(), shine: 0 };
+        let look = Look::Player { job, grow_type, worn: worn.to_vec(), shine: 0 };
         self.costume = self.assets.as_ref().and_then(|a| a.costume(&look));
         self.creature = None;
     }

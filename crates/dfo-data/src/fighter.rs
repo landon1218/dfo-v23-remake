@@ -166,6 +166,10 @@ pub struct Fighter {
     pub party: Vec<(i32, i32)>,
     /// What it leaves in a tower: item, and its chance out of 10000.
     pub drops: Vec<(i32, u32)>,
+    /// Percent of the shots at it that it does something about.
+    pub wary: f32,
+    /// Its gear is as good as if it had been made for its level.
+    pub gear_grows: bool,
     /// How much it counts for when a tower's floor is filled at random; 0 for those who never are.
     pub points: u32,
 }
@@ -475,6 +479,8 @@ impl Fighter {
             levels: numbers("custom skill level").chunks_exact(4).map(|n| [0, 1, 2, 3].map(|i| n[i].max(0.0) as u32)).collect(),
             withholds: numbers("limit passiveobject").into_iter().map(|n| n as i32).collect(),
             party: pairs("party member").into_iter().map(|(n, who)| (n as i32, who as i32)).collect(),
+            wary: s.f64("far attack reaction rate").unwrap_or(0.0) as f32,
+            gear_grows: s.i64("add equipment status from level") == Some(1),
             points: s.i64("appearance point").unwrap_or(0).max(0) as u32,
             drops: pairs("death tower item").into_iter().map(|(item, n)| (item as i32, n.max(0.0) as u32)).collect(),
         })

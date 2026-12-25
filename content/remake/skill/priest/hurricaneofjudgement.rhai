@@ -14,7 +14,7 @@ fn frame(me, n) {
     if this.made || n < me.tuned("hoj create frame index") { return; }
     this.made = true;
     me.make(24008, me.tuned("hoj create x offset"), 0, 0, #{
-        power: me.info(1), life: me.info(2), every: me.fixed(0), speed: me.fixed(1), deep: me.fixed(2),
+        power: me.info(1), life: me.info(2), every: me.fixed(0), speed: me.fixed(1), deep: me.fixed(2), unholy: me.fixed(3),
     });
     me.sound("GC_03");
 }

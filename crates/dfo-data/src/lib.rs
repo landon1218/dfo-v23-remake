@@ -18,10 +18,12 @@ mod cursor;
 mod cutin;
 mod duel;
 mod emoticon;
+mod enchant;
 mod guild;
 mod dungeon;
 mod equipment;
 mod fighter;
+mod form;
 mod goods;
 mod gun;
 mod lessons;
@@ -57,12 +59,14 @@ pub use cursor::{Compare, Value};
 pub use cutin::CutIn;
 pub use duel::{Arena, Duels};
 pub use emoticon::Emoticon;
+pub use enchant::{ENCHANTING, Enchanting};
 pub use lessons::{Lesson, Lessons};
 pub use manners::Manners;
 pub use guild::{GuildRules, GuildSkill};
 pub use dungeon::{Climber, DOWN, Dungeon, Equality, Evening, Hell, LEFT, Maze, RIGHT, Tower, TowerLine, TowerRewards, Town, TownArea, UP, WorldMap};
 pub use equipment::{Choice, EquipLayer, Equipment, Plan, fill_image_name};
 pub use fighter::{Cue, Fighter, Key, KeyStep, Keys, Line, Until, fighter_list, unanswered};
+pub use form::Form;
 pub use goods::{Goods, GoodsList, Tab};
 pub use gun::Gun;
 pub use map::{CELL, Layer, Inside, Map, MapFighter, MapIndex, MapMonster, MapObject, MoveArea, Prop, SKY, TILE_COLUMNS, Tile};
@@ -134,7 +138,9 @@ impl Content {
         Ok(Script::parse(&self.text(path)?))
     }
 
-    /// Read a `.lst` whose paths are relative to its own folder. Mods add to it.
+    /// Read a `.lst` whose paths are relative to its own folder. Mods add to it: with lines like its own, or with
+    /// ``[from] `other.lst` first last ... [/from]``, which takes what the game itself has under these numbers in
+    /// another list of the same folder.
     pub fn list(&self, path: &str) -> Result<List> {
         let path = normalize_path(path);
         let mut texts = Vec::new();
@@ -149,9 +155,24 @@ impl Content {
         }
         let mut list = List::new();
         for text in texts {
-            for pair in Script::parse(&text).tokens.windows(2) {
+            let script = Script::parse(&text);
+            for pair in script.tokens.windows(2) {
                 if let [Token::Int(index), Token::Str(file)] = pair {
                     list.insert(*index as i32, resolve(&path, file));
+                }
+            }
+            for part in script.blocks("from") {
+                let other = part.first().and_then(Token::as_str).with_context(|| format!("{path}: from which list?"))?;
+                let other = resolve(&path, other);
+                let theirs = Script::parse(&self.pvf.text(&other)?);
+                let numbers: Vec<i64> = part.iter().filter_map(Token::as_i64).collect();
+                let wanted = |n: &i64| numbers.chunks_exact(2).any(|r| (r[0]..=r[1]).contains(n));
+                for pair in theirs.tokens.windows(2) {
+                    if let [Token::Int(index), Token::Str(file)] = pair
+                        && wanted(index)
+                    {
+                        list.insert(*index as i32, resolve(&other, file));
+                    }
                 }
             }
         }
@@ -222,6 +243,19 @@ pub fn resolve(from: &str, file: &str) -> String {
         }
     }
     parts.join("/")
+}
+
+/// The file behind a picture's name. Pictures of worn things name the thing's file; numbers for the holes in an image's
+/// name come after a `#`.
+pub fn real_file(picture: &str) -> String {
+    match picture.split_once('#') {
+        _ if picture.starts_with("worn/") => {
+            let file = picture.split_once("/equipment/").map_or("", |(_, file)| file.trim_end_matches(".ani"));
+            format!("equipment/{file}")
+        }
+        Some((file, _)) => format!("{file}.ani"),
+        None => picture.to_owned(),
+    }
 }
 
 /// Scripts spell the same class `at gunner` and `atgunner`.

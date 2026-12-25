@@ -9,9 +9,11 @@ fn start(me) {
         me.play("etc", 66);
         me.effect("outragebreak/sword_ready_ldodge", 1);
         me.effect("outragebreak/sword_ready_none", 2);
+        me.sound("SM_OUTRAGE_BREAK_01");
         return me.sound("OUTRAGE_READY");
     }
     me.play("etc", 67);
+    me.sound("SM_OUTRAGE_BREAK_02");
     me.pace("fixed");
     me.gravity(0);
     this.blow(me, 57, me.info(0));
@@ -32,7 +34,7 @@ fn tick(me) {
     me.set_height(0);
     me.stop();
     me.sound("OUTRAGE_SWING");
-    me.sound("CCRASH_CRASH");
+    me.sound("OUTRAGE_CRASH");
     me.shake(5, 300);
     me.effect("outragebreak/sword_slash_impact_ldodge", 3);
     me.effect("outragebreak/sword_slash_impact_none", 4);

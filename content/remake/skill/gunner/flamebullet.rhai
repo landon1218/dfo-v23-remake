@@ -1,10 +1,10 @@
-// Blazing Bullet: loads fire bullets (exploding into 22213 on hit). Cartridge Expansion adds extra shots.
-// Columns: 0 bullet count, 1 explosion %, 2 bonus vs plant/insect/building %. Fixed: 0 rest after.
+// Blazing Bullet: the next bullets are of fire and burst where they strike (22213).
+// Columns: 0 how many, 1 the burst's percent, 2 by how many percent it harms plants, insects and buildings more.
+// Fixed: 0 rest after.
 fn start(me) {
-    if !this.spell(me, max(100, me.fixed(0))) { return; }
-    let extra = if me.level_of("increasebulletbuffcount") > 0 { me.info_of("increasebulletbuffcount", 0) } else { 0 };
-    me.remember("bullet_kind", 1);
-    me.remember("bullet_left", me.info(0) + extra);
+    if !this.spell(me, max(100, me.fixed(0))) { return this.voice(me, "GN_FLAMESHOT", "FG_FSHOT"); }
+    me.sound("BUFF_FLAMESHOT");
+    this.load(me, 1);
 }
 
 fn over(me) { this.after_spell(me); }

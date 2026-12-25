@@ -45,6 +45,11 @@ impl Server {
         let _ = self.game.join();
     }
 
+    /// Set to true to end the game thread, which saves everyone on its way out.
+    pub fn stopper(&self) -> Arc<AtomicBool> {
+        self.stop.clone()
+    }
+
     /// Ends the game thread after saving everyone.
     pub fn stop(self) {
         self.stop.store(true, Ordering::Relaxed);

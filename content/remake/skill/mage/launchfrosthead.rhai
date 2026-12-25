@@ -10,6 +10,7 @@ fn start(me) {
         me.sound("R_WZ_FROSTHEAD_READY");
         return;
     }
+    me.sound("R_WZ_FROSTHEAD");
     this.eb_mark(me, 1);
     let full = this.charge >= 1000;
     me.make(23009, 42, 0, 100, #{

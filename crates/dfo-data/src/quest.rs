@@ -165,7 +165,13 @@ pub struct Quest {
     pub job_change: bool,
     /// The kind of creature it is for, and the level it must have reached.
     pub creature: Option<(i32, u8)>,
+    /// Otherwise one cannot give it up inside of a dungeon, nor once it is done, as the words of some of them say.
     pub can_give_up: bool,
+    /// It only counts for those who are on their own.
+    pub alone: bool,
+    /// The quest one gets by itself once this one is finished. Its number is one too high in every file that has one,
+    /// as if the list had been shorter when they were written: TN-1 names TN-3, which asks for TN-2.
+    pub next: Option<i32>,
     /// What its giver says.
     pub offer: String,
     /// What to do, in short.
@@ -257,6 +263,10 @@ impl Quest {
             _ => Reward::Items(counted(block("reward int data"))),
         };
         let job_change = int("job change quest").unwrap_or(0);
+        let can_give_up = int("cant giveup") != Some(1);
+        let task = content.tag_text(&s, "condition message");
+        // Seven of those one cannot give up have nothing but their words to say so.
+        let alone = !can_give_up && ["alone", "on your own"].iter().any(|word| task.contains(word));
         Ok(Self {
             name: content.tag_text(&s, "name"),
             grade,
@@ -288,9 +298,11 @@ impl Quest {
             gold_percent: s.i64("gold multiple").unwrap_or(100),
             job_change: matches!(job_change, 1 | 2),
             creature: int("creature kind").filter(|k| job_change >= 10 && *k > 0).map(|k| (k, int("creature level").unwrap_or(1).max(1) as u8)),
-            can_give_up: int("cant giveup") != Some(1),
+            can_give_up,
+            alone,
+            next: int("relation quest").and_then(some).map(|n| n - 1),
             offer: content.tag_text(&s, "depend message"),
-            task: content.tag_text(&s, "condition message"),
+            task,
             thanks: content.tag_text(&s, "solve message"),
             labels: block("substitutive names").iter().filter_map(|t| content.display(t)).collect(),
             said: s.blocks("dialog").filter_map(|t| Said::read(content, t, giver)).collect(),

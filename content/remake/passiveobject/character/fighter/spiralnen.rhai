@@ -1,5 +1,5 @@
 // A ball of Spiral Nen. It goes round its maker every 900 ms and lasts until it has struck so many times.
-fn start(me) { this.age = if this.side { 450 } else { 0 }; this.struck = 0; }
+fn start(me) { me.trail("spiralnentail", 30); this.age = if this.side { 450 } else { 0 }; this.struck = 0; }
 
 fn tick(me) {
     let master = me.master;

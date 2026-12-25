@@ -143,7 +143,8 @@ When it is hit, the Event tree answers with an attack (00534130). Any answer ski
   10 weapon break, 11 bleeding, 12 haste, 13 bless, 14 element, 15 confuse, 16 hold, 17 armor break.
 - Outlines pulse with a period of 700 ms: magenta for poison, red for burning and bleeding.
 
-Not done: resistance lowering the chance, `[weakness]`, confused monsters walking the wrong way.
+- `[weakness]` takes a share of the health that is left, at once, and so never kills. Resistance to a status takes its percent
+  off the chance. Whoever is confused walks the wrong way, and at `power 0 = 1` strikes its own side.
 
 ## Guns (code 006be940, 006c3fb0, 006cfc30; data `etc/gunnerdefaultguninfo.etc`)
 - A string of shots: draw, shoot up to the gun's count, then one shot with the other hand and a reload.
@@ -586,28 +587,37 @@ These work but did not come from the original. Replace them when the real rule i
 | World drops | Their chances are parts of 100,000 |
 | Bombs in the hand | A throwing picture that goes round and round is shown once |
 | The Behemoth's sky | It goes up and down once in 120 s |
+| Duel rooms | 5 s of counting down, the result for 6 s, 3 s until the next pair, 4 s down in a deathmatch and 2 s spared after it, 10 points to win or 5 for each member of a team; sparring partners are of Expert strength, and no points are to be had from them |
+| Tournaments | The first round after 5 s, the next ones after 12 s, a place kept for 120 s, 30, 15 and 5 Victory Points |
+| Guild wars | The winner gains a twentieth of the experience of its level |
+| Enchanting | What fails costs the scroll and the materials, never the gear. What monsters leave for it is switched off in the original's own files and taken from there (`content/remake/enchanter.etc`) |
+| Whoever is beaten | Falls in 160 ms and lies there; 10 s to use a Token |
+| Skills | How each one goes, wherever its numbers, motions, pictures and sounds leave it open: said at the top of each program. The rows below name what matters most |
+| Skills' sounds | Which voice and which sound belongs to which skill, by their names |
+| Weapons | The wait after changing one counts only away from town. The trail of a weapon is a picture every 33 ms at 35 % |
+| Looks of advanced classes | Shown on everyone who has advanced; where a Slayer's ghost, an Asura's marks and an Exorcist's spirit stand; copies of a shadow come 150 and 300 ms late |
+| Gunners | Muzzles, measured on the pictures; whoever stands beside a launcher's barrel is struck; robots explode when destroyed; the angles of Tempester, Sparrow and the G robots, and that G-2 and G-3 need no G-1; Neil's sight begins at the nearest enemy; Satellite Beam 200 px ahead; Gaebolg's fist; healing robots reach 200 px, Cartridge Supply 2000 |
+| Battle Mage | Chasers' places and flight (800 px a second for 650 ms), that larger ones strike as much harder; Chaser Press needs one; how Teana begins and ends and her blows' order; the zigzag of Weapon Uppercut; key presses that speed up Punto Wave |
+| Witch | Powders' extra harm goes straight to health, the last powder counts; one dash in the air per jump; which outcome of a brew shows where; how high Gravitas lifts by weight; when the Mega Drill drops, turns and ends; what the Fluore Collider and the Furnace withstand is not used |
+| Summoner | Each level of a skill adds its rate to what it calls, beside the caller's intelligence; Sandor's guard for 3 s; Louise's farewell; Echeverria's beam at random; Kasijas' rain of swords on arrival; who is hers when she calls "come" |
+| Fighter | Where clouds, stones and spikes rise; that Kihop Low Kick's shout itself does 1 damage; Rising Windmill's 500 ms count only during the slide |
+| Priest | A Light Dragon turns one of ten headings every 100 ms; two White Tigers or more throw a ball round, eldest first; amulets close in during the last 700 ms; how far a planted weapon reaches (90 px); which skills need the weapon in hand |
+| Slayer | Where the sword of blood, its drops and the 24 swords stand and how fast they fly; Ghost Step once a run; how dark a Wave Eye makes a room; ghosts reach Blache's swamp in 700 ms |
+| Robots and spirits among monsters | The alarm robot sees 300 px ahead and calls an Ez-8's blast 3 s later; whom else it calls is not known and left out. A Fighting Spirit breaks when its time is up |
 
 ## Not yet recovered
-- Critical multiplier value (its writer was not found), hit stop.
 - The client's code itself: this copy of the project has no decompiled client (`re/out` is empty and `DFO.exe` is
-  packed), so code addresses above could not be looked up again for what was added since 2026-12-22.
-- Monsters written in code: rebuilt from their animations, not read from the code. Still missing: undead of the GBL
-  growing weaker when their caller dies, the Rune Ghost's slowness, the Heart's leap behind its victim, Blood Lugaru's
-  bleeding, the Soul Eater destroying ghosts, the Guard of Light's helpers, how long Dorniar takes to call his, what the Minister
-  of Shadows prays for, and the GBL's leader, who is in no dungeon one can reach.
-- Of the 246 monsters that stand in rooms, eight deal no blow to somebody who stands still before them
-  (`examples/idlers.rs`). The Frozenheart (1034), the Undead GBL Zealot (1038) and the Female GBL Zealot (61114) have no blow in
-  their files. The Lotus Spawn (56105), the Invader (61106), the Rocket Launcher (61306) and the Dark Cloud Scarecrow
-  (56302) work through what they call or throw, or under conditions. The Tau Captain (50071) misses whoever stands
-  inside of the reach of his axe.
-- Computer players' `[add equipment status from level]` (7 files) and `[far attack reaction rate]`: escorts are weaker than they
-  should be, such as the Lost Girl in the First Spine.
-- Quests that must be done alone, or cannot be abandoned inside, are not held to it. `[effect after clear quest]`,
-  `[relation quest]` and expert jobs as a reward do nothing. The countdown to be revived.
-- Blows without a weapon: the boxes of Slayer, Fighter and Mage are in the weapons' animations, so bare hands hit nobody.
-- Hell Mode's `[seal door appear rate]` and `[hit count]`.
-- `[attack constant]` of creatures, daily limits of the tower, `[pvp serial lose prevetion]`,
-  `[PVP skill damage equalization rate]`, `[pvp experience loss]`.
-- Other kinds of duels: rooms to join, deathmatch, relay, tournaments; wars between guilds.
-- Quests for dungeons that this version lacks. They are not offered.
-- Each skill's hard-coded behaviour.
+  packed), so code addresses above could not be looked up again for what was added since 2026-12-22. That is why
+  behaviour that only code held, of skills as of monsters, is rebuilt from motions, pictures, numbers and descriptions.
+- The value of a critical hit's multiplier (its writer was not found).
+- Of the monsters that stand in rooms, a few deal no blow to somebody who stands still before them (`examples/idlers.rs`): the
+  Frozenheart (1034), the Undead GBL Zealot (1038) and the Female GBL Zealot (61114) have none in their files, and the others
+  work through what they call or throw. The GBL's leader (1043) stands in no dungeon one can reach.
+- Numbers whose meaning is open, so nothing uses them: Hell Mode's `[seal door appear rate]` and `[hit count]`, `[attack constant]`
+  of creatures, `[PVP skill damage equalization rate]`, `[pvp stuck bonus by damage motion time]`, the first row of
+  `[pvp serial lose prevetion]`, `[weakness] 3.0 30.0` of `etcparameter.etc`.
+- Quests on one's own of one kind (`[sub type] 6`) are not held to it, nor is there a daily limit for the Tower of Illusion: no file
+  has one, only the ticket.
+- Quests for dungeons that this version lacks are not offered, nor are the War Room and the Maze of Millennium: their files are
+  there, but the English version's own list leaves them out.
+- The original's window for buying Tokens with NX in the middle of a dungeon. Everyone has at least 5 a day instead.

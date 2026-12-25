@@ -5,21 +5,26 @@
 fn start(me) {
     me.armor("super");
     switch me.stage {
-        0 => { me.play("etc", 28); me.sound("FT_KIHOP_READY"); }
+        0 => { me.play("etc", 28); }
         1 => {
             me.play("etc", 29);
             me.last(me.fixed(0));
             this.strokes = 0;
             this.time = 0;
             for i in 1..=4 { me.effect("strongestlowkick/ready" + i, if i % 2 == 0 { -2 } else { 1 }); }
-            me.sound("R_STRONG_LOWKICK_LOOP");
+            me.wear("strongestlowkick/charge4", 3, me.tuned("slk x offset"), 0);
+            me.effect("strongestlowkick/charge1", 2, me.tuned("slk x offset"), -40);
+            for i in 1..=3 { me.effect("strongestlowkick/charge2-" + i, 3 + i, me.tuned("slk x offset"), 0); }
+            me.effect("strongestlowkick/charge3", 7, me.tuned("slk x offset"), 0);
+            me.sound("STRONG_LOWKICK_LOOP");
         }
         _ => {
             me.play("etc", 30);
+            me.drop("strongestlowkick/charge4");
             me.strike(20);
             me.power(me.info(0));
             me.effect("strongestlowkick/kick", 1);
-            me.sound("FT_KIHOP");
+            me.sound("STRONG_LOWKICK_SWING");
         }
     }
 }
@@ -27,6 +32,8 @@ fn start(me) {
 fn frame(me, n) {
     if me.stage == 0 && n == 2 {
         me.shake(3, 100);
+        // The shout itself hardly hurts, but whoever stands near falls.
+        me.make(21022, 0, 0, 0, #{ power: 1 });
         for i in 1..=3 { me.effect("strongestlowkick/stamp" + i, if i == 3 { 1 } else { -i }); }
     }
 }
@@ -51,6 +58,8 @@ fn tick(me) {
         }
     }
 }
+
+fn leave(me) { me.drop("strongestlowkick/charge4"); }
 
 fn over(me) {
     switch me.stage {

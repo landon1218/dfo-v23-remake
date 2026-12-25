@@ -1,6 +1,7 @@
-// Chaser Press explosion (23030).
+// Chaser Press comes down (23030): a wave along the floor.
 fn start(me) {
-    me.strike(0);
-    me.power(this.power);
-    if this.size != () { me.size(this.size); }
+    me.sound("CHASERP_CRASH");
+    me.effect("character/mage/effect/animation/chasersexplosion/smash", 1, 0, 0);
+    this.fireworks(me, "none");
+    me.shake(9, 300);
 }

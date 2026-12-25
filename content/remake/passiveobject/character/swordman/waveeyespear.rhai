@@ -5,6 +5,7 @@ fn start(me) {
         me.move_at(this.to[0] / s, this.to[1] / s, (this.to[2] - 80) / s);
         me.gravity(0);
         me.last(this.ms);
+        me.trail("waveeye/speartail", 25);
     } else {
         me.stop();
         me.play("etc", 0);

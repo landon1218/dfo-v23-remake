@@ -17,7 +17,7 @@ fn start(me) {
             me.armor("super");
             this.blow(me, 17, me.info(0));
             for foe in this.foes { me.hit(foe); }
-            me.sound("UPPER_SLASH01");
+            me.sound("UPPER_SLASH_01");
         }
         _ => {
             me.play("etc", 15);

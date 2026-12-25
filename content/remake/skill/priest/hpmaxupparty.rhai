@@ -7,6 +7,7 @@ fn start(me) {
         me.sound("ROL_GET");
         return;
     }
+    me.sound("HOH_OUT");
     me.effect("hpmaxup/partyblast", 1);
     me.effect("hpmaxup/partyfloor", -1);
     for friend in this.party_near(me, me.fixed(0)) {

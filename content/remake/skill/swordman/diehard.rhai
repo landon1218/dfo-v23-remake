@@ -1,6 +1,7 @@
 // Diehard: life comes back over a few seconds, and blows do less.
 fn start(me) {
-    if !this.spell(me, me.fixed(1)) { return me.sound("SM_DIEHARD"); }
+    if !this.spell(me, me.fixed(1)) { return me.sound("SM_SUPERARMOR"); }
+    me.sound("BUFF_SUPERARMOR");
     me.effect("pinchhpregen1", 1);
     me.effect("pinchhpregen2", 2);
     me.linger(me.info(1));

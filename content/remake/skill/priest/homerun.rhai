@@ -3,6 +3,8 @@
 // percent uncharged and charged, 3 and 4 how high it then throws, 5 and 6 how far. Fixed: 0 presses for a full charge,
 // 1 out of reach after. Code: 00712390 and 0070d7d0 state 0x23 (0 reach, 1 launch and charge, 2 swing); where the enemy
 // is held by the kind of weapon, tables 00d76988, 00d7699c and 00d769b0; "hr jump height" in data/skill/priest.sd.
+fn ready(me) { this.armed(me) }
+
 fn start(me) {
     switch me.stage {
         0 => {
@@ -24,7 +26,7 @@ fn start(me) {
             me.percent(lerp(me.info(1), me.info(2), this.presses, full));
             this.lift = lerp(me.info(3), me.info(4), this.presses, full);
             this.push = lerp(me.info(5), me.info(6), this.presses, full);
-            me.sound(if this.presses < full { "PR_STAR_THROW" } else { "PR_STAR_THROW_FUL" });
+            me.sound(if this.presses < full { "PR_STAR_THROW" } else { "PR_STAR_THROW_FULL" });
             me.sound("STAR_ATK");
             me.effect("homerun/smash", 3);
             this.swung = false;
@@ -60,6 +62,7 @@ fn frame(me, n) {
         this.struck_once = true;
         me.hit(this.foe);
         me.effect("homerun/grab1", 1);
+        me.effect("homerun/grab2", 2);
     }
     if me.stage == 2 && !this.swung && n >= 2 {
         this.swung = true;

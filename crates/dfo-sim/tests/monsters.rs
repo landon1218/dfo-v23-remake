@@ -96,6 +96,7 @@ fn monsters_throw_what_is_theirs() {
         (607, &[30562]),
         (1082, &[30536]),
         (50004, &[30076, 30023]),
+        (60011, &[22215]),
         (50062, &[30079, 30080, 30081, 30077]),
         (50024, &[30059, 30060, 600]),
         (50023, &[30066, 30067, 601]),
@@ -221,4 +222,117 @@ fn the_clergy_prays() {
     }
     assert!(watch(261, 60.0, 3).came.contains_key(&602));
     assert!(watch(430, 60.0, 2).blows.contains_key(&Some(0)));
+}
+
+/// Step so long, with whoever stands there unharmed; true as soon as something is seen.
+fn until(r: &mut Room, seconds: f32, mut seen: impl FnMut(&mut Room) -> bool) -> bool {
+    (0..(seconds / TICK) as u32).any(|_| {
+        r.actors.get_mut(&ME).unwrap().hp = 1e7;
+        r.step();
+        seen(r)
+    })
+}
+
+fn wound(r: &mut Room, id: Id, share: f32) {
+    let a = r.actors.get_mut(&id).unwrap();
+    a.hp = a.stats.hp_max * share;
+}
+
+#[test]
+fn the_tau_captain_strikes_and_tackles() {
+    let mut r = arena(50071, 1);
+    let struck = until(&mut r, 30.0, |r| r.events.drain(..).any(|e| matches!(e, Event::Hit { to: ME, .. })));
+    assert!(struck, "his axe finds whoever stands still");
+
+    // He only tackles once enough was done to him from afar.
+    let mut r = arena(50071, 2);
+    assert!(!until(&mut r, 15.0, |r| r.actors[&FOE].state == State::Attack(1)));
+    let shoot = |r: &mut Room| {
+        let x = r.actors[&FOE].pos[0];
+        r.actors.get_mut(&ME).unwrap().pos[0] = if x > 800.0 { x - 400.0 } else { x + 400.0 };
+        r.blow(ME, FOE, 400.0, None);
+    };
+    let tackled = (0..8).any(|_| {
+        shoot(&mut r);
+        until(&mut r, 0.4, |r| r.actors[&FOE].state == State::Attack(1))
+    });
+    assert!(tackled, "he answers arrows with a tackle");
+    assert!(until(&mut r, 6.0, |r| r.actors[&FOE].state != State::Attack(1)), "it ends");
+    // Calves make him quicker.
+    let speed = r.actors[&FOE].stats.move_speed;
+    for n in 0..3 {
+        r.add(Actor::new(50 + n, MONSTERS, LIBRARY.monster(16, 30, 0).unwrap(), [1500.0, 380.0, 0.0]));
+    }
+    assert!(until(&mut r, 1.0, |r| r.actors[&FOE].stats.move_speed > speed * 1.25));
+}
+
+#[test]
+fn the_heart_appears_behind_whoever_knocks_it_down() {
+    let behind = (1..=6).filter(|seed| {
+        let mut r = arena(50072, *seed);
+        r.actors.get_mut(&ME).unwrap().pos = [860.0, 200.0, 0.0];
+        r.actors.get_mut(&ME).unwrap().left = false;
+        until(&mut r, 0.2, |_| false);
+        r.blow(ME, FOE, 1.0, Some([10.0, 200.0]));
+        until(&mut r, 5.0, |r| {
+            let (me, foe) = (&r.actors[&ME], &r.actors[&FOE]);
+            foe.state == State::Attack(3) && foe.pos[0] < me.pos[0] - 20.0
+        })
+    });
+    let behind = behind.count();
+    println!("behind them {behind} of 6 times");
+    assert!(behind >= 3);
+}
+
+#[test]
+fn the_undead_weaken_without_their_caller() {
+    let mut r = arena(1041, 1);
+    let called = |r: &Room| r.actors.values().find(|a| a.body.index == 1040 && a.master == Some(FOE)).map(|a| a.id);
+    assert!(until(&mut r, 90.0, |r| called(r).is_some()), "the priest calls");
+    let one = called(&r).unwrap();
+    until(&mut r, 0.5, |_| false);
+    let before = r.actors[&one].stats.level;
+    wound(&mut r, FOE, 0.0001);
+    r.blow(ME, FOE, 1e9, None);
+    until(&mut r, 1.0, |_| false);
+    assert_eq!(r.actors[&one].stats.level, before - 5);
+}
+
+#[test]
+fn rune_ghosts_slow_whom_they_bite() {
+    let mut r = arena(1089, 1);
+    let speed = r.actors[&ME].stats.move_speed;
+    let slowed = until(&mut r, 40.0, |r| r.actors[&ME].stats.move_speed < speed * 0.96);
+    assert!(slowed && r.actors.get(&FOE).is_none_or(|f| !f.alive()), "it clings to them and is gone");
+    until(&mut r, 11.0, |_| false);
+    assert_eq!(r.actors[&ME].stats.move_speed, speed, "for ten seconds");
+    assert_eq!(r.mistakes(), Vec::<String>::new());
+}
+
+#[test]
+fn soul_eaters_devour_ghosts() {
+    let mut r = arena(50069, 1);
+    // Something that stays, by the number of Kazan.
+    let kazan = Body { index: 20011, ..(*LIBRARY.object(838, 1).unwrap()).clone() };
+    r.add(Actor::new(70, CHARACTERS, Arc::new(kazan), [860.0, 260.0, 0.0]));
+    let mut ate = false;
+    let gone = until(&mut r, 40.0, |r| {
+        ate |= r.actors[&FOE].state == State::Attack(3);
+        !r.actors.contains_key(&70)
+    });
+    println!("ate {ate}, gone {gone}");
+    assert!(ate && gone);
+}
+
+#[test]
+fn the_guard_of_light_calls_spirits() {
+    let mut r = arena(50068, 1);
+    let spirits = |r: &Room| r.actors.values().filter(|a| a.body.index == 603).count();
+    until(&mut r, 3.0, |_| false);
+    assert_eq!(spirits(&r), 0);
+    for (share, all) in [(0.7, 1), (0.5, 3), (0.3, 6)] {
+        wound(&mut r, FOE, share);
+        assert!(until(&mut r, 20.0, |r| spirits(r) == all), "{share}: {} came", spirits(&r));
+    }
+    assert_eq!(r.mistakes(), Vec::<String>::new());
 }

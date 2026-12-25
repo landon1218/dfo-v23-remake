@@ -1,2 +1,4 @@
-// EX-S Viper detonation explosion (22216).
-fn start(me) { me.strike(0); me.percent(this.percent); }
+// The burst of an EX-S Viper (22216).
+fn start(me) {
+    this.fireworks(me, "none");
+}

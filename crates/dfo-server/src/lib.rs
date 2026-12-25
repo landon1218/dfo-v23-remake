@@ -47,5 +47,6 @@ pub fn start(config: Config) -> Result<net::Server> {
     let seed = std::time::UNIX_EPOCH.elapsed()?.subsec_nanos();
     let mut game = game::Game::new(Library::new(content)?, db::Db::open(&config.database)?, loot, seed)?;
     game.fatigue = config.fatigue;
+    game.load_partners();
     net::Server::start(listener, game, config.database)
 }

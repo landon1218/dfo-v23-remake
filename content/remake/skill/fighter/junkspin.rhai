@@ -9,6 +9,7 @@ fn start(me) {
     me.effect("junkspin/back-normal", -1);
     me.effect("junkspin/front-normal", 1);
     me.effect("junkspin/ground", -2);
+    me.sound("FT_JUNK_SPIN");
     me.sound("JS_TYPHOON_LOOP");
     this.thrown = 0;
     this.strokes = 0;

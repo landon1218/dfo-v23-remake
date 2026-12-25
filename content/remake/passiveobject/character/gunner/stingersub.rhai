@@ -1,10 +1,15 @@
-// FM-92 Stinger sub bomblet (22241): plunges to the ground and explodes.
-fn start(me) {
-    me.strike(0);
-    me.percent(this.percent);
-    me.plus(this.power);
-    me.raise(this.lift);
-    me.move_at(160, 0, -540);
+// A bomb of the FM-92 Stinger (22241), which goes off on the ground.
+fn start(me) { me.wear(0, 1); }
+
+fn land(me) {
+    if this.burst == true { return; }
+    this.burst = true;
+    me.drop(0);
+    me.play("etc", 2);
+    me.effect(1, -1);
+    me.effect(3, -1);
+    me.effect(4, -1);
+    me.shake(6, 200);
 }
 
-fn land(me) { me.shake(6, 200); me.done(); }
+fn over(me) { if this.burst == true { me.done(); } }

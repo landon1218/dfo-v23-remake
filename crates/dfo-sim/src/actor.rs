@@ -1,16 +1,17 @@
 //! One fighter's state machine: what it is doing, its animation and its movement.
 
+use crate::commands::Trigger;
 use crate::{
-    body::{Body, Clip, ClipFrame, Motion, Sort},
+    body::{Body, Clip, ClipFrame, Motion, Shape, Sort},
     code::{Cast, Learned, Me, Pace, Skills},
     guns::{GunStep, Shooting},
     items::Mending,
+    room::Show,
     rules::{Boost, GRAVITY, Stats, launch_speed},
-    script::{Flight, Held, Rule, Run},
+    script::{Flight, Held, NO_SIDE, Rule, Run},
     status::{Ailment, Status},
 };
-use dfo_data::{AttackInfo, Box3, Climber, DamageType, Element, Equality, Evening, HitKind, Wear, WeaponHit};
-use crate::commands::Trigger;
+use dfo_data::{AttackInfo, Box3, Climber, DamageType, Element, Equality, Evening, HitKind, WeaponHit, Wear};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -26,7 +27,10 @@ pub enum Press {
     Skill(u16),
     /// A key after directions that several skills have in common, the likeliest first and 0 for none. Whichever can be
     /// used now is; if none can, the key is just the key.
-    Typed { skills: [u16; TYPED], key: Trigger },
+    Typed {
+        skills: [u16; TYPED],
+        key: Trigger,
+    },
 }
 
 impl Press {
@@ -107,12 +111,44 @@ pub struct Swing {
     pub boost: Boost,
     pub lift: f32,
     pub push: f32,
+    /// Nobody further ahead than this is struck.
+    pub reach: Option<f32>,
+    /// Kinds of monster that take so many times the harm.
+    pub against: Vec<(String, f32)>,
+    /// The boxes of this animation strike instead of those of the motion.
+    pub boxes: Option<Arc<Clip>>,
     pub done: Vec<Id>,
 }
 
+/// Those whom holy blows harm more.
+pub(crate) const UNHOLY: [&str; 3] = ["undead", "devil", "spirit"];
+
 impl Swing {
+    /// From now on these kinds of monster take so many times the harm.
+    pub(crate) fn harder(&mut self, kinds: &[impl AsRef<str>], times: f32) {
+        for kind in kinds {
+            self.against.retain(|(k, _)| k != kind.as_ref());
+            self.against.push((kind.as_ref().to_owned(), times));
+        }
+    }
+
+    /// How many times the harm somebody of these kinds takes: the best that fits.
+    pub(crate) fn hardness(&self, kinds: &[String]) -> f32 {
+        let fits = self.against.iter().filter(|(k, _)| kinds.contains(k)).map(|(_, n)| *n);
+        fits.reduce(f32::max).unwrap_or(1.0)
+    }
+
     pub fn new(info: Arc<AttackInfo>) -> Self {
-        Self { lift: info.lift_up, push: info.push_aside, boost: Boost::default(), done: Vec::new(), info }
+        Self {
+            lift: info.lift_up,
+            push: info.push_aside,
+            boost: Boost::default(),
+            reach: None,
+            against: Vec::new(),
+            boxes: None,
+            done: Vec::new(),
+            info,
+        }
     }
 }
 
@@ -134,6 +170,11 @@ pub struct Act {
 pub struct Actor {
     pub id: Id,
     pub body: Arc<Body>,
+    /// Its body apart from the forms it has taken, and those, the last one on top.
+    plain: Arc<Body>,
+    forms: Vec<Arc<Shape>>,
+    /// What it wears until it is taken off, for those who come in later and for the next room.
+    pub wears: Vec<Show>,
     /// Actors of one team do not hurt each other.
     pub team: u8,
     pub pos: [f32; 3],
@@ -150,8 +191,8 @@ pub struct Actor {
     pub skills: Arc<Skills>,
     /// Milliseconds left per skill.
     pub cooldowns: Vec<(u16, f32)>,
-    /// Percent more physical and magical attack, health and mana thanks to whoever summoned it.
-    pub(crate) raised: [f32; 4],
+    /// Percent more of each of the ten values in a monster's table of strength thanks to whoever summoned it.
+    pub(crate) raised: [f32; 10],
     /// What a tower makes of one's numbers.
     pub(crate) evening: Option<Evening>,
     /// How many it has of the items that skills use up.
@@ -166,6 +207,8 @@ pub struct Actor {
     /// Those that still have to hear that they are over.
     pub(crate) left_casts: Vec<Cast>,
     pub(crate) left_buffs: Vec<Cast>,
+    /// The one being told that it is over.
+    pub(crate) parting: Option<Cast>,
     /// A skill that wants to see first whether it can be used.
     pub(crate) asks: Option<u16>,
     /// Skills just used, for the programs of passive skills to hear of.
@@ -173,6 +216,10 @@ pub struct Actor {
     /// What the room has to tell others.
     pub(crate) cooled: Vec<(u16, f32)>,
     pub(crate) spent: Vec<(i32, u32)>,
+    /// The blow its programs hear of just now was struck by its own body.
+    pub(crate) by_hand: bool,
+    /// Pictures it wears for so many ms more, unless somebody goes on giving them.
+    pub(crate) glows: Vec<(String, f32)>,
     /// What skills always give: stat, whether in percent, and how much.
     pub(crate) gifts: Vec<(String, bool, f32)>,
     /// Changes that scripts make and take back by name, with the time left.
@@ -210,6 +257,8 @@ pub struct Actor {
     /// A wall round it, as wide as the first number and as strong as the second, that takes the blows its side would
     /// get from outside.
     pub barrier: Option<[f32; 2]>,
+    /// What a duel gives to those who keep losing (`dfo_data::Duels::comfort`).
+    pub(crate) comfort: Option<[f32; 5]>,
     /// Hits in a row so far, and how long the next may take to count as one more.
     pub(crate) combo: (u32, f32),
     /// Mana Shield: the share of a blow that mana takes instead of life, and how much mana each point of it costs.
@@ -219,6 +268,8 @@ pub struct Actor {
     pub(crate) shooting: Shooting,
     /// To be taken out of the room.
     pub gone: bool,
+    /// The computer does nothing with it, as with a sparring partner that only stands there.
+    pub idle: bool,
     /// Could not go where it was heading this tick.
     pub blocked: bool,
     /// What fellow fighters told it to do, and for how long that counts.
@@ -289,6 +340,8 @@ const RUN: [f32; 4] = [286.0, 238.0, 136.0, 114.0];
 /// The flinch push starts at this speed and lasts at most this long.
 const FLINCH_SPEED: f32 = 400.0;
 const FLINCH_PUSH_MS: f32 = 150.0;
+/// How long the fall of a beaten fighter takes from a standing position. Ours.
+const COLLAPSE_MS: f32 = 160.0;
 
 static NO_CLIP: Clip = Clip { frames: Vec::new(), looped: false };
 
@@ -297,6 +350,9 @@ impl Actor {
         Self {
             id,
             team,
+            plain: body.clone(),
+            forms: Vec::new(),
+            wears: Vec::new(),
             pos: [pos[0], pos[1], pos[2].max(body.floats)],
             hp: body.stats.hp_max,
             mp: body.stats.mp_max,
@@ -309,7 +365,7 @@ impl Actor {
             control: Control::default(),
             skills: body.role.as_ref().map(|r| r.skills.clone()).unwrap_or_default(),
             cooldowns: Vec::new(),
-            raised: [0.0; 4],
+            raised: [0.0; 10],
             evening: None,
             pockets: body.role.as_ref().map(|r| r.pockets()).unwrap_or_default(),
             scale: 1.0,
@@ -318,9 +374,12 @@ impl Actor {
             buffs: BTreeMap::new(),
             left_casts: Vec::new(),
             left_buffs: Vec::new(),
+            parting: None,
             asks: None,
             used: Vec::new(),
             cooled: Vec::new(),
+            glows: Vec::new(),
+            by_hand: true,
             spent: Vec::new(),
             gifts: Vec::new(),
             named: HashMap::new(),
@@ -346,10 +405,12 @@ impl Actor {
             piercing: body.object.as_ref().map_or(0.0, |o| o.piercing),
             barrier: None,
             mana_shield: None,
+            comfort: None,
             combo: (0, 0.0),
             hit_sound: None,
             shooting: Shooting::default(),
             gone: false,
+            idle: false,
             blocked: false,
             orders: Vec::new(),
             wounds: Vec::new(),
@@ -456,6 +517,12 @@ impl Actor {
 
     pub(crate) fn clip(&self) -> &Clip {
         self.body.clips.get(&self.motion).unwrap_or(&NO_CLIP)
+    }
+
+    /// How long its motion still takes, in ms.
+    pub(crate) fn clip_left(&self) -> f32 {
+        let left: f32 = self.clip().frames.iter().skip(self.frame).map(|f| f.ms).sum();
+        ((left - self.frame_ms) / self.rate().max(0.01)).max(0.0)
     }
 
     pub fn clip_frame(&self) -> Option<&ClipFrame> {
@@ -605,7 +672,9 @@ impl Actor {
             let plain = match key {
                 Trigger::Attack => Some(Press::Attack),
                 Trigger::Jump => Some(Press::Jump),
-                Trigger::Skill | Trigger::Buff => None,
+                // Programs may ask for the key alone.
+                Trigger::Skill => Some(Press::Skill(0)),
+                Trigger::Buff => None,
             };
             let each = skills.into_iter().filter(|s| *s != 0).map(Press::Skill).chain(plain);
             self.queue.extend(each.map(|press| Waiting { press, left_ms: PRESS_MS, group: self.groups }));
@@ -655,6 +724,7 @@ impl Actor {
                 self.refresh_stats();
             }
         }
+        self.glows.iter_mut().for_each(|(_, left)| *left -= dt_ms);
         self.combo.1 -= dt_ms;
         if self.combo.1 <= 0.0 {
             self.combo.0 = 0;
@@ -678,6 +748,8 @@ impl Actor {
             // Only the script of its death goes on.
             if self.motion == Motion::Last || self.sort() == Sort::Object {
                 self.animate(dt_ms);
+            } else if self.motion == Motion::Down {
+                self.collapse(dt, dt_ms);
             }
             return;
         }
@@ -713,11 +785,24 @@ impl Actor {
         }
         let mut stats = std::mem::take(&mut self.stats);
         let more = self.raised.map(|percent| 1.0 + percent * 0.01);
-        for (attack, more) in [(&mut stats.physical_attack, more[0]), (&mut stats.magical_attack, more[1])] {
+        stats.strength *= more[0];
+        stats.vitality *= more[1];
+        stats.intelligence *= more[2];
+        stats.spirit *= more[3];
+        stats.hp_max *= more[4];
+        stats.mp_max *= more[5];
+        for (attack, more) in [(&mut stats.physical_attack, more[6]), (&mut stats.magical_attack, more[8])] {
             *attack = (attack.0 * more, attack.1 * more);
         }
-        stats.hp_max *= more[2];
-        stats.mp_max *= more[3];
+        stats.physical_defense *= more[7];
+        stats.magical_defense *= more[9];
+        if let Some([critical, spared, misses, ..]) = self.comfort {
+            stats.physical_critical += critical;
+            stats.magical_critical += critical;
+            // These count in tenths of a percent.
+            stats.evasion += spared * 10.0;
+            stats.hit_rate -= misses * 10.0;
+        }
         self.change_by_ailments(&mut stats);
         if let Some(table) = &self.evening {
             stats.even_out(table);
@@ -776,7 +861,9 @@ impl Actor {
             }
             // Programs decide for themselves what comes next.
             State::Skill(..) if self.cast.is_some() => {}
-            State::Skill(_, step) if self.finished || (self.clip().looped && self.act.is_some() && self.timer_ms <= 0.0) => {
+            State::Skill(_, step)
+                if self.finished || (self.clip().looped && self.act.is_some() && self.timer_ms <= 0.0) =>
+            {
                 let act = self.act.clone();
                 match act.filter(|a| a.steps.len() > step as usize + 1) {
                     Some(act) => self.begin_step(act, step + 1),
@@ -920,9 +1007,11 @@ impl Actor {
     }
 
     fn try_skill(&mut self) -> bool {
-        let wanted = self.queue.iter().filter_map(|w| if let Press::Skill(s) = w.press { self.skills.get(&s) } else { None });
+        let wanted =
+            self.queue.iter().filter_map(|w| if let Press::Skill(s) = w.press { self.skills.get(&s) } else { None });
         // Passive skills work by themselves; nobody uses them.
-        let usable = |l: &&Arc<Learned>| l.info.active && self.opens(l) && self.can_pay(l);
+        let fits = |l: &Learned| self.forms.iter().all(|f| f.allows(&l.name, &l.info.command));
+        let usable = |l: &&Arc<Learned>| l.info.active && fits(l) && self.opens(l) && self.can_pay(l);
         let Some(learned) = wanted.filter(usable).next().cloned() else { return false };
         if learned.program.as_ref().is_some_and(|p| p.has("ready")) {
             self.asks = Some(learned.skill);
@@ -980,6 +1069,7 @@ impl Actor {
             }
             number("percent").into_iter().for_each(|n| swing.boost.rate = n as f32 * 0.01);
             number("plus").into_iter().for_each(|n| swing.boost.add = n as f32);
+            number("unholy").into_iter().for_each(|n| swing.harder(&UNHOLY, n as f32 * 0.01));
             number("push").into_iter().for_each(|n| swing.push = n as f32);
             number("raise").into_iter().for_each(|n| swing.lift = n as f32);
             let spared = given.get("spare").and_then(|d| Some(d.read_lock::<Me>()?.id));
@@ -1137,11 +1227,33 @@ impl Actor {
         (self.mending, self.shields) = (Vec::new(), Vec::new());
         if self.body.scripts.contains_key(&self.actual(Motion::Last)) {
             self.set(State::Dead, Motion::Last);
+        } else if self.sort() == Sort::Player || self.body.role.is_some() {
+            // A fighter falls and stays there.
+            let down = matches!(self.state, State::Lying | State::GetUp);
+            self.set(State::Dead, Motion::Down);
+            self.frame = self.body.down_frames[usize::from(down)];
+            self.timer_ms = COLLAPSE_MS;
         } else {
             self.state = State::Dead;
             self.swing = None;
         }
         self.vel = [0.0; 3];
+    }
+
+    /// The last fall of a beaten fighter.
+    fn collapse(&mut self, dt: f32, dt_ms: f32) {
+        self.timer_ms -= dt_ms;
+        if self.pos[2] > self.floor() {
+            self.vel[2] -= GRAVITY * dt;
+            self.pos[2] = (self.pos[2] + self.vel[2] * dt).max(self.floor());
+        } else if self.timer_ms <= 0.0 {
+            self.frame = self.body.down_frames[1];
+        }
+    }
+
+    pub fn set_comfort(&mut self, comfort: Option<[f32; 5]>) {
+        self.comfort = comfort;
+        self.refresh_stats();
     }
 
     /// On a floor of a tower and in a duel all are equals, and elsewhere what they are.
@@ -1170,11 +1282,7 @@ impl Actor {
             self.mp = (self.mp + self.stats.mp_max * recovery * 0.01).min(self.stats.mp_max);
         }
         let waiting = self.skills.iter().filter(|(_, l)| l.info.active).filter_map(|(skill, learned)| {
-            let share = if awakening.contains(skill) {
-                waits[1]
-            } else {
-                learned.info.dungeon.item.and(waits[0])
-            };
+            let share = if awakening.contains(skill) { waits[1] } else { learned.info.dungeon.item.and(waits[0]) };
             Some((*skill, learned.cooldown_ms() * share?))
         });
         for (skill, ms) in waiting.collect::<Vec<_>>() {
@@ -1192,11 +1300,94 @@ impl Actor {
         self.stand();
     }
 
+    /// Up again in another place, as if nothing had happened.
+    pub fn begin_anew(&mut self, at: [f32; 2], left: bool) {
+        self.cure(|_| true, -1);
+        self.grudges.clear();
+        (self.held, self.life_ms, self.control) = (None, None, Control::default());
+        (self.hidden_ms, self.invincible_ms, self.freeze_ms) = (0.0, 0.0, 0.0);
+        self.pos = [at[0], at[1], 0.0];
+        self.left = left;
+        self.revive(1.0);
+    }
+
+    /// From now on it only watches: nobody sees it, and nothing touches it.
+    pub fn step_aside(&mut self) {
+        self.team = NO_SIDE;
+        (self.hidden_ms, self.swing) = (f32::INFINITY, None);
+    }
+
     /// Swap to a body with new stats, such as after a level up or a new weapon.
     pub fn set_body(&mut self, body: Arc<Body>) {
         self.weapon_hit.clone_from(&body.weapon_hit);
-        self.body = body;
+        self.body = self.forms.iter().fold(body.clone(), |b, form| Arc::new(form.put_on(&b)));
+        self.plain = body;
+        self.frame = self.frame.min(self.clip().frames.len().saturating_sub(1));
         self.refresh_stats();
+    }
+
+    /// Take a form, on top of those it has.
+    pub(crate) fn take_form(&mut self, form: Arc<Shape>) {
+        self.forms.retain(|f| f.name != form.name);
+        self.forms.push(form);
+        self.set_body(self.plain.clone());
+    }
+
+    /// `false` if it did not have that form.
+    pub(crate) fn leave_form(&mut self, name: &str) -> bool {
+        let had = self.forms.len();
+        self.forms.retain(|f| f.name != name);
+        if self.forms.len() == had {
+            return false;
+        }
+        self.set_body(self.plain.clone());
+        true
+    }
+
+    /// Remember what stays with it to be seen.
+    pub(crate) fn note_show(&mut self, show: &Show) {
+        match show {
+            Show::Attach { file, stay: true, .. } => {
+                self.wears.retain(|s| !matches!(s, Show::Attach { file: f, .. } if f == file));
+                self.wears.push(show.clone());
+            }
+            Show::Detach(file) => {
+                self.wears.retain(|s| !matches!(s, Show::Attach { file: f, .. } | Show::Orbit { file: f, .. } if f == file));
+            }
+            Show::Orbit { file, .. } => {
+                self.wears.retain(|s| !matches!(s, Show::Orbit { file: f, .. } if f == file));
+                self.wears.push(show.clone());
+            }
+            Show::Dark(percent) => {
+                self.wears.retain(|s| !matches!(s, Show::Dark(_)));
+                if *percent > 0.0 {
+                    self.wears.push(show.clone());
+                }
+            }
+            Show::Trail { file, .. } => {
+                self.wears.retain(|s| !matches!(s, Show::Trail { file: f, .. } if f == file));
+                self.wears.push(show.clone());
+            }
+            Show::Pour { file, on, .. } => {
+                self.wears.retain(|s| !matches!(s, Show::Pour { file: f, .. } if f == file));
+                if *on {
+                    self.wears.push(show.clone());
+                }
+            }
+            Show::Form { name, on } => {
+                self.wears.retain(|s| !matches!(s, Show::Form { name: n, .. } if n == name));
+                if *on {
+                    self.wears.push(show.clone());
+                }
+            }
+            Show::Outline(colour) => {
+                self.wears.retain(|s| !matches!(s, Show::Outline(_)));
+                if colour.is_some() {
+                    self.wears.push(show.clone());
+                }
+            }
+            _ => {}
+        }
     }
 
     /// A box of the current frame in room coordinates: low and high corners.

@@ -9,6 +9,7 @@ fn start(me) {
         me.sound("R_WZ_SUNBURST_READY");
         return;
     }
+    me.sound("R_WZ_SUNBURST");
     this.eb_mark(me, 3);
     this.cool_spell(me, "sunburst");
     me.scene("sunburstfloor2", 0, 0, 0);

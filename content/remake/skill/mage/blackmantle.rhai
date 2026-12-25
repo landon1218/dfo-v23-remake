@@ -1,41 +1,45 @@
-// Black Manteau: wraps enemies in front of the Witch, dealing shadow damage and blinding them.
-// Columns: 0 power, 1 blind chance (0.1%), 2 blind lv, 3 blind ms, 4 vision, 5 stuck+. Fixed: 3 post invincibility ms.
-// Mage etc motion 33 (BlackMantle.ani), etc attack 24 (BlackMantle.atk) & 25 (BlackMantleHit.atk).
+// Black Manteau: her cloak wraps up the enemies ahead and tightens. It is of the dark and blinds.
+// Columns: 0 power, 1-5 blindness: chance in 0.1%, level, ms, how much less they see, how much more they miss. Fixed: 3 how long she
+// is safe.
+const FX = "blackmantle/";
+const AHEAD = 110;
+
 fn start(me) {
     me.play("etc", 33);
+    me.sound("WZ_BLACK_MANTEAU");
+    me.sound("MANTLE_THROW");
     me.stop();
-    me.invincible(me.fixed(3) + 300);
+    me.invincible(me.fixed(3) + 700);
+    for name in ["001_down_n", "001_up_d", "002_down_d", "002_up_n"] { me.effect(global::FX + name, if name == "001_down_n" { -1 } else { 1 }); }
     me.strike(24);
-    me.power(me.info(0));
-    let chance = me.info(1);
-    let blv = me.info(2);
-    if me.level_of("friendlyblackcat") > 0 {
-        chance += me.info_of("friendlyblackcat", 5);
-        blv += me.info_of("friendlyblackcat", 6);
-    }
-    me.status("blind", [chance / 10, blv, me.info(3), me.info(4), me.info(5)]);
+    me.power(0);
     this.caught = [];
-    this.crushed = false;
 }
 
 fn hit(me, foe) {
-    if me.hold(foe, 45, 0, 20) { this.caught.push(foe); }
+    if this.closed == true { return; }
+    if this.caught.len == 0 {
+        me.sound("MANTLE_TIGHTEN");
+        for name in ["success_n", "success_d", "cloud"] { me.effect(global::FX + name, 1, global::AHEAD, -30); }
+    }
+    this.caught.push(foe);
+    me.hold(foe, global::AHEAD, 0, 0);
 }
 
 fn frame(me, n) {
-    if this.crushed || n < 5 { return; }
-    this.crushed = true;
+    if n != 18 { return; }
+    this.closed = true;
     me.strike(25);
     me.power(me.info(0));
-    me.again();
+    let more = me.level_of("friendlyblackcat") > 0;
+    let chance = me.info(1) + if more { me.info_of("friendlyblackcat", 5) } else { 0 };
+    let level = me.info(2) + if more { me.info_of("friendlyblackcat", 6) } else { 0 };
+    me.status("blind", [chance / 10, level, me.info(3), me.info(4), me.info(5)]);
     for foe in this.caught {
+        me.release(foe);
         me.hit(foe);
-        me.throw_off(foe, 180, 200);
     }
     this.caught = [];
 }
 
-fn leave(me) {
-    for foe in this.caught { me.release(foe); }
-    this.caught = [];
-}
+fn leave(me) { for foe in this.caught { me.release(foe); } }

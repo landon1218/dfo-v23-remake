@@ -9,9 +9,11 @@ fn start(me) {
         me.sound("GET_01");
         return;
     }
+    me.sound("HYUN_IN");
     for old in me.made(24019) { old.fade(0); }
     me.make(24019, me.tuned("hm x offset"), 0, 0, #{
         life: me.info(0),
+        hp: me.info(2),
         hold_ms: me.info(1),
         mp_regen: me.info(3),
         pdef_down: me.info(4),

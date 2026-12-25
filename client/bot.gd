@@ -3,11 +3,14 @@ extends Node
 ##   godot --path client -- --server 127.0.0.1 --bot NAME --shots FOLDER
 ##   --speeches 3910,4006             show what is said about these quests
 ##   --practise 5,20,j16,b49,h50,r8   only use these skills in the first room: j out of a jump, b after a
-##                                    Backstep, h with the key held down, r pressed again and again
+##                                    Backstep, h with the key held down, r pressed again and again, a with
+##                                    the attack key pressed again and again
 ## It makes the account and character NAME if needed, walks from the town to the
 ## dungeon gate, clears the first dungeon and quits. The exit code is 0 if it did.
 
 const Art = preload("res://ui/art.gd")
+const Controls = preload("res://ui/controls.gd")
+const Tip = preload("res://ui/item_tip.gd")
 const PASSWORD = "bot password"
 ## How long it may take, in seconds.
 const LIMIT = 400.0
@@ -35,8 +38,9 @@ var practising := false
 var over := false
 ## On the way to someone, so not to the dungeon.
 ## With these there is something to do right where one begins.
-const STAYING = ["services", "maker", "mail", "trade", "duel", "guild"]
+const STAYING = ["services", "maker", "mail", "trade", "duel", "arena", "enchant", "guild"]
 var visiting := false
+var falling := false
 ## Health a moment ago, to notice blows.
 var health := 0.0
 ## Parts of town already visited.
@@ -248,6 +252,16 @@ func placed(info: Dictionary) -> void:
 			visiting = true
 			await dueling(main.options.duel)
 			end(true, "fought a duel")
+		if main.options.has("arena") and not over:
+			over = true
+			visiting = true
+			await see_arena()
+			end(true, "saw the duel rooms")
+		if main.options.has("enchant") and not over:
+			over = true
+			visiting = true
+			await enchanting()
+			end(true, "enchanted something")
 		if main.options.has("guild") and not over:
 			over = true
 			visiting = true
@@ -401,7 +415,7 @@ func let_it_fight() -> void:
 func practise(list: PackedStringArray) -> void:
 	for entry in list:
 		var how := entry.left(1)
-		var skill := int(entry.trim_prefix(how) if how in ["j", "b", "h", "r"] else entry)
+		var skill := int(entry.trim_prefix(how) if how in ["j", "b", "h", "r", "a"] else entry)
 		var images: Array[Image] = []
 		# Again if a blow came in between.
 		for attempt in 5:
@@ -410,7 +424,7 @@ func practise(list: PackedStringArray) -> void:
 			while game.cooldown(skill) > 0.0:
 				await wait(0.2)
 			practising = true
-			game.steer(0, 0, false)
+			await to_the_middle()
 			await wait(0.5)
 			images = await perform(how, skill)
 			if images.size() > 3:
@@ -418,6 +432,18 @@ func practise(list: PackedStringArray) -> void:
 		for i in images.size():
 			images[i].save_png(shots.path_join("skill%03d_%02d.png" % [skill, i]))
 	end(true, "practised")
+
+
+
+## Away from the ends of the room, where the view stops, so that all around can be seen.
+func to_the_middle() -> void:
+	for i in 40:
+		var x: float = game.head().x
+		if x > 220 and x < 420:
+			break
+		game.steer(1 if x < 320 else -1, 0, true)
+		await wait(0.05)
+	game.steer(0, 0, false)
 
 
 ## Skills by their commands: `LDRZ:9` types left, down, right and the skill key, which should begin skill 9.
@@ -482,6 +508,8 @@ func perform(how: String, skill: int) -> Array[Image]:
 			break
 		if how == "r" and i % 2:
 			game.use_skill(skill)
+		if how == "a" and i % 3 == 2:
+			game.attack()
 		if i == 7:
 			game.hold(PackedByteArray(), PackedInt32Array())
 			game.steer(0, 0, false)
@@ -550,7 +578,6 @@ func hear(list: PackedStringArray) -> void:
 
 func run_ui_check() -> void:
 	var hud: Control = main.screen
-	const Tip = preload("res://ui/item_tip.gd")
 
 	# 1. Redesigned 3-tab My Info (`char_info.png` / `char_info_2.png`) + Side-by-side Equipped Comparison (`compare_ui.png`)
 	hud.toggle(hud.status)
@@ -710,6 +737,9 @@ func gate(list: Array[Dictionary]) -> void:
 			await shoot("way")
 		end(true, "saw the ways")
 		return
+	if main.options.has("fall"):
+		for i in 3:
+			main.screen.dungeon_select.turn_difficulty(1)
 	if main.options.has("hell"):
 		main.screen.dungeon_select.turn_hell()
 		await wait(0.2)
@@ -1191,6 +1221,195 @@ func dueling(part: String) -> void:
 	print("won ", game.sheet().duels_won, " lost ", game.sheet().duels_lost, " points ", game.sheet().duel_points)
 
 
+## All that belongs to duel rooms, with sparring partners only: a brawl, a deathmatch, training and a tournament.
+func see_arena() -> void:
+	var hud: Control = main.screen
+	var arena: Control = hud.arena
+	arena.open()
+	await wait(1.0)
+	await shoot("rooms_none")
+	arena.show_beside("new")
+	await wait(0.4)
+	await shoot("room_new")
+	game.open_room("Come and fight", 0, "")
+	await wait(1.0)
+	await shoot("room")
+	game.list_players()
+	arena.show_beside("invite")
+	await wait(0.5)
+	for i in 3:
+		game.take_partner(i, 255)
+	await wait(0.8)
+	await shoot("room_partners")
+	arena.show_beside("map")
+	await wait(0.3)
+	await shoot("room_battlefield")
+	arena.close_beside()
+	arena.choose_side(0, arena.room.seats[0])
+	await wait(0.3)
+	await shoot("room_sides")
+	game.start_room()
+	await bout("brawl", 45)
+	await shoot("room_after")
+	game.set_room_mode(4)
+	await wait(0.6)
+	await shoot("room_deathmatch")
+	game.start_room()
+	await bout("deathmatch", 60)
+	game.leave_room()
+	await wait(0.6)
+	arena.turn("training")
+	arena.trainer = 4
+	arena.fill()
+	await wait(0.5)
+	await shoot("training")
+	arena.train()
+	await bout("training", 40)
+	arena.turn("cup")
+	game.enter_cup(true)
+	await wait(0.6)
+	await shoot("cup_entered")
+	game.start_cup()
+	await wait(0.8)
+	await shoot("cup_begins")
+	await bout("cup", 60)
+	await wait(1.0)
+	await shoot("cup_after")
+
+
+## Beaten: what the count to get up again looks like, use one Token, and let the next count run out.
+func fall() -> void:
+	await wait(0.4)
+	await shoot("count_begins")
+	await wait(3.0)
+	await shoot("count_goes_on")
+	var press := InputEventKey.new()
+	press.physical_keycode = Controls.keys.get("attack", 0)
+	press.pressed = true
+	main.screen._unhandled_input(press)
+	await wait(1.0)
+	if game.vitals().dead:
+		end(false, "did not get up")
+		return
+	while not game.vitals().dead:
+		await wait(0.2)
+	await wait(5.0)
+	await shoot("count_again")
+	while not place.has("town"):
+		await wait(0.5)
+	await wait(1.0)
+	await shoot("back_in_town")
+	main.screen.status.show()
+	await wait(0.4)
+	await shoot("status")
+	main.screen.status.hide()
+	main.screen.toggle(main.screen.arena)
+	await wait(0.8)
+	await shoot("arena")
+	end(true, "was beaten")
+
+
+## Put a monster card into a coat with the scroll one has, until it works.
+func enchanting() -> void:
+	var hud: Control = main.screen
+	var bag: Control = hud.bag
+	hud.toggle(bag)
+	hud.status.show()
+	hud.status.set_tab(2)
+	await wait(0.6)
+	await shoot("craft_level")
+	hud.status.hide()
+	for i in 12:
+		var from := -1
+		var to := -1
+		var items: Dictionary = game.sheet().bag
+		for place: int in items:
+			var info := game.item(items[place].index)
+			if game.service(items[place].index).get("name", "") == "enchant":
+				from = place
+			elif info.get("slot", "") == "coat":
+				to = place
+		if from < 0 or to < 0:
+			break
+		if i == 0:
+			for spot in [[from, "scroll_tip"], [to, "coat_tip"]]:
+				Tip.show_for(bag, items[spot[0]])
+				await wait(0.3)
+				await shoot(spot[1])
+			Tip.hide_all()
+		var target := FakeCell.new()
+		target.kind = "bag"
+		target.place = to
+		target.item = items[to]
+		hud.using.use(from)
+		hud.using.on(target)
+		await wait(0.3)
+		if i == 0:
+			await shoot("question")
+		await answer()
+		await wait(0.8)
+		var card: int = game.sheet().bag[to].card
+		if i == 0 or card:
+			await shoot("result")
+		if hud.get_node_or_null("Forged"):
+			hud.get_node("Forged").free()
+		target.free()
+		if card:
+			Tip.show_for(bag, game.sheet().bag[to])
+			await wait(0.3)
+			await shoot("enchanted_tip")
+			break
+	print("craft: ", game.sheet().craft_level, " ", game.sheet().craft_exp)
+
+
+class FakeCell extends Control:
+	var kind := ""
+	var place := 0
+	var item := {}
+
+
+## Run at whoever is an enemy and strike, until the duel is over.
+func bout(what: String, longest: float) -> void:
+	var hud: Control = main.screen
+	var began := clock
+	while clock < began + 15 and not hud.duel.visible:
+		await wait(0.2)
+	print(what, ": ", hud.place.get("duel"))
+	var next := clock + 6.5
+	var pictures := 0
+	while clock < began + longest + 15 and hud.duel.visible and not hud.duel.decided:
+		await wait(0.1)
+		var me := {}
+		var foe := {}
+		for one: Dictionary in game.fighters():
+			if one.name == game.own_name():
+				me = one
+		for one: Dictionary in game.fighters():
+			if one.enemy and one.alive and me and (foe.is_empty() or absf(one.x - me.x) < absf(foe.x - me.x)):
+				foe = one
+		if clock > next and pictures < 4:
+			pictures += 1
+			next = clock + 6
+			await shoot("%s_%02d" % [what, pictures])
+		if me.is_empty() or foe.is_empty() or not me.alive:
+			continue
+		var gap := Vector2(foe.x - me.x, foe.y - me.y)
+		var close := absf(gap.x) < 60 and absf(gap.y) < 10
+		var way := Vector2.ZERO if close else Vector2(signf(gap.x) if absf(gap.x) > 45 else 0.0, signf(gap.y) if absf(gap.y) > 6 else 0.0)
+		game.steer(int(way.x), int(way.y), absf(gap.x) > 100)
+		if close:
+			game.attack()
+	game.steer(0, 0, false)
+	if hud.duel.visible and hud.duel.decided:
+		await wait(0.6)
+		await shoot("%s_over" % what)
+	elif hud.duel.visible:
+		game.leave_dungeon()
+	while clock < began + longest + 40 and hud.duel.visible:
+		await wait(0.2)
+	await wait(1.2)
+
+
 ## Found a guild at Bucken's, and look at all that belongs to it.
 func guilding() -> void:
 	var hud: Control = main.screen
@@ -1434,7 +1653,6 @@ func answer() -> void:
 
 ## The card of an item, as if the mouse rested on it.
 func show_card(cell: Control) -> void:
-	const Tip = preload("res://ui/item_tip.gd")
 	Tip.show_for(cell, cell.item, cell.more.call(cell.item) if cell.more.is_valid() else [], cell.kind != "worn")
 	get_tree().create_timer(0.35).timeout.connect(Tip.hide_all)
 
@@ -1456,7 +1674,14 @@ func _process(delta: float) -> void:
 	if now.hp < health - 0.5:
 		print("hurt: %.0f of %.0f, %.0f left, at %.1f s" % [health - now.hp, now.hp_max, now.hp, clock])
 	health = now.hp
-	if now.dead:
+	if main.options.has("fall") and not place.has("town"):
+		game.steer(0, 0, false)
+		if now.dead and not falling:
+			falling = true
+			fall()
+	elif falling:
+		pass
+	elif now.dead and not place.has("duel"):
 		end(false, "died")
 	elif place.has("town"):
 		if not over and not visiting and not STAYING.any(func(what): return main.options.has(what)):

@@ -3,6 +3,6 @@
 fn buff_hurt(me, foe, amount) {
     if me.chance(me.info(0)) {
         let lv = if me.level_of("robotrx78") > 0 { me.info_of("robotrx78", 0) } else { me.char_level };
-        me.summon(60002, lv, 15, 0, 7000);
+        me.summon(60002, lv, 15, 0, 0);
     }
 }

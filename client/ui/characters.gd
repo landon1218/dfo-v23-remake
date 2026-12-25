@@ -182,7 +182,7 @@ func turn_page(step: int) -> void:
 		var puppet := DfoPuppet.new()
 		puppet.position = Vector2(62, 132)
 		slots[i].add_child(puppet)
-		puppet.dress(game, card.job, card.worn)
+		puppet.dress(game, card.job, card.grow_type, card.worn)
 
 		# Authentic DFO V23 text placement: BOTH Name and Lv/Class cleanly BELOW feet!
 		var name_lbl := Art.label(card.name, Vector2(3, 148), SLOT_NAME_COLOR)
@@ -361,7 +361,7 @@ func show_job(i: int) -> void:
 	job_text.text = game.job_text(job)
 	var meta: Array = CLASS_SUMMARY.get(job, ["Adventurer", ""])
 	class_meta.text = "%s  -  %s" % [meta[0], meta[1]]
-	figure.dress(game, job, PackedInt32Array())
+	figure.dress(game, job, 0, PackedInt32Array())
 
 	for idx in ORDER.size():
 		var first := 13 + idx * 4

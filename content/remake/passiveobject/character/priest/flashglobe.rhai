@@ -9,6 +9,7 @@ fn start(me) {
     }
     me.stop();
     me.play("etc", 2);
+    me.sound("FG_EXPLOSION");
     me.strike(0);
     me.power(this.blast);
     me.again();

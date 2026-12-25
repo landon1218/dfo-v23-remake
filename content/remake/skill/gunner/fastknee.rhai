@@ -11,6 +11,7 @@ fn start(me) {
     }
     me.play("etc", 14);
     me.haste(1 + me.info(1) / 100);
+    me.effect(this.own(me, "fastknee", "atfastknee"), 1);
     me.strike(3);
     me.percent(pct);
     me.plus(me.info(0));

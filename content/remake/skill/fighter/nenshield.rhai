@@ -5,7 +5,12 @@ fn passive(me) {}
 
 fn buff_tick(me) {
     if this.grows == () { this.grows = 0; }
-    if this.grows > 0 { this.grows -= 1000 / 60; }
+    if this.grows > 0 {
+        this.grows -= 1000 / 60;
+        if this.grows <= 0 { for n in 1..=2 { me.effect("nenshield/bloom" + n, n * 2 - 3); } }
+    } else {
+        for n in 1..=2 { me.glow("nenshield/stay" + n, n * 2 - 3, 200); }
+    }
 }
 
 fn buff_hurt(me, foe, amount) {

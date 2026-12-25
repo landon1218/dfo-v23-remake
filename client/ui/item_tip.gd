@@ -210,10 +210,16 @@ static func card(item: Dictionary, more := []) -> Control:
 		row(box, bonus(piece.ability), "", Art.RARITY[3])
 	for line in piece.get("lines", []):
 		words(box, bonus(line), LIME)
+	if piece.get("card"):
+		row(box, "Enchanted: %s" % piece.card.name, "", CYAN)
+		for line in piece.card.lines:
+			words(box, bonus(line), CYAN)
 	for socket: Dictionary in piece.get("sockets", []):
 		row(box, socket.name if socket.index else "Empty Emblem Socket", "", Art.RARITY[2] if socket.index else Art.DIM)
 	if info.has("species"):
 		creature(box, info, item)
+	if not info.has("slot"):
+		enchantment(box, item.index)
 	if info.get("does", []):
 		divider(box)
 		row(box, "< Effect >", "", BLUE)
@@ -283,6 +289,25 @@ static func creature(box: Control, info: Dictionary, item: Dictionary) -> void:
 		var kind := "Passive" if skill.passive else "Cooldown: %ss" % String.num(skill.rest, 1)
 		row(box, skill.name, kind if skill.knows else "From level %d" % skill.from, Art.GOLD if skill.knows else Art.DIM, Art.DIM)
 		words(box, skill.text, BLUE if skill.knows else Art.DIM)
+
+
+## What a monster card or a scroll with one puts into gear.
+static func enchantment(box: Control, index: int) -> void:
+	var service := Art.game.service(index)
+	var card: Dictionary = service.get("card", {})
+	if card.is_empty():
+		return
+	divider(box)
+	row(box, "< Enchantment >", "", BLUE)
+	for line in card.lines:
+		words(box, bonus(line), CYAN)
+	words(box, "For: %s" % ", ".join(Array(card.slots).map(func(slot): return SLOTS.get(slot, slot))))
+	if service.name != "enchant":
+		return
+	var sheet := Art.game.sheet()
+	words(box, "Magical Enhancement Level %d or higher" % service.level, GREEN if sheet.craft_level >= service.level else RED)
+	for need: Dictionary in service.needs:
+		words(box, "%d x %s" % [need.count, Art.game.item(need.index).name], Color(0.85, 0.85, 0.88))
 
 
 static func stackable(box: Control, info: Dictionary) -> void:

@@ -1,7 +1,9 @@
 // Robotics: boosts HP, strength, intelligence, and move speed of all active Mechanic robots.
 // Columns: 0 duration ms, 1 hp_max+ %, 2 str+, 3 int+, 4 move speed+ (0.1%).
 fn start(me) {
-    if !this.spell(me, 200) { return; }
+    if !this.spell(me, 200) { return this.voice(me, "GN_ROBOTICS", "FG_ROBOTICS"); }
+    me.sound("BUFF_TAKE");
+    me.effect("robotics", 1);
     me.linger(me.info(0));
 }
 

@@ -1,5 +1,2 @@
-// Gravitas final explosion (23050).
-fn start(me) {
-    me.strike(0);
-    me.power(this.power);
-}
+// Gravitas blowing up (23050).
+fn start(me) { this.own_fireworks(me, "antigravitynoneexplosionparticle"); }

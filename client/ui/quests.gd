@@ -155,10 +155,12 @@ func show_detail(now: Dictionary) -> void:
 	var info := game.quest(selected_quest) if selected_quest >= 0 else {}
 	for node in [tag, title, people, pay]:
 		node.visible = not info.is_empty()
-	abandon.visible = info.get("can_give_up", false) and not now.is_empty()
+	var ready: bool = now.get("ready", false)
+	# Some cannot be given up inside of a dungeon, nor once they are done.
+	var free: bool = info.get("can_give_up", false) or hud.place.has("town") and not ready
+	abandon.visible = free and not now.is_empty()
 	if info.is_empty():
 		return
-	var ready: bool = now.get("ready", false)
 	tag.texture = Art.tex(TAG, 5 if ready else info.tag)
 	title.text = info.title
 	title.add_theme_color_override("font_color", info.color)

@@ -14,7 +14,6 @@ fn start(me) {
             me.move_at(me.fixed(3), 0, me.fixed(5));
             me.gravity(0);
             me.wear("wildcannonspike/body_fire", 1);
-            me.sound("FT_WILD_CANNON");
             this.carried = [];
         }
         1 => {

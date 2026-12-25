@@ -25,6 +25,7 @@ fn frame(me, n) {
     if me.lingering || this.made == true || n < 2 { return; }
     this.made = true;
     me.sound("CLAY_SHOOT");
+    me.scene("poisonmist/throwland", me.tuned("pm x offset"), 1, 0);
     me.make(21018, me.tuned("pm x offset"), 0, 0, #{
         wide: me.fixed(0), high: me.fixed(1), time: me.info(1),
         poison: [100, me.info(0), me.info(3), me.info(4) * this.poison_bonus(me)],

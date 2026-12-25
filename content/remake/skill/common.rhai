@@ -64,6 +64,23 @@ fn cast_over(me) {
     true
 }
 
+// Pictures that go on until `undress`, which `leave` has to call.
+fn dress(me, file, layer, x, y) {
+    if this.worn == () { this.worn = []; }
+    me.wear(file, layer, x, y);
+    this.worn.push(file);
+}
+
+fn undress(me) {
+    for file in this.worn ?? [] { me.drop(file); }
+    this.worn = [];
+}
+
+// The four bursts that things named `...explosion` have in their `[string data]`: "none", "fire" or "light".
+fn fireworks(me, element) {
+    for n in 1..=4 { me.burst("passiveobject/common/particle/" + element + "explosionparticle" + n + ".ptl", 0, 0, 0); }
+}
+
 // "12%", for changes that are a share.
 fn share(n) { `${n}%` }
 

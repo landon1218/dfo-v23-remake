@@ -232,7 +232,7 @@ func fill() -> void:
 	medals.text = commas(sheet.medals)
 	gold.text = commas(sheet.gold)
 	if sheet.job >= 0:
-		figure.dress(game, sheet.job, sheet.outfit)
+		figure.dress(game, sheet.job, sheet.grow_type, sheet.outfit)
 	pet.show_creature(game, sheet.worn.get("creature", {}).get("index", -1))
 	var now := game.creature()
 	raising.visible = side == 2 and not now.is_empty()

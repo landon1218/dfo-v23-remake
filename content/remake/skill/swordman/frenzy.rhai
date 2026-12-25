@@ -15,7 +15,7 @@ fn start(me) {
         return me.sound("FLENSE_GET");
     }
     me.effect("frenzy/blast", 1);
-    me.sound("FLENSE_CHARGE");
+    me.sound("FLENSE_CHANGE");
     me.bleed(me.info(0));
     me.linger(0);
 }
@@ -38,10 +38,18 @@ fn over(me) {
     if me.stage == 0 && this.off != true { me.enter(1); } else { me.done(); }
 }
 
-fn buff_start(me) { me.boost("frenzy", 0, #{ hit_rate: me.info(3), hit_recovery: me.info(4) }); }
+fn buff_start(me) {
+    me.effect("frenzy/createball", 2, -40, -100);
+    me.boost("frenzy", 0, #{ hit_rate: me.info(3), hit_recovery: me.info(4) });
+}
 
 fn buff_tick(me) {
     me.remember("frenzied for", me.age);
+    if me.after(270) {
+        me.wear("frenzy/ball", 1, -40, -100);
+        me.wear("frenzy/balllayer", 2, -40, -100);
+        me.pour("character/swordman/effect/particle/frenzyball", -40, 0, 100);
+    }
     if me.every(1000) { me.bleed(me.info(1) / 10); }
     if me.hp <= 1 { me.stop_lingering(); }
 }
@@ -49,6 +57,9 @@ fn buff_tick(me) {
 fn buff_hit(me, foe) { if !foe.alive { me.heal(min(me.info(15), foe.hp_max * me.info(2) / 10000)); } }
 
 fn buff_end(me) {
+    me.drop("frenzy/ball");
+    me.drop("frenzy/balllayer");
+    me.stem("character/swordman/effect/particle/frenzyball");
     me.unboost("frenzy");
     me.cool();
 }

@@ -38,6 +38,7 @@ fn tick(me) {
             this.part = fast;
             return me.enter(1);
         }
+        me.sound("R_SM_HOANYOUNG");
         me.play("etc", 51 + this.n % 4);
         this.cut(me);
     }

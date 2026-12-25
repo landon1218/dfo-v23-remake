@@ -5,6 +5,10 @@ const Art = preload("res://ui/art.gd")
 const PICTURE = "interface/popup.img"
 ## The picture that says it, and how far in it begins.
 const TITLES = {"raised": [211, 32], "kept": [212, 38], "fell": [212, 38], "broke": [213, 38]}
+const WORDS = {
+	"dismantled": "You have successfully disassembled the item.", "enchanted": "The enchantment has succeeded!",
+	"card lost": "The enchantment has failed. The card is gone.",
+}
 
 var game: DfoGame
 var what := {}
@@ -28,7 +32,7 @@ func _ready() -> void:
 		var title: Array = TITLES[what.how]
 		add_child(Art.pic(PICTURE, title[0], Vector2(title[1], 10)))
 	else:
-		add_child(Art.field("You have successfully disassembled the item.", Vector2(4, 10), size.x - 8, Art.GOLD,
+		add_child(Art.field(WORDS[what.how], Vector2(4, 10), size.x - 8, Art.BAD if what.how == "card lost" else Art.GOLD,
 				HORIZONTAL_ALIGNMENT_CENTER))
 	for i in lines.size():
 		var info := game.item(lines[i].index)

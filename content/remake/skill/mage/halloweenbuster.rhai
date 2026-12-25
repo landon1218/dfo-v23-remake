@@ -6,6 +6,7 @@ fn start(me) {
         me.sound("R_WZ_SHOOTING_STAR_READY");
         return;
     }
+    me.sound("R_WZ_SHOOTING_STAR");
     this.eb_mark(me, 0);
     this.cool_spell(me, "halloweenbuster");
     me.make(23013, me.fixed(1) - 500, 0, 400, #{

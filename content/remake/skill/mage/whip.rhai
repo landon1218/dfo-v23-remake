@@ -8,7 +8,8 @@ fn start(me) {
     me.percent(me.info(8));
     me.plus(me.info(9));
     me.effect("whiptomonsterswing", 1);
-    me.sound("WZ_LESSON_START_01");
+    me.sound("R_WZ_LESSON_START");
+    me.sound("LESSON_START");
     this.cracked = false;
 }
 

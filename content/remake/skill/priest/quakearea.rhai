@@ -1,6 +1,8 @@
 // Phoenix Hammer: he leaps and crashes down with the giant weapon; where it lands a shockwave throws enemies up.
 // Columns: 0 the weapon's percent, 1 the shockwave's damage, 2 its width. Fixed: 0 how high, 1 its pull down,
 // 2 speed forward, 3 out of reach after. Code: 00712390 state 0x1a (and its end), 0070d7d0 state 0x1a.
+fn ready(me) { this.armed(me) }
+
 fn start(me) {
     me.play("etc", 11);
     me.strike(8);

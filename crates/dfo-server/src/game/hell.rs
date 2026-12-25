@@ -79,15 +79,24 @@ impl Game {
         }
     }
 
-    /// Tokens are few in Hell Mode.
+    /// How many Tokens were used and may be, where they are counted: by everyone for themselves in Hell Mode, and by
+    /// all of the party together in a few dungeons.
+    pub(super) fn coins(&self, run: &Run, me: Id) -> (u32, Option<u32>) {
+        if let Some(most) = run.dungeon.coins {
+            return (run.gains.values().map(|g| g.tokens).sum(), Some(most));
+        }
+        (run.gains.get(&me).map_or(0, |g| g.tokens), run.hell.map(|h| h.coins))
+    }
+
     pub(super) fn check_coins(&self, conn: Conn) -> Result<()> {
         let play = self.playing(conn)?;
         let Where::Run(run, _) = play.at else { return Ok(()) };
         let Some(run) = self.runs.get(&run) else { return Ok(()) };
-        self.check_party_coins(run)?;
-        let used = run.gains.get(&play.me).map_or(0, |g| g.tokens);
-        if let Some(hell) = run.hell.filter(|h| used >= h.coins) {
-            bail!("No more than {} Tokens can be used in Hell Mode.", hell.coins);
+        if let (used, Some(most)) = self.coins(run, play.me)
+            && used >= most
+        {
+            let who = if run.dungeon.coins.is_some() { "A party" } else { "In Hell Mode one" };
+            bail!("{who} can use no more than {most} Tokens here.");
         }
         Ok(())
     }

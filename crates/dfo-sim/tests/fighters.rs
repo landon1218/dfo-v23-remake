@@ -20,6 +20,8 @@ const FOE: Id = 2;
 const LOST: i32 = 20605;
 /// The Reckless Slayer, who comes close and strikes.
 const RIVAL: i32 = 411;
+/// Something that flies straight on.
+const ARROW: i32 = 30041;
 
 /// The fighter against another one that takes a lot: they are made to fight people.
 fn duel(index: i32, team: u8, seed: u32) -> Room {
@@ -188,4 +190,51 @@ fn watch() {
         }
     }
     println!("{:?}", r.mistakes());
+}
+
+#[test]
+fn some_wear_what_suits_their_level() {
+    // The young mage's file says that her things grow with her; Anastatia's does not.
+    let attack = |index: i32, level: u32| LIBRARY.fighter(index, Some(level), 0).unwrap().stats.physical_attack.1;
+    assert!(attack(15404, 60) > 1.5 * attack(15404, 30));
+    assert_eq!(attack(5602, 60), attack(5602, 40));
+}
+
+#[test]
+fn the_wary_step_out_of_the_line_of_fire() {
+    // Her `[far attack reaction rate]` is 100. The same fighter without it shows what she does anyway.
+    let index = 5400;
+    // Both keep their hands still: whoever is in the middle of a blow cannot step aside.
+    let she = |wary: bool| {
+        let mut body = (*LIBRARY.fighter(index, None, 0).unwrap()).clone();
+        let mut role = (*body.role.clone().unwrap()).clone();
+        let mut who = (*role.who).clone();
+        assert_eq!(who.wary, 100.0);
+        who.wary = if wary { who.wary } else { 0.0 };
+        who.keys.clear();
+        role.who = Arc::new(who);
+        body.role = Some(Arc::new(role));
+        Arc::new(body)
+    };
+    // How often she is out of the way by the time the thing that flies at her is there.
+    let spared = |body: &Arc<Body>| {
+        let out = (1..=40).filter(|seed| {
+            let mut r = Room::new(Ground::open(1600.0, 400.0), *seed).with_library(LIBRARY.clone(), 0);
+            r.add(Actor::new(IT, MONSTERS, body.clone(), [700.0, 200.0, 0.0]));
+            let mut foe = Actor::new(FOE, CHARACTERS, LIBRARY.fighter(RIVAL, None, 0).unwrap(), [200.0, 200.0, 0.0]);
+            (foe.hp, foe.stats.hp_max, foe.idle) = (1e9, 1e9, true);
+            r.add(foe);
+            (0..60 + seed).for_each(|_| r.step());
+            let from = r.actors[&IT].pos;
+            let mut thing = Actor::new(9_000, CHARACTERS, LIBRARY.object(ARROW, 1).unwrap(), [from[0] - 340.0, from[1], 40.0]);
+            thing.vel = [500.0, 0.0, 0.0];
+            r.add(thing);
+            (0..40).for_each(|_| r.step());
+            (r.actors[&IT].pos[1] - from[1]).abs() > 25.0
+        });
+        out.count()
+    };
+    let (wary, careless) = (spared(&she(true)), spared(&she(false)));
+    println!("fighter {index} was out of the way {wary} of 40 times, and {careless} times if she did not care");
+    assert!(wary >= careless + 12, "{wary} and {careless}");
 }

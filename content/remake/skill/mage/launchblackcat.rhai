@@ -8,6 +8,8 @@ fn start(me) {
         me.sound("R_WZ_LAUNCH_PLUTO_READY");
         return;
     }
+    me.sound("R_WZ_LAUNCH_PLUTO");
+    me.sound("LAUNCH_PLUTO");
     this.eb_mark(me, 2);
     me.make(23011, 44, 0, 60, #{
         percent: this.mastered(me, "launchblackcat", 2, this.by_charge(me, 0, 1)),

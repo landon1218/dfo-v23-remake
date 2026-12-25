@@ -30,7 +30,7 @@ func open(who: Dictionary) -> void:
 	if who.is_empty():
 		return
 	Art.caption(self).text = who.name
-	figure.dress(game, who.job, who.worn)
+	figure.dress(game, who.job, who.grow_type, who.worn)
 	Art.empty(cells)
 	for index: int in who.worn:
 		var at: Variant = Bag.SIDES[0][4].get(game.item(index).get("slot", ""))

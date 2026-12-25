@@ -3,6 +3,7 @@
 // after.
 fn start(me) {
     me.play("etc", 38);
+    me.sound("FT_THROW_MINE");
     me.armor("super");
     this.thrown = false;
 }
@@ -11,6 +12,7 @@ fn frame(me, n) {
     if this.thrown || n < 2 { return; }
     this.thrown = true;
     me.sound("VM_THROW");
+    me.effect("venommine/venomminepounddust", 1);
     for i in 0..me.info(1).to_int() {
         me.make(21028, me.fixed(0) + me.fixed(1) * i, 0, 0, #{
             percent: me.info(0), after: 100 * i,

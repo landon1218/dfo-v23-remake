@@ -7,6 +7,7 @@ fn start(me) {
         me.sound("PR_CHA_HOT");
         return;
     }
+    me.sound("CHAK_OUT_HOT");
     me.drop("chakraofpassion/cast");
     me.unboost("chakraofcalmness");
     me.drop("chakraofcalmness/front1");
@@ -15,6 +16,10 @@ fn start(me) {
 }
 
 fn buff_start(me) {
+    for n in 2..=3 {
+        me.effect("chakraofpassion/front" + n, n);
+        me.effect("chakraofpassion/back" + n, -n);
+    }
     me.wear("chakraofpassion/front1", 1);
     me.wear("chakraofpassion/back1", -1);
     me.boost("chakraofpassion", me.info(0), #{ strength: me.info(1), hit_rate: me.info(2), stun_given: me.info(3), weapon_element: 1 });

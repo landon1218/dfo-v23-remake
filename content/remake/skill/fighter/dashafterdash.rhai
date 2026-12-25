@@ -16,6 +16,7 @@ fn start(me) {
     let first = if n == 2 { 2 } else { 0 };
     if n != 1 && n != 3 { this.lunge(me, me.fixed(4), me.fixed(5), me.fixed(first), me.fixed(first + 1)); }
     me.effect(`dashafterdash/dashafterdash${n + 1}lb`, 1);
+    if n > 0 { me.effect(`dashafterdash/dashafterdash${n + 1}ls`, 2); }
 }
 
 fn tick(me) {

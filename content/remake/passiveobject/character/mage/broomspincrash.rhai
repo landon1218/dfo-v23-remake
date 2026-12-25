@@ -1,5 +1,2 @@
-// Broomstick Spin crash shockwave (23040).
-fn start(me) {
-    me.strike(0);
-    me.power(this.power);
-}
+// The shock wave of Broomstick Spin (23040); its picture has the sound.
+fn start(me) { me.shake(5, 200); }

@@ -57,6 +57,7 @@ func _ready() -> void:
 			close_maker()
 		fill())
 	game.guild_invited.connect(asked)
+	game.war_declared.connect(challenged)
 	visibility_changed.connect(func():
 		if not visible:
 			close_maker())
@@ -67,6 +68,14 @@ func asked(from: String, guild: String) -> void:
 		return game.answer_guild(false)
 	var ask: Panel = Ask.about(hud, func(_n): return "%s invites you to the guild\n\"%s\".\nWill you join?" % [from, guild], func(_n): game.answer_guild(true))
 	ask.refuse = func(): game.answer_guild(false)
+
+
+## Another guild wants to fight. Whoever may invite may also answer for the guild.
+func challenged(from: String, guild: String) -> void:
+	if Controls.reject_invites:
+		return game.answer_war(false)
+	var ask: Panel = Ask.about(hud, func(_n): return "%s of the guild\n\"%s\" declares war on your guild.\nWill you fight?" % [from, guild], func(_n): game.answer_war(true))
+	ask.refuse = func(): game.answer_war(false)
 
 
 func open(to := 0) -> void:
@@ -215,6 +224,12 @@ func members(guild: Dictionary) -> void:
 		fill())
 	body.add_child(tick)
 	body.add_child(Art.label("Online only", Vector2(LEFT + 20, 288), Color(0.8, 0.8, 0.8)))
+	if guild.rank <= OFFICER:
+		# The original keeps its buttons for a war in the guild's own hall, which this version does not have.
+		var war := Art.button("Guild War", Vector2(LEFT + 158, 55), 84)
+		war.tooltip_text = "Won %d, lost %d. Challenge another guild to a duel." % [guild.won, guild.lost]
+		war.pressed.connect(func(): write("Declare war on which guild?", "", 16, game.declare_war))
+		body.add_child(war)
 	var more := Art.button("Next List", Vector2(LEFT + 180, 285), 62)
 	more.pressed.connect(func():
 		view = (view + 1) % VIEWS.size()

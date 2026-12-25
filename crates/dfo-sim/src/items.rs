@@ -131,6 +131,7 @@ impl Room {
             Effect::Summon { index, level, ms, count } | Effect::Companion { index, level, ms, count } => {
                 let played = matches!(effect, Effect::Companion { .. });
                 let first = Arrival {
+                    skill_level: 0.0,
                     given: None,
                     ms: 0.0,
                     sort: if played { Sort::Player } else { Sort::Monster },
@@ -188,6 +189,7 @@ impl Room {
             let a = &self.actors[&id];
             let ahead = if a.left { -HAND[0] } else { HAND[0] };
             let first = Arrival {
+                skill_level: 0.0,
                 given: None,
                 ms: 0.0,
                 sort: Sort::Object,

@@ -1,12 +1,13 @@
 //! The node that is the game: it talks to the server and draws the world.
 //! Menus and windows are GDScript scenes that use its methods and signals.
 
+mod arena;
 mod quests;
 mod things;
 
 use crate::{
     assets::{Assets, BODY_ORDER, Costume, Ink},
-    effects::{Effects, FACE_MS, FACE_WAITS_MS, FLOOR_SPEECH_MS, Host, Mood, SPEECH_MS, Shot, Tie, Whose, paint_statuses, status_loop, status_particles, status_sound},
+    effects::{Effects, FACE_MS, FACE_WAITS_MS, FLOOR_SPEECH_MS, Host, Mood, SPEECH_MS, Shot, Tie, WAITS_MS, Whose, paint_statuses, status_loop, status_particles, status_sound},
     paint::{Band, Painter, Spot, material},
     pet::Pet,
     stage::{Stage, VIEW, band},
@@ -16,12 +17,12 @@ use dfo_data::{
     Tab,
 };
 use dfo_protocol::{
-    ActorCard, ActorFrame, Drop, Ending, Forging, FriendInfo, Guild, Item, Letter, Look, Loot, NX_SAFE_UPGRADE, NX_SKILL_RESET,
+    ActorCard, ActorFrame, Down, Drop, Ending, Forging, FriendInfo, Guild, Item, Letter, Look, Loot, NX_SAFE_UPGRADE, NX_SKILL_RESET,
     NX_TOKEN_10, NX_TOKEN_30, NxPurchase, OnlinePlayer, PORT, PartyInfo, PartySummary, Place, PlaceKind, Prize,
-    QuestBook, Repair, SAFE_LOAD, SAFES, STORAGE, Score, Sheet, ToClient, ToServer, connect, nx_item_price,
+    QuestBook, Repair, SAFE_LOAD, SAFES, STORAGE, Score, Sheet, ToClient, ToServer, WATCHES, connect, nx_item_price,
     nx_virtual_price, receive, send,
 };
-use dfo_sim::{Control, Event, Id, Motion, Press, Show, Spark, State, Status, Strokes, Trigger};
+use dfo_sim::{Control, Event, Id, Motion, Press, Show, Spark, State, Status, Strokes, TYPED, Trigger};
 use godot::{
     classes::{AudioStreamPlayer, INode2D, Node2D, canvas_item::TextureFilter},
     prelude::*,
@@ -39,6 +40,11 @@ use std::{
 /// Milliseconds between the server's snapshots, over which movement is smoothed.
 const SNAPSHOT_MS: f64 = 1000.0 / 60.0;
 const VOICES: usize = 24;
+/// How far apart the pictures in a trail are, in ms. A guess.
+const STEP_MS: f64 = 33.0;
+/// The sight of Neil the Sniper's rifle, the skill it belongs to, and how long that takes at most. Who uses it looks
+/// through its glass and sees nothing around it.
+const SIGHT: (i32, u16, f64) = (22245, 78, 40_000.0);
 /// How long until the same person greets one again.
 const GREET_AGAIN_MS: f64 = 60_000.0;
 /// How long a dungeon's name shows on entering it.
@@ -47,6 +53,8 @@ const TITLE_MS: f64 = 2800.0;
 struct Fighter {
     card: ActorCard,
     costume: Option<Rc<Costume>>,
+    /// Other forms it has taken, the last one on top.
+    forms: Vec<String>,
     was: [f32; 3],
     now: Option<ActorFrame>,
     /// Effects of the skill in use that wait for its first striking frame.
@@ -61,6 +69,39 @@ struct Fighter {
     struck: Spark,
     mood: Mood,
     pet: Option<Pet>,
+    /// Where it was lately, for the trail that some gear leaves.
+    steps: Vec<(f64, ActorFrame)>,
+}
+
+/// A sound that a skill or a thing keeps up.
+struct Hum {
+    by: Id,
+    tag: String,
+    since: f64,
+    /// What its maker was doing, once that is known.
+    during: Option<State>,
+}
+
+impl Hum {
+    /// Until its maker does something else; things hum for as long as they are there.
+    fn goes_on(&mut self, by: Option<&Fighter>, clock: f64) -> bool {
+        /// The server tells of the sound a little before what its maker does.
+        const AHEAD: f64 = 100.0;
+        let young = clock - self.since < AHEAD;
+        let Some(f) = by else { return young };
+        let Some(now) = f.now else { return young };
+        if matches!(f.card.look, Look::Object { .. }) {
+            return true;
+        }
+        if young {
+            self.during = Some(now.state);
+            return true;
+        }
+        match (self.during.unwrap_or(now.state), now.state) {
+            (State::Skill(was, _), State::Skill(is, _)) => was == is,
+            (was, is) => was == is,
+        }
+    }
 }
 
 impl Fighter {
@@ -68,6 +109,7 @@ impl Fighter {
         Self {
             card,
             costume,
+            forms: Vec::new(),
             was: [0.0; 3],
             now: None,
             appeared: clock,
@@ -77,6 +119,7 @@ impl Fighter {
             struck: Spark::default(),
             mood: Mood::default(),
             pet: None,
+            steps: Vec::new(),
         }
     }
 
@@ -130,6 +173,8 @@ pub struct DfoGame {
     clock: f64,
     heard: f64,
     place: Option<Place>,
+    /// Until when one may get up again.
+    down: Option<(f64, Down)>,
     stage: Option<Stage>,
     /// The world position of the screen's corner.
     camera: Vector2,
@@ -138,6 +183,7 @@ pub struct DfoGame {
     effects: Effects,
     /// Sounds that go on until nothing asks for them any more.
     loops: BTreeMap<String, Gd<AudioStreamPlayer>>,
+    hums: Vec<Hum>,
     /// What is written across the screen, since when, and how far down.
     title: Option<(Rc<Ani>, f64, f32)>,
     /// Whose awakening skill slides in: class and skill, whether they look to the left, and since when.
@@ -200,12 +246,14 @@ impl INode2D for DfoGame {
             clock: 0.0,
             heard: 0.0,
             place: None,
+            down: None,
             stage: None,
             camera: Vector2::ZERO,
             fighters: BTreeMap::new(),
             drops: BTreeMap::new(),
             effects: Effects::default(),
             loops: BTreeMap::new(),
+            hums: Vec::new(),
             title: None,
             cut_in: None,
             warned: 0.0,
@@ -274,6 +322,14 @@ impl INode2D for DfoGame {
         }
         self.lead_pets(delta as f32);
         let hosts = self.hosts();
+        if let Some(assets) = self.assets.clone() {
+            // What shows somebody's sub-class goes on for as long as that one is there to be seen.
+            for (id, f) in self.fighters.iter().filter(|(_, f)| f.now.is_some_and(|n| !n.hidden && n.state != State::Dead)) {
+                for (file, at) in f.costume.iter().flat_map(|c| &c.pours) {
+                    self.effects.pour_from(&assets, file, *id, *at, self.clock);
+                }
+            }
+        }
         let sounds = self.effects.step(delta as f32, self.clock, |id| hosts.get(&id).copied());
         sounds.iter().for_each(|s| self.play_sound(s.into()));
         self.let_monsters_talk();
@@ -517,7 +573,11 @@ impl DfoGame {
     fn hosts(&self) -> BTreeMap<Id, Host> {
         let host = |f: &Fighter| {
             let now = f.now?;
-            Some(Host { pos: self.position(f), left: now.left, statuses: now.statuses, scale: now.scale })
+            let body = f.costume.as_ref().zip(self.assets.as_ref()).and_then(|(c, a)| c.body(a, now.motion));
+            let gone = body.iter().flat_map(|b| b.frames.iter().take(usize::from(now.frame)));
+            let waited = gone.enumerate().filter(|(_, f)| f.delay >= WAITS_MS).map(|(i, _)| i + 1).last();
+            let (pos, waited) = (self.position(f), waited.unwrap_or(0));
+            Some(Host { pos, left: now.left, statuses: now.statuses, scale: now.scale, waited })
         };
         self.fighters.iter().filter_map(|(id, f)| Some((*id, host(f)?))).collect()
     }
@@ -547,7 +607,7 @@ impl DfoGame {
 
     fn paint_fighters(&self, assets: &Assets, painter: &mut Painter, camera: Vector2) {
         for f in self.fighters.values() {
-            let (Some(costume), Some(now)) = (&f.costume, f.now) else { continue };
+            let (Some(costume), Some(mut now)) = (&f.costume, f.now) else { continue };
             // Monsters fall apart when they die; players stay down until they get up or leave.
             let gone = now.state == State::Dead && now.motion != Motion::Last && f.is_monster();
             if now.hidden || gone {
@@ -562,6 +622,16 @@ impl DfoGame {
             (spot.left, spot.tint, spot.scale) = (now.left, tint, Vector2::ONE * size * now.scale);
             spot.turn = now.tilt.to_radians();
             let ground = Vector2::new(pos[0], pos[1]) - camera;
+            if matches!(f.card.look, Look::Object { index } if index == SIGHT.0) {
+                (now.left, spot.left, spot.band) = (false, false, Band::Over);
+                let since = self.cooldowns.get(&SIGHT.1).map_or(f64::MAX, |(end, ms)| self.clock - (end - ms));
+                if since < SIGHT.2 {
+                    around_glass(painter, spot);
+                } else {
+                    // Others see where it points.
+                    now.motion = Motion::Etc(0);
+                }
+            }
 
             // How far into its present frame it is, and into the whole animation.
             let body = costume.body(assets, now.motion);
@@ -622,6 +692,14 @@ impl DfoGame {
                 }
             }
             draw(spot, false);
+            self.paint_trail(assets, painter, f, spot, camera);
+            if let Some((folder, [ahead, before, up])) = costume.spirit.as_ref().filter(|_| now.state != State::Dead) {
+                let how = if matches!(now.motion, Motion::Move | Motion::SimpleMove | Motion::Dash) { "move" } else { "stay" };
+                let at = spot.at + Vector2::new(if now.left { -ahead } else { *ahead }, -up);
+                for ani in (1..=2).filter_map(|n| assets.ani(&format!("{folder}{how}{n}.ani"))) {
+                    painter.play(assets, &ani, self.clock as f32, true, &[0], Spot { at, depth: spot.depth + before, ..spot });
+                }
+            }
             for (file, order) in &costume.always {
                 let Some(ani) = assets.ani(file) else { continue };
                 let order = (*order - if *order >= BODY_ORDER { BODY_ORDER } else { 0 }) as f32;
@@ -632,6 +710,34 @@ impl DfoGame {
             paint_statuses(assets, painter, costume, (now.statuses, lying), spot, ground, self.clock);
             self.paint_casting(assets, painter, f, spot, costume.height(assets));
             self.paint_face(assets, painter, f, spot.at - Vector2::new(0.0, costume.height(assets)));
+        }
+    }
+
+    /// The coloured trail behind a piece of gear: how it looked at the last few steps, fading.
+    fn paint_trail(&self, assets: &Assets, painter: &mut Painter, f: &Fighter, spot: Spot, camera: Vector2) {
+        let Some(costume) = &f.costume else { return };
+        for n in 1..=costume.shadows.map_or(0, |s| s.0) {
+            let then = self.clock - f64::from(n as f32 * costume.shadows.map_or(0.0, |s| s.1));
+            let Some((_, step)) = f.steps.iter().rev().find(|(when, _)| *when <= then) else { continue };
+            let (at, depth) = (on_screen(step.pos, camera), step.pos[1] - 0.1 * n as f32);
+            let tint = Color::from_rgba(0.05, 0.05, 0.2, 0.55);
+            for part in costume.parts(assets, step.motion) {
+                let spot = Spot { at, tint, left: step.left, ink: Some(Ink::Shape), depth, ..spot };
+                painter.ani(assets, &part.ani, usize::from(step.frame), part.numbers, spot);
+            }
+        }
+        for (when, step) in &f.steps {
+            let at = on_screen(step.pos, camera);
+            let age = (self.clock - when) as f32;
+            for part in costume.parts(assets, step.motion) {
+                let Some(trail) = part.trail.filter(|t| age < t.ms) else { continue };
+                let [r, g, b, a] = trail.color;
+                // Several of them lie over each other.
+                let tint = Color::from_rgba(r, g, b, a * (1.0 - age / trail.ms) * 0.35);
+                let depth = spot.depth - 0.06 - age * 0.00001;
+                let spot = Spot { at, tint, left: step.left, ink: Some(Ink::Shape), depth, ..spot };
+                painter.ani(assets, &part.ani, usize::from(step.frame), part.numbers, spot);
+            }
         }
     }
 
@@ -693,9 +799,13 @@ impl DfoGame {
         voices.iter().for_each(|v| self.play_sound(v.into()));
     }
 
-    /// Footsteps, and what goes on while someone is poisoned or bleeds.
+    /// Footsteps, what skills keep up, and what goes on while someone is poisoned or bleeds.
     fn keep_loops(&mut self) {
-        let mut wanted = BTreeSet::new();
+        let mut hums = std::mem::take(&mut self.hums);
+        hums.retain_mut(|h| h.goes_on(self.fighters.get(&h.by), self.clock));
+        self.hums = hums;
+        let hums: BTreeSet<String> = self.hums.iter().map(|h| h.tag.clone()).collect();
+        let mut wanted: BTreeSet<&str> = hums.iter().map(String::as_str).collect();
         for (bits, _) in Status::ALL.iter().filter_map(|(s, _)| Some((s.bit(), status_loop(*s)?))).map(|p| (p, ())) {
             if self.fighters.values().any(|f| f.now.is_some_and(|n| n.statuses & bits.0 != 0)) {
                 wanted.insert(bits.1);
@@ -709,7 +819,7 @@ impl DfoGame {
             wanted.insert("CAMPFIRE_LOOP");
         }
         for tag in &wanted {
-            let db = self.loop_db(tag);
+            let db = if hums.contains(*tag) { Self::linear_to_db(self.sfx_volume, 0.0) } else { self.loop_db(tag) };
             if let Some(player) = self.loops.get_mut(*tag) {
                 player.set_volume_db(db);
                 if player.is_playing() {
@@ -736,7 +846,8 @@ impl DfoGame {
         let env_vol = self.env_volume;
         for (tag, player) in &mut self.loops {
             let db = Self::loop_db_for(env_vol, tag);
-            if player.is_playing() && (!wanted.contains(tag.as_str()) || db <= -79.0) {
+            let silent = db <= -79.0 && !hums.contains(tag);
+            if player.is_playing() && (!wanted.contains(tag.as_str()) || silent) {
                 player.stop();
             }
         }
@@ -793,7 +904,8 @@ impl DfoGame {
             }
             ToClient::Place(place) => self.arrive(place),
             ToClient::Appear(card) => {
-                let costume = self.assets.as_ref().and_then(|a| a.costume(&card.look));
+                let forms = self.fighters.get(&card.id).map(|f| f.forms.clone()).unwrap_or_default();
+                let costume = self.assets.as_ref().and_then(|a| a.costume_in(&card.look, &forms));
                 match self.fighters.get_mut(&card.id) {
                     Some(f) => (f.card, f.costume) = (card, costume),
                     None => {
@@ -835,6 +947,8 @@ impl DfoGame {
                     Forging::Fell => "fell",
                     Forging::Broke => "broke",
                     Forging::Dismantled => "dismantled",
+                    Forging::Enchanted => "enchanted",
+                    Forging::CardLost => "card lost",
                 };
                 let info = vdict! {
                     "index" => f.item, "upgrade" => f.upgrade, "how" => how,
@@ -924,16 +1038,38 @@ impl DfoGame {
             ToClient::Challenged { from } => self.signals().challenged().emit(&GString::from(&from)),
             ToClient::DuelOver(end) => {
                 let you = self.place.as_ref().map(|p| p.you);
-                let mine = match self.place.as_ref().map(|p| &p.kind) {
-                    Some(PlaceKind::Duel { sides, .. }) => sides.iter().find(|(id, _)| Some(*id) == you).map(|(_, s)| *s),
-                    _ => None,
+                let (mine, victor) = match self.place.as_ref().map(|p| &p.kind) {
+                    Some(PlaceKind::Duel { sides, .. }) => (
+                        sides.iter().find(|(id, _)| Some(*id) == you).map(|(_, s)| *s),
+                        sides.iter().find(|(_, side)| Some(*side) == end.winner).map(|(id, _)| *id),
+                    ),
+                    _ => (None, None),
                 };
                 let info = vdict! {
                     "draw" => end.winner.is_none(), "won" => end.winner.is_some() && end.winner == mine,
+                    // Those who only watched have no side.
+                    "watched" => mine.is_none_or(|side| side == WATCHES), "side" => end.winner.map_or(-1, i32::from),
+                    "victor" => victor.map_or(0, i64::from),
                     "points" => end.points, "medals" => end.medals,
                     "before" => end.ranks[0], "rank" => end.ranks[1],
                 };
                 self.signals().duel_over().emit(&info);
+            }
+            ToClient::DuelGoes(state) => self.signals().duel_goes().emit(&arena::state_info(&state)),
+            ToClient::Arenas { rooms, cup } => {
+                let rooms: Array<VarDictionary> = rooms.iter().map(arena::room_card).collect();
+                self.signals().arenas().emit(&rooms, &arena::cup_info(&cup));
+            }
+            ToClient::Room(room) => self.signals().room_changed().emit(&arena::room_info(room.as_ref())),
+            ToClient::RoomSaid { from, text } => {
+                self.show_face(&from, &text);
+                self.signals().room_said().emit(&GString::from(&from), &GString::from(&text));
+            }
+            ToClient::RoomInvite { from, room, name } => {
+                self.signals().room_invite().emit(&GString::from(&from), room, &GString::from(&name));
+            }
+            ToClient::WarDeclared { from, guild } => {
+                self.signals().war_declared().emit(&GString::from(&from), &GString::from(&guild));
             }
             ToClient::TradeAsked { from } => self.signals().trade_asked().emit(&GString::from(&from)),
             ToClient::Mail(letters) => {
@@ -963,6 +1099,7 @@ impl DfoGame {
                     pet.go(to);
                 }
             }
+            ToClient::Down(down) => self.down = Some((self.clock + f64::from(down.ms), down)),
             ToClient::Fireworks { pos, ani, sound } => self.fireworks(pos, &ani, &sound),
             ToClient::FloorSays { by, text } => {
                 let line = Some((text, self.clock));
@@ -1036,9 +1173,12 @@ impl DfoGame {
                 info.set("town", town);
                 info.set("area", area);
             }
-            PlaceKind::Duel { ref sides, wait_ms, ms } => {
+            PlaceKind::Duel { mode, ref sides, wait_ms, ms } => {
                 let sides: VarDictionary = sides.iter().map(|(id, side)| (id.to_variant(), side.to_variant())).collect();
                 info.set("duel", &sides);
+                info.set("mode", arena::mode_number(mode));
+                let arena = assets.duels.arenas.iter().find(|a| a.map == place.map);
+                info.set("arena", arena.map_or(0, |a| a.number));
                 info.set("wait", wait_ms);
                 info.set("time", ms);
             }
@@ -1111,6 +1251,15 @@ impl DfoGame {
                 f.was = frame.pos;
             }
             f.now = Some(frame);
+            let trail = f.costume.as_ref().map_or(0.0, |c| c.trail_ms());
+            if trail > 0.0 {
+                f.steps.retain(|(when, _)| self.clock - when < trail);
+                // Every frame of its motions, and in between often enough.
+                let new = before.is_none_or(|b| (b.motion, b.frame) != (frame.motion, frame.frame));
+                if new || f.steps.last().is_none_or(|(when, _)| self.clock - when >= STEP_MS) {
+                    f.steps.push((self.clock, frame));
+                }
+            }
             if before.is_none_or(|b| b.state != frame.state || (b.motion == frame.motion && b.frame > frame.frame)) {
                 started.push((frame.id, before.map(|b| b.state), frame.state));
             }
@@ -1315,6 +1464,10 @@ impl DfoGame {
             Show::Sound(tag) => {
                 // Such as "back step", which sounds different for each class.
                 let own = self.fighters.get(&by).and_then(|f| f.voice(&tag));
+                if tag.ends_with("_LOOP") {
+                    self.hums.retain(|h| (h.by, &h.tag) != (by, &tag));
+                    return self.hums.push(Hum { by, tag, since: clock, during: None });
+                }
                 return self.play_sound((&own.unwrap_or(tag)).into());
             }
             Show::Warning { at, size, ms } => return self.effects.warn(at, size, ms, clock),
@@ -1337,7 +1490,22 @@ impl DfoGame {
                 let shot = Shot::with(ani, by, f.now.is_some_and(|n| n.left), clock);
                 self.effects.tie(Shot { pos: at, scale: size, ahead, tie: Some(tie), ..shot });
             }
-            Show::Detach(file) => self.effects.untie(by, &file),
+            Show::Detach(file) => self.effects.let_go(by, &file, clock),
+            Show::Dart { file, tail, from, up, ms, bow } => {
+                self.effects.dart(assets, [&file, &tail], by, (from, [up, ms, bow]), clock);
+            }
+            Show::Orbit { file, part, radius, up, ms } => {
+                self.effects.orbit(assets, file, by, [part, radius, up, ms], clock);
+            }
+            Show::Dark(percent) => self.effects.darken(by, percent, clock),
+            Show::Trail { file, gap } => self.effects.follow(assets, file, by, gap, clock),
+            Show::Pour { file, at, on: true } => self.effects.pour_from(assets, &file, by, at, clock),
+            Show::Pour { file, .. } => self.effects.stem(&file, by),
+            Show::Form { name, on } => {
+                f.forms.retain(|n| *n != name);
+                f.forms.extend(on.then_some(name));
+                f.costume = assets.costume_in(&f.card.look, &f.forms);
+            }
             _ => {}
         }
     }
@@ -1465,6 +1633,19 @@ impl DfoGame {
     fn challenged(from: GString);
     #[signal]
     fn duel_over(end: VarDictionary);
+    #[signal]
+    fn duel_goes(state: VarDictionary);
+    #[signal]
+    fn arenas(rooms: Array<VarDictionary>, cup: VarDictionary);
+    /// The duel room one is in, or nothing once one has left it.
+    #[signal]
+    fn room_changed(room: VarDictionary);
+    #[signal]
+    fn room_said(from: GString, text: GString);
+    #[signal]
+    fn room_invite(from: GString, room: u32, name: GString);
+    #[signal]
+    fn war_declared(from: GString, guild: GString);
     #[signal]
     fn mail_changed();
     #[signal]
@@ -1620,7 +1801,12 @@ impl DfoGame {
         let known = self.sheet.skills.iter().filter(|(_, level)| *level > 0);
         let known: Vec<_> = known.filter_map(|(s, _)| assets.skill(self.sheet.job, *s).filter(|i| i.active).map(|i| (*s, i))).collect();
         let commands = known.iter().map(|(s, info)| (*s, info.command.as_slice()));
-        let Some(skills) = self.strokes.skills(commands, key, left) else { return false };
+        let skills = match self.strokes.skills(commands, key, left) {
+            Some(skills) => skills,
+            // What the key does alone, if anything, the server knows.
+            None if key == Trigger::Skill => [0; TYPED],
+            None => return false,
+        };
         self.strokes.clear();
         self.complain(skills[0]);
         let press = Press::Typed { skills, key };
@@ -1720,6 +1906,14 @@ impl DfoGame {
         let (Some(assets), Some(me)) = (&self.assets, self.me()) else { return Vector2::ZERO };
         let height = me.costume.as_ref().map_or(100.0, |c| c.height(assets));
         on_screen(self.position(me), self.camera) - Vector2::new(0.0, height)
+    }
+
+    /// How many seconds are left to get up again, and how many Tokens were used and may be; `most` is 0 where they are
+    /// not counted.
+    #[func]
+    fn countdown(&self) -> VarDictionary {
+        let Some((until, down)) = self.down else { return VarDictionary::new() };
+        vdict! { "left" => (until - self.clock) / 1000.0, "used" => down.used, "most" => down.most.unwrap_or(0) }
     }
 
     #[func]
@@ -1971,6 +2165,8 @@ impl DfoGame {
         let outfit: PackedInt32Array = s.worn.iter().map(|(_, i)| i.index).collect();
         s.skills.iter().for_each(|(skill, level)| skills.set(*skill, *level));
         let job = self.my_job();
+        let of_craft = |a: &Rc<Assets>| (a.enchanting.level(s.craft.1), a.enchanting.span(s.craft.1));
+        let (craft, craft_span) = self.assets.as_ref().filter(|_| s.craft.0 > 0).map(of_craft).unwrap_or_default();
         let st = &s.stats;
         let stats = vdict! {
             "strength" => st.strength, "intelligence" => st.intelligence,
@@ -1995,6 +2191,8 @@ impl DfoGame {
             "duel_to" => s.standing.span[1], "duels_won" => s.standing.won, "duels_lost" => s.standing.lost,
             "weight" => Vector2::new(s.weight[0] as f32, s.weight[1] as f32),
             "weak" => s.weak.0, "cure" => s.weak.1, "creature" => &s.creature.as_ref().map(pet_info).unwrap_or_default(),
+            "craft" => s.craft.0, "craft_level" => craft, "craft_exp" => s.craft.1,
+            "craft_from" => craft_span[0], "craft_to" => craft_span[1],
             "fatigue" => s.fatigue.map_or(Vector2i::new(-1, 0), |[left, most]| Vector2i::new(left as i32, most as i32)),
         }
     }
@@ -2069,8 +2267,8 @@ impl DfoGame {
         let mut out = Array::new();
         let (Some(assets), Some(stage)) = (&self.assets, &self.stage) else { return out };
         let camera = self.camera;
-        let mut add = |text: &str, at: Vector2, kind: &str| {
-            out.push(&vdict! { "text" => &GString::from(text), "at" => at, "kind" => &GString::from(kind) });
+        let mut add = |text: &str, at: Vector2, kind: &str, id: Id| {
+            out.push(&vdict! { "text" => &GString::from(text), "at" => at, "kind" => &GString::from(kind), "id" => id });
         };
         let mut guilds = Vec::new();
         let rivals = self.rivals();
@@ -2079,7 +2277,7 @@ impl DfoGame {
             let mut at = on_screen(self.position(f), camera) - Vector2::new(0.0, costume.height(assets) + 4.0);
             if f.is_player() || f.is_character() {
                 let enemy = f.rank().is_some() || rivals.contains(&f.card.id);
-                add(&f.card.name, at, if enemy { "enemy" } else { "player" });
+                add(&f.card.name, at, if enemy { "enemy" } else { "player" }, f.card.id);
                 at.y -= 14.0;
             }
             if let Some(badge) = f.card.badge.as_ref().filter(|_| f.is_player()) {
@@ -2087,19 +2285,19 @@ impl DfoGame {
                 at.y -= 14.0;
             }
             if let Some((line, _)) = f.mood.says.as_ref().filter(|(_, since)| self.clock - since < SPEECH_MS) {
-                add(line, at, "speech");
+                add(line, at, "speech", 0);
             }
             if let (Some(pet), Some(creature)) = (&f.pet, &costume.creature)
                 && let Some((line, _)) = pet.says.as_ref().filter(|(_, since)| self.clock - since < SPEECH_MS)
             {
-                add(line, pet.above(assets, creature) - camera, "speech");
+                add(line, pet.above(assets, creature) - camera, "speech", 0);
             }
         }
         for p in &stage.people {
             let at = Vector2::new(p.pos[0], p.pos[1]) - camera - Vector2::new(0.0, p.height(assets) + 4.0);
-            add(p.label(), at, "person");
+            add(p.label(), at, "person", 0);
             if let Some((line, _)) = p.says.as_ref().filter(|(_, since)| self.clock - since < FLOOR_SPEECH_MS) {
-                add(line, at - Vector2::new(0.0, 14.0), "speech");
+                add(line, at - Vector2::new(0.0, 14.0), "speech", 0);
             }
         }
         for (badge, at) in guilds {
@@ -2792,5 +2990,21 @@ impl DfoGame {
 
     pub fn assets(&self) -> Option<Rc<Assets>> {
         self.assets.clone()
+    }
+}
+
+/// Black all around the glass of a sight, whose picture is 405 wide and high.
+fn around_glass(painter: &mut Painter, spot: Spot) {
+    const HALF: f32 = 201.0;
+    const FAR: f32 = 1600.0;
+    // Each by its upper left corner: the two sides, and what is left above and below.
+    for (x, y, size) in [
+        (-HALF - FAR, -FAR, Vector2::new(FAR, FAR * 2.0)),
+        (HALF, -FAR, Vector2::new(FAR, FAR * 2.0)),
+        (-HALF, -HALF - FAR, Vector2::new(HALF * 2.0, FAR)),
+        (-HALF, HALF, Vector2::new(HALF * 2.0, FAR)),
+    ] {
+        let at = spot.at + Vector2::new(x, y);
+        painter.fill(size, Spot { at, tint: Color::from_rgba(0.0, 0.0, 0.0, 1.0), scale: Vector2::ONE, turn: 0.0, ..spot });
     }
 }

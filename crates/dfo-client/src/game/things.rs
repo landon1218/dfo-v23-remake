@@ -2,7 +2,7 @@
 
 use super::{DfoGame, power_lines, title};
 use crate::{assets::Assets, effects::Shot};
-use dfo_data::{CONTRACT_LEVELS, Choice, ContractKind, Equipment, Goods, Powers, Service};
+use dfo_data::{CONTRACT_LEVELS, Choice, ContractKind, Element, Equipment, Goods, Powers, Service};
 use dfo_protocol::{GuildStep, Item, Letter, Offer, ToServer, Trade, TradeStep, nx_item_price};
 use godot::prelude::*;
 use std::rc::Rc;
@@ -12,7 +12,7 @@ pub(super) fn item_info(i: &Item) -> VarDictionary {
     vdict! {
         "index" => i.index, "count" => i.count, "wear" => i.wear, "upgrade" => i.upgrade, "quality" => i.quality,
         "ability" => i.ability, "option" => i.option, "plan" => i.plan, "emblems" => &emblems, "open" => i.open,
-        "sealed" => i.sealed, "until" => i64::from(i.until), "exp" => i.exp, "food" => i.food,
+        "sealed" => i.sealed, "until" => i64::from(i.until), "exp" => i.exp, "food" => i.food, "card" => i.card,
     }
 }
 
@@ -30,6 +30,19 @@ fn choice_line(assets: &Assets, choice: &Choice) -> Variant {
             line.unwrap_or_else(|| GString::from(&title(job))).to_variant()
         }
     }
+}
+
+/// What a monster card gives to gear it is put into, and the gear it is for.
+fn card_info(assets: &Assets, index: i32) -> Option<VarDictionary> {
+    let goods = assets.item(index)?;
+    let Goods::Stackable(s) = &*goods else { return None };
+    let Some(Service::Card { slots, stats, element }) = &s.service else { return None };
+    let mut lines: VarArray = stats.0.iter().map(|(stat, n)| stat_line(stat, f64::from(*n))).collect();
+    if *element != Element::None {
+        lines.push(&GString::from(&format!("{element:?} Elemental Attack")).to_variant());
+    }
+    let slots: PackedStringArray = slots.iter().map(GString::from).collect();
+    Some(vdict! { "index" => index, "name" => &GString::from(&s.name), "lines" => &lines, "slots" => &slots })
 }
 
 pub(super) fn trade_info(trade: Option<&Trade>) -> VarDictionary {
@@ -126,6 +139,7 @@ impl DfoGame {
             "stats" => &stats, "grade" => if two && known { grade } else { "" }, "lines" => &lines, "sockets" => &sockets,
             "ability" => &grown.unwrap_or_default(),
             "sealed" => e.attach == "sealing" && item.get("open").and_then(|v| v.try_to::<bool>().ok()) != Some(true),
+            "card" => &card_info(&assets, number("card") as i32).unwrap_or_default(),
             "candles" => assets.reseal.candles(e.grade, e.rarity, number("sealed") as u8),
             "seals" => e.attach == "sealing",
         }
@@ -135,7 +149,7 @@ impl DfoGame {
     /// and of recipes what goes in and what comes out. Empty if there is nothing.
     #[func]
     fn service(&self, index: i32) -> VarDictionary {
-        let Some((_, goods)) = self.worn_kind(index) else { return VarDictionary::new() };
+        let Some((assets, goods)) = self.worn_kind(index) else { return VarDictionary::new() };
         let Goods::Stackable(s) = &*goods else { return VarDictionary::new() };
         let Some(service) = &s.service else { return VarDictionary::new() };
         let name = match service {
@@ -151,6 +165,8 @@ impl DfoGame {
             Service::Emblem { .. } => "emblem",
             Service::ForgetSkills => "forget",
             Service::Contract(_) => "contract",
+            Service::Enchant { .. } => "enchant",
+            Service::Card { .. } => "card",
             _ => "other",
         };
         let mut out = vdict! { "name" => name, "target" => service.wants_target() };
@@ -160,7 +176,27 @@ impl DfoGame {
             out.set("makes", makes.0);
             out.set("count", makes.1);
         }
+        if let Service::Enchant { card, needs, level } = service {
+            let needs = needs.iter().map(|(item, count)| vdict! { "index" => *item, "count" => *count });
+            out.set("needs", &needs.collect::<Array<VarDictionary>>());
+            out.set("level", *level);
+            out.set("card", &card_info(&assets, *card).unwrap_or_default());
+        }
+        if let Service::Card { .. } = service {
+            out.set("card", &card_info(&assets, index).unwrap_or_default());
+        }
         out
+    }
+
+    /// How often a scroll works on a piece of gear, in percent, if one is an Enchanter.
+    #[func]
+    fn enchanting_chance(&self, scroll: i32, gear: i32) -> f32 {
+        let (Some((assets, e)), Some(scroll)) = (self.gear(gear), self.worn_kind(scroll)) else { return 0.0 };
+        let Goods::Stackable(s) = &*scroll.1 else { return 0.0 };
+        let Some(Service::Enchant { card, .. }) = &s.service else { return 0.0 };
+        let Some(class) = assets.class(self.my_job()) else { return 0.0 };
+        let rarity = assets.item(*card).map_or(0, |c| if let Goods::Stackable(c) = &*c { c.rarity } else { 0 });
+        assets.enchanting.chance(self.sheet.craft.1, &e, rarity, &class.job, self.sheet.grow_type)
     }
 
     /// The ways to buy a piece of clothing, and the abilities one can choose from.
@@ -207,6 +243,11 @@ impl DfoGame {
     #[func]
     fn use_on(&mut self, place: u16, on: u16) {
         self.tell(&ToServer::UseOn { place, on });
+    }
+
+    #[func]
+    fn enchant(&mut self, scroll: u16, on: u16) {
+        self.tell(&ToServer::Enchant { scroll, on });
     }
 
     #[func]
@@ -361,7 +402,7 @@ impl DfoGame {
         vdict! {
             "name" => &GString::from(&g.name), "mark" => g.mark, "level" => g.level, "exp" => g.exp, "need" => g.need,
             "price" => g.price, "points" => g.points, "fits" => g.fits, "notice" => &GString::from(&g.notice),
-            "rank" => g.rank, "letter" => g.letter, "members" => &members, "lessons" => &lessons,
+            "rank" => g.rank, "letter" => g.letter, "won" => g.wars[0], "lost" => g.wars[1], "members" => &members, "lessons" => &lessons,
         }
     }
 

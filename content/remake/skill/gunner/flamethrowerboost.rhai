@@ -1,37 +1,69 @@
-// Fire Pillar (Flamethrower Boost): concentrated moving flame jet (22204) allowing slow movement while firing.
-// Columns: 0 power, 1 max fire ms, 2 hit interval, 3 move speed (0.1% of walk), 4 percent. Fixed: 1 pre delay (300).
+// Fire Pillar: a longer flame, with which he can walk slowly.
+// Columns: 0 power, 1 longest time to fire, 2 ms between blows, 3 how fast he walks (0.1%), 4 percent. Fixed: 0 rest after
+// having fired for the longest time, 1 time to take it out.
+// The flames are pictures of his at the end of the barrel, and 22204 strikes whoever is in them.
 fn start(me) {
+    let fire = "subweapon/flamethrowerboost/fire_";
+    let at = this.barrel(me, "flamethrower");
     if me.stage == 0 {
-        me.play("etc", 19);
-        me.stop();
-        this.crusher_hit(me);
-        me.last(max(120, me.fixed(1)));
+        this.draw_gun(me, "flamethrowerboost", 19, "frontrapid1", max(120, me.fixed(1)));
+        return this.voice(me, "GN_FIRE", "FG_FIRE");
+    }
+    if me.stage == 1 {
+        me.disarm();
+        me.play("etc", 20);
+        this.heavy_gun(me, "flamethrowerboost", "frontrapid2", true);
+        let glow = this.off_his(me, "flamethrower");
+        this.dress(me, "subweapon/flamethrower/body_glow_" + this.own(me, "man", "woman"), 1, 0, 0);
+        this.dress(me, "subweapon/flamethrowerboost/weapon_glow", 1, glow[0], glow[1]);
+        me.effect(fire + "start", 1, at[0], -at[1]);
+        me.sound("FLAMETHROWER_FIRE");
+        me.sound("FLAMETHROWER_LOOP");
+        let rate = this.heavy_rate(me);
+        me.make(22204, at[0], 0, at[1], #{
+            power: me.info(0) * rate,
+            percent: me.info(4) * rate,
+            life: me.info(1),
+            gap: max(100, me.info(2)),
+            near: at[0] - 20,
+        });
+        let share = me.info(3) / 1000.0;
+        me.steer(143 * share, 114 * share);
+        this.burning = false;
+        me.last(me.info(1));
         return;
     }
-    me.disarm();
-    me.play("etc", 20);
-    let move_s = me.info(3) / 1000.0;
-    me.steer(143 * move_s, 114 * move_s);
-    let rate = this.heavy_rate(me);
-    let dur = min(me.info(1), 2800);
-    me.make(22204, 80, 0, 60, #{
-        power: me.info(0) * rate,
-        percent: me.info(4) * rate,
-        life: dur,
-        gap: max(120, me.info(2)),
-    });
-    me.last(dur);
+    this.put_out(me);
+    this.undress(me);
+    this.heavy_gun(me, "flamethrowerboost", "frontrapid2", true);
+    me.effect(fire + "end", 1, at[0], -at[1]);
+    me.last(max(150, me.fixed(0) * min(1.0, this.fired / me.info(1))));
 }
 
 fn tick(me) {
     if me.stage != 1 { return; }
-    for f in me.made(22204) { f.shift_to(me.x + 80 * me.ahead, me.y); }
-    if me.age > 450 && !me.holds("skill") {
-        for f in me.made(22204) { f.fade(0); }
-        me.done();
+    let at = this.barrel(me, "flamethrower");
+    for fire in me.made(22204) { fire.shift_to(me.x + at[0] * me.ahead, me.y); }
+    if !this.burning && me.age >= 350 {
+        this.burning = true;
+        let at = this.barrel(me, "flamethrower");
+        this.dress(me, "subweapon/flamethrowerboost/fire_loop", 1, at[0], -at[1]);
     }
+    if me.age > 450 && !me.holds("skill") { this.rest(me); }
+}
+
+fn put_out(me) { for fire in me.made(22204) { fire.fade(0); } }
+
+fn rest(me) {
+    this.fired = me.age;
+    me.enter(2);
 }
 
 fn over(me) {
-    if me.stage == 0 { me.enter(1); } else { me.done(); }
+    if me.stage == 0 { me.enter(1); } else if me.stage == 1 { this.rest(me); } else { me.done(); }
+}
+
+fn leave(me) {
+    this.put_out(me);
+    this.undress(me);
 }

@@ -20,7 +20,7 @@ Or double-click / run `test.bat` with any of the same arguments.
 | Mode | Command | What it verifies |
 | --- | --- | --- |
 | `audit` | `.\test.ps1 -Mode audit -Class all -Strict` | Compiles every `.rhai` skill and passive object script and audits coverage across all 6 classes (`--strict` fails if any active skill is missing). |
-| `skills` | `.\test.ps1 -Mode skills -Class mage` | Runs deterministic 60 Hz simulation rooms for every implemented skill, checking zero Rhai runtime errors, zero missing `.ani`/`.ptl` assets, audio tag lookup, hits/damage, buffs, summons, passive objects, movement, and cooldowns. Filter with `-Only 1,2,3`. |
+| `skills` | `.\test.ps1 -Mode skills -Class mage` | Runs deterministic 60 Hz simulation rooms for every implemented skill, checking zero Rhai runtime errors, zero missing `.ani`/`.ptl` assets, audio tag lookup, hits/damage, buffs, summons, passive objects, movement, and cooldowns. It warns of an active skill that does not begin, and of one that strikes nobody unless it is on the list of peaceful ones (`PEACEFUL` in `crates/dfo-tester/src/skills.rs`). Skills that need others, lying enemies or keys get them (`trial` there). Filter with `-Only 1,2,3`. |
 | `parity` | `.\test.ps1 -Mode parity` | Verifies 1:1 DFO V23 rules: all 6 classes load and land basic attacks, Slayer jump arc (~126 px), Backstep/Quick Rebound, Female Gunner fallback inheritance, Priest party buffs & healing, Mage summons & Chasers, Gunner Heavy Firearm Technique & RX-78 Land Runner. |
 | `dungeon` | `.\test.ps1 -Mode dungeon -Class all` | Starts a live `dfo-server` on localhost and runs headless TCP protocol clients through register, character creation, town entry, sheet sync, and movement snapshots for all 6 classes. |
 | `godot` | `.\test.ps1 -Mode godot -Class priest -Practise "1,4,5,13,69,70"` | Runs GDScript syntax validation (`re/check.gd`), starts `dfo-server`, launches Godot 4.7.2 with the real client + bot, and captures visual skill contact sheets. |
@@ -47,11 +47,17 @@ callers, and everything that is thrown.
 | `dfo-server`, `every_dungeon` | A bot goes through every dungeon, and through every room layout that is only for a quest, until the boss has fallen, with a sword that is ten times as sharp. `DUNGEONS=8,37` takes only those, `SEED=7` another way through them, `JOBS=3` that many at once. With `--nocapture` it says whom it met and who hit it |
 | `dfo-server`, `dungeon_rules` | Guards before the boss, tickets, Tokens, rooms and words for those on a quest, letters |
 | `dfo-server`, `quests` | Goals, rewards and what quests change |
+| `dfo-server`, `arena`, `guilds`, `enchanter`, `services`, `multiplayer` | Duel rooms, tournaments, guilds and their wars, enchanting, shops and mail, several players at once |
 | `dfo-sim`, `rooms` | From every door of every room one gets to all others, whoever walks straight at a door touches it, and nobody is caught between trees |
 | `dfo-sim`, `ways` | Every eighth room with its own monsters: none walks on the spot. `EVERY=1` takes all rooms, which lasts some minutes |
 | `dfo-sim`, `traps` | Traps, generators, barriers and everything else in the rooms that does something |
 
 `dfo-tester quests` looks at every quest: whether its place, its prey and its things exist and what it waits for.
+
+## Skills in the real client
+
+`bash re/practise.sh OUT_FOLDER CLASS 46,64 hsword` seeds a character with everything learned and photographs the skills; see
+the end of [SKILLS.md](SKILLS.md). Several can run at once with different `PORT=`s.
 
 ## Monsters
 
@@ -73,6 +79,7 @@ callers, and everything that is thrown.
 The client's `--bot` plays alone and takes pictures into `--shots FOLDER`. What else it can try: `--windows 1`,
 `--ui-check 1`, `--shop 1`, `--quest 1`, `--services 1`, `--maker 1`, `--mail 1`, `--trade host` or `guest`, `--duel host`
 or `guest`, `--guild 1`, `--pet 1`, `--fighters DUNGEON`, `--typing ...`, `--practise 86,60`, `--hell X,Y,GATE_X,GATE_Y`,
+`--arena 1` (duel rooms and sparring partners), `--enchant 1`, `--fall 1` (is beaten and uses a Token),
 `--tutorial 1`, `--avatars N`, `--forge reinforce`, `dismantle` or `safe`, `--sprint 1`, `--stand SECONDS` (does nothing, one
 picture every half second) and with it `--throw N` (uses the first N places of the bag in turn); `--look N` goes from room to room of dungeons 9001 and on, which `re/look.py`
 makes; `--speeches 1` shows what people say to those on a quest.

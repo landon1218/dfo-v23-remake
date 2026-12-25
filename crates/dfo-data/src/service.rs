@@ -2,7 +2,7 @@
 //! Scripts say it for some. The original keeps the others in code, by their number, and only their
 //! descriptions say what they do; those are written out here.
 
-use crate::{Content, Effect, Element, Powers, Stats, powers::plain_numbers, stackable::counted, tag_name};
+use crate::{Content, Effect, Element, Powers, Stats, enchant, powers::plain_numbers, stackable::counted, tag_name};
 use anyhow::{Context, Result};
 use dfo_formats::{Script, Token};
 
@@ -103,12 +103,19 @@ pub enum Service {
     Compose,
     /// Goes into clothing with a socket of one of these letters.
     Emblem { sockets: Vec<char>, stats: Stats, levels: Vec<(String, u16, i32)> },
+    /// Puts what a monster card holds into gear: what it takes, that card among it, and the level an Enchanter needs.
+    Enchant { card: i32, needs: Vec<(i32, u32)>, level: u8 },
+    /// A monster card: for gear of which slots, and what it gives to it.
+    Card { slots: Vec<String>, stats: Stats, element: Element },
 }
 
 impl Service {
     /// Whether one has to choose something to use it on.
     pub fn wants_target(&self) -> bool {
-        matches!(self, Self::Reseal | Self::Reroll | Self::Amplify { .. } | Self::Purify | Self::Emblem { .. })
+        matches!(
+            self,
+            Self::Reseal | Self::Reroll | Self::Amplify { .. } | Self::Purify | Self::Emblem { .. } | Self::Enchant { .. }
+        )
     }
 
     pub(crate) fn read(content: &Content, index: i32, s: &Script) -> Option<Self> {
@@ -118,7 +125,17 @@ impl Service {
             tokens.iter().filter_map(Token::as_i64).collect()
         };
         match kind.as_str() {
+            "recipe" if enchant::is_scroll(s) => return scroll(&numbers()),
             "recipe" => return recipe(&numbers()),
+            // Only monster cards have a kind of their own among these.
+            "material" if s.i64("sub type") == Some(1) && s.block("enchant").is_some() => {
+                let gives = Script::of(s.block("enchant")?);
+                return Some(Self::Card {
+                    slots: enchant::slots(s.block("string data").unwrap_or_default()),
+                    stats: plain_numbers(&gives).0,
+                    element: Element::of(&gives),
+                });
+            }
             "legacy" | "upgradable legacy" => {
                 let mut n = numbers();
                 // The first one, written without a count, is what comes out most often there.
@@ -190,6 +207,16 @@ fn recipe(n: &[i64]) -> Option<Service> {
     let made = n.get(1 + count * 2 + 1..)?;
     let pair = |p: &[i64]| (p[0] as i32, p[1].max(0) as u32);
     Some(Service::Craft { needs: needs.chunks_exact(2).map(pair).collect(), makes: made.get(..2).map(pair)? })
+}
+
+/// The same with nothing that comes out. Behind it stands the skill it takes, and its level.
+fn scroll(n: &[i64]) -> Option<Service> {
+    let count = usize::try_from(*n.first()?).ok()?;
+    let needs = n.get(1..1 + count * 2)?.chunks_exact(2).map(|p| (p[0] as i32, p[1].max(0) as u32));
+    let needs: Vec<(i32, u32)> = needs.collect();
+    let skills = n.get(1 + count * 2 + 2..).unwrap_or_default().chunks_exact(2);
+    let level = skills.clone().find(|s| s[0] == i64::from(enchant::ENCHANTING)).map_or(1, |s| s[1].clamp(1, 99) as u8);
+    Some(Service::Enchant { card: needs.first()?.0, needs, level })
 }
 
 /// `[booster info]` has one block for each thing that comes out, named after its kind.

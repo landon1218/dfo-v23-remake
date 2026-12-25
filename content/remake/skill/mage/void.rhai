@@ -6,6 +6,8 @@ fn start(me) {
         me.sound("R_WZ_VOID_READY");
         return;
     }
+    me.sound("R_WZ_VOID");
+    me.sound("VOID");
     this.eb_mark(me, 2);
     this.cool_spell(me, "void");
     me.make(23012, 38, 0, 62, #{

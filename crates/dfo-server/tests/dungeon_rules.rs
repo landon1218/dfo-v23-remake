@@ -200,3 +200,57 @@ fn letters_come_with_a_level() {
     assert_eq!((bot.sheet.level, bot.mail.len(), bot.mail[0].gold), (34, 1, 100));
     assert!(bot.mail[0].from.contains("Ophelia") && !bot.mail[0].text.is_empty());
 }
+
+/// Whoever is beaten has ten seconds for a Token. After that, with nobody left to go on, they are back in town.
+#[test]
+fn whoever_stays_down_is_brought_back_to_town() {
+    let content = vec![root().join("content")];
+    let mut bot = visitor_at((0, SWORD), content, 1, "", "", 3, 1);
+    bot.stays_down = true;
+    bot.enter_at(1, 3);
+    let hurry = |b: &Bot| b.fight(&[]);
+    let down = |b: &Bot| b.me().is_some_and(|me| me.state == State::Dead) && b.down.is_some();
+    bot.until("be beaten", 240, down, |b| if b.known.len() > 1 { nothing(b) } else { hurry(b) });
+    assert_eq!(bot.down, Some(Down { ms: 10_000, used: 0, most: None }));
+    let tokens = bot.sheet.tokens;
+
+    // In time one gets up again, and the count begins anew with the next fall.
+    bot.send(ToServer::Revive);
+    bot.until("get up", 5, |b| b.me().is_some_and(|me| me.state != State::Dead), nothing);
+    bot.until("have paid", 5, |b| b.sheet.tokens == tokens - 1, nothing);
+    bot.down = None;
+    bot.until("be beaten again", 240, down, nothing);
+    assert_eq!(bot.down.map(|d| d.used), Some(1));
+    let fell = bot.wire.seconds();
+    bot.until("be back in town", 15, |b| matches!(b.place.as_ref().map(|p| &p.kind), Some(PlaceKind::Town { .. })), nothing);
+    let waited = bot.wire.seconds() - fell;
+    assert!((9.5..11.5).contains(&waited), "{waited} s");
+    bot.until("feel it", 5, |b| b.sheet.weak.0 > 0.0, nothing);
+}
+
+/// Some quests cannot be given up inside of a dungeon.
+#[test]
+fn some_quests_have_to_be_seen_through() {
+    let content = Content::open(client(), vec![root().join("content")]).unwrap();
+    let list = content.list("quest/quest.usa.lst").unwrap();
+    let load = |(n, path): (&i32, &String)| Some((*n, Quest::load(&content, path).ok()?));
+    let kept: Vec<(i32, Quest)> = list.iter().filter_map(load).filter(|(_, q)| !q.can_give_up).collect();
+    let alone: Vec<i32> = kept.iter().filter(|(_, q)| q.alone).map(|(n, _)| *n).collect();
+    println!("{} cannot be given up, {alone:?} count only alone", kept.len());
+    assert!(kept.len() == 12 && alone.len() == 6, "{} and {alone:?}", kept.len());
+    let all = gates(&content);
+    let (n, dungeon) = kept.iter().find_map(|(n, q)| match &q.goal {
+        Goal::Clear { dungeon: Some(d), .. } if all.contains_key(d) => Some((*n, *d)),
+        _ => None,
+    }).unwrap();
+    let mut bot = visitor(dungeon, "", &format!(r#""{n}":[0]"#), 0, 1);
+    bot.enter_at(dungeon, 0);
+    let no = bot.told_no(ToServer::AbandonQuest { quest: n });
+    assert!(no.contains("inside of a dungeon"), "{no}");
+    let mut bot = visitor(dungeon, "", &format!(r#""{n}":[1]"#), 0, 1);
+    let no = bot.told_no(ToServer::AbandonQuest { quest: n });
+    assert!(no.contains("once it is done"), "{no}");
+    let mut bot = visitor(dungeon, "", &format!(r#""{n}":[0]"#), 0, 1);
+    bot.send(ToServer::AbandonQuest { quest: n });
+    bot.until("be rid of it", 5, |b| b.quest(n).is_none(), nothing);
+}

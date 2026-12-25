@@ -12,5 +12,11 @@ fn start(me) {
     this.voice(me, "GN_HEAD_SHOT_01", "FG_HSHOT_01");
 }
 
-fn tick(me) { this.one_shot_tick(me); }
+fn tick(me) {
+    if this.one_shot_tick(me) {
+        let low = this.low == true;
+        let way = if low { "low" } else { "level" };
+        me.scene(if low { "headshotdown" } else { "headshotup" }, me.gun(way + " ahead"), 0, me.gun(way + " up"));
+    }
+}
 fn over(me) { this.one_shot_over(me); }

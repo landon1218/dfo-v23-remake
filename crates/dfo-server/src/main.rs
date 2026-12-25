@@ -15,6 +15,40 @@ fn lan_ip() -> Option<String> {
     Some(sock.local_addr().ok()?.ip().to_string())
 }
 
+/// Ctrl+C, closing the window and turning the computer off end the game properly, so that everyone is saved.
+#[cfg(windows)]
+mod ending {
+    use std::sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    static STOP: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+    const CTRL_CLOSE: u32 = 2;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
+    }
+
+    unsafe extern "system" fn asked(kind: u32) -> i32 {
+        if let Some(stop) = STOP.get() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        // Windows ends the program as soon as this returns, except for Ctrl+C: leave time to save.
+        if kind >= CTRL_CLOSE {
+            std::thread::sleep(std::time::Duration::from_secs(4));
+        }
+        1
+    }
+
+    pub fn on_request(stop: Arc<AtomicBool>) {
+        if STOP.set(stop).is_ok() && unsafe { SetConsoleCtrlHandler(Some(asked), 1) } == 0 {
+            eprintln!("Ctrl+C will not save: {}", std::io::Error::last_os_error());
+        }
+    }
+}
+
 fn main() -> Result<()> {
     let mut config = Config {
         address: format!("0.0.0.0:{}", dfo_protocol::PORT),
@@ -44,6 +78,8 @@ fn main() -> Result<()> {
     }
     let db_path = config.database.display().to_string();
     let server = dfo_server::start(config)?;
+    #[cfg(windows)]
+    ending::on_request(server.stopper());
     println!("==========================================");
     println!("  DFO V23 Remake Standalone Server");
     println!("==========================================");
@@ -58,5 +94,6 @@ fn main() -> Result<()> {
     println!("  Press Ctrl+C to stop (saves all players).");
     println!("------------------------------------------");
     server.wait();
+    println!("Everyone is saved. The server has stopped.");
     Ok(())
 }

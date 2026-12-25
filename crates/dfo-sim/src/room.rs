@@ -13,8 +13,8 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use dfo_data::{
-    AttackInfo, CELL, Clause, Content, DamageType, Direction, Effect, Element, End, Equality, Happening, HitKind, Map, Moment, Object, Pass,
-    Reaction, Strike, TILE_COLUMNS, Tile, Wear, WeaponHit,
+    AttackInfo, Box3, CELL, Clause, Content, DamageType, Direction, Effect, Element, End, Equality, Happening, HitKind,
+    Map, Moment, Object, Pass, Reaction, Strike, TILE_COLUMNS, Tile, WeaponHit, Wear,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -265,6 +265,45 @@ pub enum Show {
     },
     /// Take one off, or without a name all that do not stay.
     Detach(String),
+    /// Specks that come out of it wherever it goes, for good or until this says stop.
+    Pour {
+        file: String,
+        at: [f32; 3],
+        on: bool,
+    },
+    /// A picture that flies from a place to whoever shows it, with others (numbered from 1) behind it.
+    Dart {
+        file: String,
+        tail: String,
+        from: [f32; 3],
+        /// How high above the feet it arrives.
+        up: f32,
+        ms: f32,
+        /// How far it swings out of the straight way.
+        bow: f32,
+    },
+    /// A picture that goes round it until it is taken off again.
+    Orbit {
+        file: String,
+        /// Where on the circle it begins, from 0 to 1.
+        part: f32,
+        radius: f32,
+        up: f32,
+        /// How long one round takes.
+        ms: f32,
+    },
+    /// It gets dark around everyone, in percent, or light again with 0.
+    Dark(f32),
+    /// Pictures (numbered from 1) that follow it at this distance in ms until it is gone.
+    Trail {
+        file: String,
+        gap: f32,
+    },
+    /// It takes another form, or leaves it again; see [`dfo_data::Form`].
+    Form {
+        name: String,
+        on: bool,
+    },
 }
 
 /// What a hit leaves to be seen.
@@ -528,6 +567,8 @@ impl Room {
             actor.cast = Some(Cast { data, ..Cast::new(program, learned) });
         }
         let id = actor.id;
+        // Whoever comes from another room still wears what it wore there.
+        self.events.extend(actor.wears.iter().map(|show| Event::Show { by: id, show: show.clone() }));
         self.actors.insert(id, actor);
         self.apply_passives(id);
     }
@@ -598,7 +639,8 @@ impl Room {
 
     /// Monsters that still have to be beaten.
     pub fn enemies_left(&self, team: u8) -> usize {
-        let coming = self.arrivals.iter().filter(|a| a.sort != Sort::Object && a.team != team && a.team != NO_SIDE).count();
+        let coming =
+            self.arrivals.iter().filter(|a| a.sort != Sort::Object && a.team != team && a.team != NO_SIDE).count();
         let foe = |a: &&Actor| a.by_computer() && a.team != team && a.team != NO_SIDE && a.alive();
         let here = self.actors.values().filter(foe).count();
         here + coming
@@ -784,6 +826,7 @@ impl Room {
             for t in habits.throws.iter().filter(|t| t.attack == usize::from(n) && reached(t.frame)) {
                 let pos = [a.pos[0] + t.pos[0] * a.forward(), a.pos[1] + t.pos[1], a.pos[2] + t.pos[2]];
                 let arrival = Arrival {
+                    skill_level: 0.0,
                     given: None,
                     ms: 0.0,
                     sort: Sort::Object,
@@ -832,7 +875,13 @@ impl Room {
         let mut hits = Vec::new();
         for a in self.actors.values().filter(|a| a.freeze_ms <= 0.0 && !a.gone && !a.harmless) {
             let Some(swing) = &a.swing else { continue };
-            let boxes: Vec<_> = a.clip_frame().into_iter().flat_map(|f| &f.hits).map(|b| a.place(b)).collect();
+            let cut = |b: &Box3| {
+                let wide = swing.reach.map_or(b.size[0], |far| b.size[0].min(far / a.scale - b.pos[0]));
+                Box3 { size: [wide, b.size[1], b.size[2]], ..*b }
+            };
+            let frame = swing.boxes.as_ref().map_or_else(|| a.clip_frame(), |c| c.frames.get(a.frame));
+            let boxes = frame.into_iter().flat_map(|f| &f.hits).map(cut);
+            let boxes: Vec<_> = boxes.filter(|b| b.size[0] > 0.0).map(|b| a.place(&b)).collect();
             if boxes.is_empty() {
                 continue;
             }
@@ -873,7 +922,8 @@ impl Room {
     fn barrier_against(&self, by: Id, to: Id) -> Option<Id> {
         let (from, target) = (self.actors.get(&by)?, self.actors.get(&to)?);
         let inside = |b: &Actor, p: [f32; 3]| {
-            b.barrier.is_some_and(|[wide, _]| (p[0] - b.pos[0]).hypot((p[1] - b.pos[1]) / crate::words::FLAT) <= wide / 2.0)
+            b.barrier
+                .is_some_and(|[wide, _]| (p[0] - b.pos[0]).hypot((p[1] - b.pos[1]) / crate::words::FLAT) <= wide / 2.0)
         };
         let up = |b: &&Actor| b.team == target.team && !b.gone && b.barrier.is_some_and(|[_, hp]| hp > 0.0);
         self.actors.values().filter(up).find(|b| inside(b, target.pos) && !inside(b, from.pos)).map(|b| b.id)
@@ -934,8 +984,16 @@ impl Room {
         }
         let info = &info;
         let Damage { mut amount, critical } = damage(info, swing.boost, &attacker.stats, &target.stats, &mut self.rng);
+        let harder = swing.hardness(&target.body.categories);
+        if harder != 1.0 {
+            amount = (amount * harder).floor();
+        }
         if let Some(role) = self.actors.get(&owner).and_then(|o| o.body.role.as_ref()).filter(|_| amount > 0.0) {
             amount = (amount * role.who.damage).max(1.0).floor();
+        }
+        if let Some([.., most, least]) = self.actors.get(&owner).and_then(|o| o.comfort).filter(|_| amount > 0.0) {
+            let more = least + (most - least) * self.rng.below(101) as f32 * 0.01;
+            amount = (amount * (1.0 + more * 0.01)).floor();
         }
         if let Some(equality) = self.equality.as_ref().filter(|_| target.sort() == Sort::Player && amount > 0.0) {
             let health = target.hp / target.stats.hp_max.max(1.0) * 100.0;
@@ -1092,6 +1150,15 @@ impl Room {
         }
     }
 
+    /// A plain blow of so much, whatever lies between the two, and how it throws its target. For tests and tools.
+    pub fn blow(&mut self, by: Id, to: Id, amount: f32, throws: Option<[f32; 2]>) {
+        self.tell_of_hit(by, by, to, amount);
+        self.drain(to, amount, Some(by));
+        if let (Some([push, lift]), Some(a)) = (throws, self.actors.get_mut(&to).filter(|a| a.alive())) {
+            a.throw(push, lift);
+        }
+    }
+
     pub(crate) fn kill(&mut self, id: Id, by: Option<Id>) {
         let Some(a) = self.actors.get_mut(&id).filter(|a| a.alive()) else { return };
         match a.sort() {
@@ -1103,7 +1170,9 @@ impl Room {
             _ => {
                 a.die();
                 if a.by_computer() {
-                    a.life_ms = Some(CORPSE_MS.max(a.clip().duration_ms() + 500.0));
+                    // The way fighters lie has no end of its own that one could wait for.
+                    let last = if a.motion == Motion::Last { a.clip().duration_ms() + 500.0 } else { 0.0 };
+                    a.life_ms = Some(CORPSE_MS.max(last));
                 }
                 self.events.push(Event::Died { id, by: by.unwrap_or(id) });
                 self.speak_last(id, dfo_data::Cue::Die);
@@ -1151,7 +1220,10 @@ impl Room {
     }
 
     fn is_fairy(&self, id: Id) -> bool {
-        let object = self.actors.get(&id).filter(|a| a.sort() == Sort::Object && a.body.object.as_ref().is_some_and(|o| o.wear.is_some()));
+        let object = self
+            .actors
+            .get(&id)
+            .filter(|a| a.sort() == Sort::Object && a.body.object.as_ref().is_some_and(|o| o.wear.is_some()));
         object.is_some_and(|a| FAIRIES.contains(&a.body.index))
     }
 
@@ -1250,6 +1322,7 @@ impl Room {
             let Some(a) = self.actors.get_mut(&id) else { return };
             for &index in &object.becomes {
                 self.arrivals.push(Arrival {
+                    skill_level: 0.0,
                     given: None,
                     ms: 0.0,
                     sort: Sort::Object,

@@ -11,7 +11,7 @@ use crate::{
 use anyhow::{Context, Result};
 use dfo_data::{
     Action, Ani, AttackInfo, Box3, Character, Clause, Command, Content, DamageType, Deed, Difficulty, Element, EquipLayer,
-    Equipment, Happening, Leap, List, Looks, Minds, Monster, Object, Particle, Powers, Skill, TARGETING, Tables, Throw, Voices,
+    Equipment, Form, Happening, Leap, List, Looks, Minds, Monster, Object, Particle, Powers, Skill, TARGETING, Tables, Throw, Voices,
     WeaponHit, normalize_job,
 };
 use dfo_formats::{Script, Token};
@@ -87,6 +87,20 @@ const NAMED: [(Motion, &str); 15] = [
     (Motion::SimpleMove, "simple move"),
 ];
 
+/// A motion by the name that forms call it: one of the named, or `attack 0`, `etc 9` and so on.
+pub fn motion_named(name: &str) -> Option<Motion> {
+    if let Some((motion, _)) = NAMED.iter().chain(&THROWS).chain(&[(Motion::Rest, "rest")]).find(|(_, n)| *n == name) {
+        return Some(*motion);
+    }
+    let (kind, n) = name.rsplit_once(' ')?;
+    let n = n.parse().ok()?;
+    match kind {
+        "attack" => Some(Motion::Attack(n)),
+        "etc" => Some(Motion::Etc(n)),
+        _ => None,
+    }
+}
+
 const THROWS: [(Motion, &str); 8] = [
     (Motion::Throw(0), "throw 1-1"),
     (Motion::Throw(1), "throw 1-2"),
@@ -156,6 +170,11 @@ pub fn extra_scripts(content: &Content, scripts: &Scripts) -> Vec<(String, Arc<A
     found
 }
 
+/// How far a fist reaches beyond the box one can be hit in, and to each side; and how near to its furthest it strikes.
+const FIST: f32 = 10.0;
+const FIST_DEPTH: f32 = 12.0;
+const NEARLY: f32 = 4.0;
+
 /// Frames this long are "hold until something happens".
 const HOLD_MS: u32 = 10_000;
 
@@ -182,6 +201,27 @@ impl Clip {
             armor: f.damage_type,
         });
         Self { frames: frames.collect(), looped: ani.looped }
+    }
+
+    /// The boxes of a blow are in the weapon's animation for some classes. Without one, whatever of the body reaches
+    /// furthest ahead strikes: the fist, or the foot. Ours: the original has no boxes for that.
+    fn strike_with_bare_hands(&mut self) {
+        let reach = |b: &Box3| b.pos[0] + b.size[0];
+        let ahead = |f: &ClipFrame| f.body.iter().map(reach).fold(0.0, f32::max);
+        let furthest = self.frames.iter().map(ahead).fold(0.0, f32::max);
+        if furthest <= 0.0 || self.frames.iter().any(|f| !f.hits.is_empty()) {
+            return;
+        }
+        for frame in &mut self.frames {
+            let Some(limb) = frame.body.iter().max_by(|a, b| reach(a).total_cmp(&reach(b))) else { continue };
+            if reach(limb) >= furthest - NEARLY {
+                let hit = Box3 {
+                    pos: [0.0, -FIST_DEPTH, limb.pos[2]],
+                    size: [reach(limb) + FIST, 2.0 * FIST_DEPTH, limb.size[2]],
+                };
+                frame.hits.push(hit);
+            }
+        }
     }
 
     pub fn duration_ms(&self) -> f32 {
@@ -251,11 +291,15 @@ pub struct Body {
     pub etc_attacks: Vec<Option<Arc<AttackInfo>>>,
     /// A monster's or object's `[int data]`, for its program, and the levels its kind can have.
     pub numbers: Vec<i32>,
+    /// Percent more of each of a monster's values (as in the tables of strength) per level of the skill that calls it.
+    pub skill_rise: [f32; 10],
     pub levels: [u32; 2],
     /// The files of a monster's or object's `[etc motion]`, which programs also put upon somebody.
     pub pictures: Vec<Option<String>>,
     /// The kind of weapon in hand, as its class counts them.
     pub weapon: Option<u32>,
+    /// Its file.
+    pub weapon_file: Option<String>,
     /// What an object does, if that was code.
     pub program: Option<Arc<Program>>,
     pub weapon_hit: Option<WeaponHit>,
@@ -288,9 +332,6 @@ pub struct Body {
 
 #[derive(Debug, Clone, Default)]
 pub struct Habits {
-    pub sight: f32,
-    /// 0 to 100: how readily it goes for a target.
-    pub warlike: f32,
     pub attack_delay_ms: f32,
     /// Attacks that can actually hit, for monsters that choose by weight.
     pub attacks: Vec<Choice>,
@@ -360,10 +401,63 @@ pub struct Library {
     minds: Cache<(i32, usize), Minds>,
     particles: Cache<String, Particle>,
     skills: Cache<String, Skill>,
+    shapes: Cache<String, Shape>,
     strikes: Cache<String, AttackInfo>,
+    clips: Cache<String, Clip>,
     pub programs: Programs,
     /// Numbers that the skills' code looks up by name.
     pub tuned: HashMap<String, f32>,
+}
+
+/// A form a fighter can take, with the files it needs.
+#[derive(Debug, Default)]
+pub struct Shape {
+    pub name: String,
+    pub form: Form,
+    clips: HashMap<Motion, Clip>,
+}
+
+impl Shape {
+    /// What becomes of a body in this form.
+    pub(crate) fn put_on(&self, body: &Body) -> Body {
+        let mut clips = body.clips.clone();
+        if self.form.whole
+            && let Some(still) = self.clips.get(&Motion::Waiting)
+        {
+            clips.values_mut().for_each(|c| c.clone_from(still));
+        }
+        clips.extend(self.clips.iter().map(|(m, c)| (*m, c.clone())));
+        for (motion, own) in &self.form.motions {
+            let (Some(motion), Some(own)) = (motion_named(motion), motion_named(own)) else { continue };
+            let Some(mut clip) = body.clips.get(&own).cloned() else { continue };
+            if body.weapon.is_none() {
+                clip.strike_with_bare_hands();
+            }
+            clips.insert(motion, clip);
+        }
+        let shaped = Body::with_clips(clips);
+        let mut attacks = body.attacks.clone();
+        for (motion, n) in &self.form.attacks {
+            let info = body.etc_attacks.get(*n).cloned().flatten();
+            attacks.extend(motion_named(motion).zip(info));
+        }
+        let chain = &self.form.combo_frames;
+        Body {
+            clips: shaped.clips,
+            jump_frames: shaped.jump_frames,
+            down_frames: shaped.down_frames,
+            attacks,
+            dash_miss: body.dash_miss.filter(|_| !self.form.sure_footed),
+            combo_frames: if chain.is_empty() { body.combo_frames.clone() } else { chain.clone() },
+            ..body.clone()
+        }
+    }
+
+    /// Whether this skill can be used in it. Buffs always can.
+    pub(crate) fn allows(&self, skill: &str, command: &[String]) -> bool {
+        let list = &self.form.skills;
+        list.is_empty() || list.iter().any(|s| s == skill) || command.iter().any(|c| c.contains("BUFF"))
+    }
 }
 
 impl Library {
@@ -384,7 +478,9 @@ impl Library {
             minds: Cache::default(),
             particles: Cache::default(),
             skills: Cache::default(),
+            shapes: Cache::default(),
             strikes: Cache::default(),
+            clips: Cache::default(),
             programs: Programs::default(),
             tuned: tuned(&content),
             content,
@@ -423,12 +519,27 @@ impl Library {
         cached(&self.particles, file.to_owned(), || Particle::load(&self.content, file))
     }
 
+    pub fn shape(&self, name: &str) -> Result<Arc<Shape>> {
+        cached(&self.shapes, name.to_owned(), || {
+            let form = Form::load(&self.content, name)?;
+            let files = form.motions.iter().filter(|(_, file)| motion_named(file).is_none());
+            let files = files.filter_map(|(motion, file)| Some((motion_named(motion)?, file.as_str())));
+            Ok(Shape { name: name.to_owned(), clips: self.clips(files, &[])?, form })
+        })
+    }
+
     pub fn skill(&self, file: &str) -> Result<Arc<Skill>> {
         cached(&self.skills, file.to_owned(), || Skill::load(&self.content, file))
     }
 
     pub fn attack_info(&self, file: &str) -> Option<Arc<AttackInfo>> {
         cached(&self.strikes, file.to_lowercase(), || AttackInfo::load(&self.content, &file.to_lowercase())).ok()
+    }
+
+    /// An animation on its own, for its boxes. `file` goes without its ending.
+    pub(crate) fn clip(&self, file: &str) -> Option<Arc<Clip>> {
+        let file = format!("{}.ani", file.to_lowercase());
+        cached(&self.clips, file.clone(), || Ok(Clip::new(&Ani::load(&self.content, &file)?))).ok()
     }
 
     /// Add the scripts, and what they can switch to.
@@ -486,7 +597,11 @@ impl Library {
         let c = Character::load(&self.content, file)?;
         let layers: Vec<_> =
             worn.iter().flat_map(|e| e.layers_for(&c.job).map(|l| (l.clone(), e.slot == "weapon"))).collect();
-        let clips = self.clips(motion_files(&c.motions, &c.attack_motions, &c.etc_motions), &layers)?;
+        let mut clips = self.clips(motion_files(&c.motions, &c.attack_motions, &c.etc_motions), &layers)?;
+        if !worn.iter().any(|e| e.slot == "weapon") {
+            let blows = clips.iter_mut().filter(|(m, _)| matches!(m, Motion::Attack(_) | Motion::DashAttack | Motion::JumpAttack));
+            blows.for_each(|(_, clip)| clip.strike_with_bare_hands());
+        }
 
         let mut attacks = HashMap::new();
         let mut add = |motion, file: &Option<String>| attacks.extend(self.attack(file).map(|a| (motion, a)));
@@ -549,6 +664,7 @@ impl Library {
         Ok(Body {
             etc_attacks: c.etc_attacks.iter().map(|f| self.attack(f)).collect(),
             weapon: weapon.map(|w| w.sub_type),
+            weapon_file: weapon.map(|w| w.file.clone()),
             gear: Arc::new(powers),
             element: weapon.map(|w| w.element).unwrap_or_default(),
             armor: worn.iter().filter_map(armor_of).collect(),
@@ -686,8 +802,6 @@ impl Library {
         let minds =
             files.map(|files| cached(&self.minds, (index, difficulty), || files.load(&self.content))).transpose()?;
         let habits = Habits {
-            sight: (m.sight + hard.add_sight) as f32,
-            warlike: (m.intelligence.map_or(m.warlike, |i| i[0].into()) + hard.add_warlike) as f32,
             attack_delay_ms: m.attack_delay as f32,
             attacks: usable.collect(),
             superarmor_on_attack: m.superarmor_on_attack,
@@ -716,6 +830,7 @@ impl Library {
             attacks,
             etc_attacks: m.etc_attacks.iter().map(|f| self.attack(f)).collect(),
             numbers: m.numbers.clone(),
+            skill_rise: m.skill_rise,
             pictures: m.etc_motions.clone(),
             levels: m.level,
             stats: self.monster_stats(&m, level, hard),
@@ -734,7 +849,7 @@ impl Library {
     }
 
     fn monster_stats(&self, m: &Monster, level: u32, hard: &Difficulty) -> Stats {
-        let base = self.tables.monster(level);
+        let base = self.tables.strength(m.ability_table, level);
         // `[ability category]` lists percentages of, or additions to, the level's own value.
         let ability = |stat: &str, value: f64| -> f32 {
             m.abilities.iter().filter(|(name, ..)| name == stat).fold(value, |v, (_, op, n)| match op {
@@ -767,6 +882,8 @@ impl Library {
             attack_speed: (own("attack speed", 1000.0) * hard.rate_attack_speed) as f32,
             cast_speed: own("cast speed", 1000.0) as f32,
             hit_recovery: (own("hit recovery", 0.0) + hard.add_hit_recovery) as f32,
+            sight: (m.sight + hard.add_sight) as f32,
+            warlike: (m.intelligence.map_or(m.warlike, |i| i[0].into()) + hard.add_warlike) as f32,
             jump_power: own("jump power", 0.0) as f32,
             weight: own("weight", 60_000.0) as f32,
             hit_rate: own("stuck", 0.0) as f32 * -10.0,

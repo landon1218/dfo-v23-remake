@@ -5,13 +5,14 @@ fn start(me) {
     switch me.stage {
         0 => {
             this.spell(me, 0);
-            me.sound("FT_ROPLING");
+            me.sound("FT_NET");
         }
         1 => {
             this.spell(me, 400);
             me.make(21015, 40, 0, 50, #{
                 power: me.info(2), size: me.info(3), hold: [me.info(0) / 10, me.info(1), me.info(4)],
             });
+            me.effect("throwwebshoot", 1);
             me.sound("NET_OUT");
         }
         _ => {
@@ -35,7 +36,7 @@ fn tick(me) {
     }
     if me.frame > 4 && !this.pulled {
         this.pulled = true;
-        me.sound("FT_NET_PUL");
+        me.sound("FT_NET_PULL");
         me.sound("NET_IN");
     }
 }

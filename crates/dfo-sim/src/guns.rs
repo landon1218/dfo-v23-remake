@@ -367,6 +367,7 @@ impl Room {
             _ => shot.bend,
         };
         let bullet = Arrival {
+            skill_level: 0.0,
             given: loaded.given,
             ms: loaded.after_ms,
             sort: Sort::Object,

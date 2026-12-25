@@ -1,30 +1,21 @@
-// Shururu doll (23017): taunts enemies and lowers their magic defense; explodes into 23038/23039 if Jackyl is learned.
+// Shururu on its way (23017): as a clown, or as the pumpkin that Jackyl makes of it (`[etc motion]` 0-1, 2-3, 4-5 for a
+// failure, a success and a great one). Then the monster takes its place.
 fn start(me) {
-    me.last(this.life);
-    if this.jackyl == true { me.move_at(45, 0, 0); }
-    this.blown = false;
-}
-
-fn explode(me) {
-    if this.blown || this.jackyl != true { return; }
-    this.blown = true;
-    let great = me.chance(30);
-    me.make(if great { 23038 } else { 23039 }, 0, 0, 10, #{
-        power: if great { this.blast_great } else { this.blast_ok },
-        size: if great { this.blast_size } else { 100 },
-    });
-    me.done();
-}
-
-fn tick(me) {
-    if me.recall("detonate") > 0 { return this.explode(me); }
-    if !me.every(300) { return; }
-    for foe in me.foes_round(this.radius) {
-        me.provoke(foe, 1000);
-        foe.boost("shururu", 500, #{ equipment_magical_defense: -this.mdef_down });
+    if this.roll >= 0 {
+        me.play("etc", this.roll * 2);
+        me.effect(this.roll * 2 + 1, 1);
     }
+    me.sound("SHU_APPEAR");
 }
 
 fn over(me) {
-    if this.jackyl == true { this.explode(me); } else { me.done(); }
+    let m = me.master;
+    if m == () || m == me { return me.done(); }
+    // The doll looks these up.
+    m.remember("doll life", this.life);
+    m.remember("doll wide", this.wide);
+    m.remember("doll less", this.less);
+    m.remember("doll roll", this.roll);
+    m.summon(60010, this.lv, (me.x - m.x) * m.ahead, me.y - m.y, 0);
+    me.done();
 }

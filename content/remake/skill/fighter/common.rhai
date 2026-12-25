@@ -146,6 +146,7 @@ fn lunge(me, speed, brake, ahead, ahead_brake) {
 
 // What the shockwaves of grabs show, by kind: Suplex, Spiral, Air Steiner and Fling. Size is in percent.
 fn splash(me, kind) {
+    if me.level_of("suplexsubpowerup") > 0 { for i in 1..=2 { me.effect("passiveobject/character/fighter/animation/suplexsubpowerup" + i, if i == 1 { 3 } else { -1 }); } }
     let size = if this.size == () { 100.0 } else { this.size };
     switch kind {
         0 => me.effect("character/fighter/effect/animation/suplexdust", 1, 0, 0, size / 100),
@@ -189,7 +190,7 @@ fn tend_images(me, kind, ms, bursts) {
             image.scene("monster/fighter/animation/" + name, 0, 0, 0);
             if touched {
                 me.make(46004, image.x - me.x, image.y - me.y, 50, #{ power: me.info(0), size: me.fixed(0) });
-                me.sound("ILLUSION_BOMB");
+                me.sound("ENERGY_EXPLOTION");
             }
             image.fade(0);
         }

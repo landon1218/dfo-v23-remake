@@ -40,6 +40,8 @@ pub enum Choice {
 
 #[derive(Debug, Clone, Default)]
 pub struct Equipment {
+    /// Where it is written.
+    pub file: String,
     pub name: String,
     pub grade: u32,
     pub rarity: u32,
@@ -79,6 +81,10 @@ pub struct Equipment {
     /// What the class's own code makes of them, such as how a gun shoots.
     pub int_data: Vec<i64>,
     pub string_data: Vec<String>,
+    /// How long one waits after taking a weapon in hand before one can take another, in ms.
+    pub cooldown_ms: f32,
+    /// `[spectrum]`: the trail it leaves as it moves: red, green, blue, strength and for how many ms.
+    pub trail: Option<[f32; 5]>,
     /// What it does beyond its numbers.
     pub powers: Powers,
     /// Number of the set its piece belongs to, or 0, and what so many pieces of it do.
@@ -226,6 +232,7 @@ impl Equipment {
             found.collect::<Vec<_>>().join("\n")
         };
         Ok(Self {
+            file: file.to_owned(),
             name: content.tag_text(&s, "name"),
             grade: int("grade").max(0) as u32,
             rarity: int("rarity").max(0) as u32,
@@ -265,6 +272,8 @@ impl Equipment {
             plans: plans(&s),
             choices: choices(&s),
             set_explain: texts(&["fullset explain", "fullset basic explain", "fullset detail explain"]),
+            cooldown_ms: int("cool time").max(0) as f32,
+            trail: s.numbers("spectrum").and_then(|n| Some([0, 1, 2, 3, 4].map(|i| n.get(i).copied().unwrap_or(0.0) as f32))).filter(|t| t[4] > 0.0),
             string_data: s.get("string data").unwrap_or_default().iter().filter_map(Token::as_str).map(str::to_owned).collect(),
         })
     }

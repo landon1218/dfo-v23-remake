@@ -8,6 +8,8 @@ fn start(me) {
     this.staying = false;
 }
 
+fn hit(me, foe) { foe.scene("passiveobject/character/priest/animation/throwweaponparticle", 0, 1, foe.height / 2); }
+
 fn tick(me) {
     if !this.staying && me.age >= this.flies {
         this.staying = true;

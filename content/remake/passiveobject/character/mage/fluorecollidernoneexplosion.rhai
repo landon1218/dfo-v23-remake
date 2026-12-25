@@ -1,5 +1,2 @@
-// Florae Collider final explosion (23055).
-fn start(me) {
-    me.strike(0);
-    me.power(this.power);
-}
+// One of the explosions of the Florae Collider (23055).
+fn start(me) { this.fireworks(me, "none"); }

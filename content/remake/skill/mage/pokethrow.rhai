@@ -1,41 +1,55 @@
-// Stabbing Wheel (Poke Throw): hooks an enemy and slams them behind her, causing a shockwave (23028) and spawning a Shadow Chaser.
-// Columns: 0 grab swing %, 1 shockwave power, 2 atk speed %. Fixed: 0 post-grab invincibility ms.
+// Stabbing Wheel: hooks someone with her weapon, swings them over her head and slams them down behind her, which shakes
+// the ground (23028). It makes a Shadow Chaser. Where they are in each frame is measured on her pictures.
+// Columns: 0 percent, 1 power of the wave, 2 attack speed (%). Fixed: 0 how long she is safe afterwards.
 fn start(me) {
+    me.haste(1 + me.info(2) / 100);
     if me.stage == 0 {
         me.play("etc", 6);
-        me.haste(1 + me.info(2) / 100);
+        me.stop();
+        me.effect("pokethrow/try", 1, 110, -45);
+        me.sound("R_WZ_THROWST");
         me.strike(7);
-        this.grabbed = ();
         return;
     }
+    me.disarm();
     me.play("etc", 7);
-    me.haste(1 + me.info(2) / 100);
-    me.invincible(me.fixed(0) + 400);
-    me.strike(8);
-    me.percent(me.info(0));
-    this.slammed = false;
+    me.effect("pokethrow/smash", 1);
+    me.invincible(me.fixed(0) + 900);
+    this.carry(me, 0);
 }
 
 fn hit(me, foe) {
-    if me.stage != 0 || this.grabbed != () { return; }
-    if me.hold(foe, 45, 0, 30) {
-        this.grabbed = foe;
-        me.enter(1);
-    }
+    if me.stage != 0 || this.foe != () { return; }
+    this.foe = foe;
+    foe.scene("character/mage/effect/animation/pokethrow/hit", -50, 1, foe.height / 2);
+    // Whoever cannot be lifted is struck all the same.
+    this.lifted = me.hold(foe, 80, 0, 10);
+    me.enter(1);
+}
+
+fn carry(me, n) {
+    if this.lifted != true || this.slammed == true { return; }
+    let at = [[80, 10], [75, 30], [55, 80], [10, 120], [-50, 90], [-80, 10]][min(n, 5)];
+    me.hold(this.foe, at[0], 0, at[1]);
 }
 
 fn frame(me, n) {
-    if me.stage != 1 || this.slammed || n < 3 { return; }
+    if me.stage != 1 || this.slammed == true { return; }
+    this.carry(me, n);
+    if n < 5 { return; }
     this.slammed = true;
-    if this.grabbed != () {
-        me.hit(this.grabbed);
-        me.throw_off(this.grabbed, -260, 260);
-        this.grabbed = ();
+    me.strike(8);
+    me.percent(me.info(0));
+    me.hit(this.foe);
+    me.disarm();
+    if this.lifted == true {
+        me.release(this.foe);
+        me.throw_off(this.foe, -120, 220);
     }
-    me.make(23028, -60, 0, 0, #{ power: me.info(1) });
-    this.spawn_chaser(me, 3);
+    me.make(23028, -80, 0, 0, #{ power: me.info(1) });
+    this.gain_chaser(me, 3, this.foe);
 }
 
-fn leave(me) {
-    if this.grabbed != () { me.release(this.grabbed); }
-}
+fn over(me) { me.done(); }
+
+fn leave(me) { if this.lifted == true && this.slammed != true { me.release(this.foe); } }

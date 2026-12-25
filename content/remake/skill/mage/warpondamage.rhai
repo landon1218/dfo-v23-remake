@@ -10,6 +10,7 @@ fn start(me) {
     me.play("etc", 0);
     me.last(max(120, me.info(0)));
     me.sound("WZ_PHASE_SHIFT");
+    me.sound("PHASE_SHIFT");
     me.boost("phaseshift_haste", me.info(7), #{ move_speed: me.info(8) * 10, attack_speed: me.info(9) * 10 });
 }
 

@@ -248,26 +248,240 @@ fn su_give_up(me, spirit) {
 fn eb_mark(me, element) { me.remember("burns", element + 1); }
 
 // ---- Battle Mage ----
-// Spawn a Chaser orb orbiting behind her: 0 neutral (23002), 1 fire (23003), 2 water (23004), 3 dark (23005), 4 light (23006).
-fn spawn_chaser(me, kind) {
-    let ids = [23002, 23003, 23004, 23005, 23006];
-    let names = ["chaserdefault", "chaserfire", "chaserwater", "chaserdark", "chaserlight"];
-    let k = kind.to_int();
-    if k < 0 || k > 4 { return; }
-    let sk = names[k];
-    if me.level_of(sk) <= 0 { return; }
-    let total = 0;
-    for id in ids { total += me.made(id).len; }
-    let max_n = max(1, me.fixed_of(sk, 1));
-    if total >= max_n { return; }
-    let life = me.info_of(sk, 0);
-    let dmg = me.info_of(sk, 1);
-    me.make(ids[k], -24 - total * 12, 0, 72 + (total % 3) * 14, #{
-        kind: k,
-        life: life,
-        power: dmg,
-        slot: total,
-    });
+// Chasers: 0 neutral, 1 fire, 2 water, 3 dark, 4 light, 5 Teana's. What they are is in passiveobject/character/mage.
+fn chaser_things() { [23002, 23003, 23004, 23005, 23006, 23037] }
+fn chaser_skills() { ["chaserdefault", "chaserfire", "chaserwater", "chaserdark", "chaserlight"] }
+
+// All that are with her, the oldest first.
+fn chasers(me) {
+    let all = [];
+    for thing in this.chaser_things() {
+        for orb in me.made(thing) { if orb.recall("gone") <= 0 { all.push(orb); } }
+    }
+    all.sort(|a, b| if a.id < b.id { -1 } else { 1 });
+    all
+}
+
+// One more of a kind, thanks to a blow at `foe` (or `()`). It is larger, and hits that much harder (a guess), if that
+// blow came from behind or after many others: [static data] 4 to 8.
+fn gain_chaser(me, kind, foe) {
+    let skill = this.chaser_skills()[kind];
+    if me.level_of(skill) <= 0 { return; }
+    let size = 100;
+    if foe != () && foe.left == me.left { size = max(size, me.fixed_of(skill, 4)); }
+    if me.combo >= me.fixed_of(skill, 6) {
+        size = max(size, me.fixed_of(skill, 8));
+    } else if me.combo >= me.fixed_of(skill, 5) {
+        size = max(size, me.fixed_of(skill, 7));
+    }
+    this.make_chaser(me, kind, size);
+}
+
+fn make_chaser(me, kind, size) {
+    let skill = this.chaser_skills()[kind];
+    let with_her = this.chasers(me);
+    if me.level_of(skill) <= 0 || with_her.len >= me.fixed_of(skill, 1) { return; }
+    let taken = with_her.map(|orb| orb.recall("slot"));
+    let slot = 0;
+    while taken.contains(slot) || taken.contains(slot.to_float()) { slot += 1; }
+    me.remember("last chaser", kind + 1);
+    // As Teana all of them are hers.
+    let teana = me.lingers("bellatrix");
+    let life = if teana { me.fixed_of("bellatrix", 4) } else { me.info_of(skill, 0) };
+    let power = if teana { me.info_of("bellatrix", 11) } else { me.info_of(skill, 1) };
+    let thing = this.chaser_things()[if teana { 5 } else { kind }];
+    if !teana {
+        me.effect("chaser/cast1", 1, 0, 0);
+        me.effect("chaser/cast2", -1, 0, 0);
+    }
+    me.sound(["COLORLESS_CHASER", "FIRE_CHASER", "WATER_CHASER", "DARK_CHASER", "LIGHT_CHASER"][kind]);
+    me.make(thing, -30, 0, 60, #{ life: life, worth: power * size / 100, size: size, slot: slot });
+}
+
+// The ways in which she holds a blow back: her motion stands still in frame `at` while the key is down, up to `most`
+// ms. True once she lets go; `this.r` is how full it was, from 0 to 1.
+fn charging(me, at, most) {
+    if me.frame < at { return false; }
+    if this.held == () { this.held = 0.0; }
+    if me.holds("skill") && this.held < most {
+        this.held += 1000.0 / 60;
+        return false;
+    }
+    this.r = min(1.0, this.held / max(1.0, most));
+    true
+}
+
+// The bits that fly about when something of this element ("fire", "water", "dark", "light", "none") goes off. Every
+// `...explosion` names these four in its [string data].
+fn fireworks(me, element) {
+    for n in 1..=4 { me.burst("passiveobject/common/particle/" + element + "explosionparticle" + n + ".ptl", 0, 0, 0); }
+}
+
+// ---- Chasers ----
+// They hover in an arc behind her, the first above her head (where is a guess), until Chaser Launcher sends one off,
+// Chaser Press calls them in or their time is over. Motions: 0 staying, 1 going, 2 flying at someone, 3 bursting; those
+// of two layers have the second at 4 to 7, with the coming first.
+const CHASER_RISE = 55;
+const CHASER_ARM = 50;
+
+fn chaser_start(me, layers) {
+    this.layers = layers;
+    this.phase = "coming";
+    me.disarm();
+    if layers == 2 { me.effect(4, 1); }
+    me.remember("slot", this.slot);
+    me.remember("worth", this.worth);
+    me.remember("size", this.size);
+    this.dx = -30.0;
+    this.dz = 60.0;
+}
+
+fn chaser_play(me, n, stays) {
+    me.play("etc", n);
+    if this.layers == 2 {
+        me.drop(5);
+        if stays { me.wear(n + 5, 1); } else { me.effect(n + 5, 1); }
+    }
+}
+
+fn chaser_tick(me) {
+    let her = me.master;
+    if her == () { return me.done(); }
+    if this.phase == "flying" { return this.chaser_fly(me); }
+    if this.phase == "bursting" || this.phase == "going" { return; }
+    if me.recall("launch") > 0 { return this.chaser_launch(me, her); }
+    if me.age >= this.life {
+        this.phase = "going";
+        me.remember("gone", 1);
+        return this.chaser_play(me, 1, false);
+    }
+    let x = 0.0;
+    let z = 0.0;
+    if me.recall("gather") > 0 {
+        // To the hand that is about to press them.
+        x = me.recall("gather x");
+        z = me.recall("gather z");
+        if (this.dx - x).abs() + (this.dz - z).abs() < 12 {
+            me.remember("gone", 1);
+            return me.done();
+        }
+    } else if her.recall("teana ring") > 0 {
+        // Round and round as she changes.
+        let turn = (me.age / her.tuned("btx chaser round time") + this.slot / 7.0) * 2 * PI();
+        x = turn.cos() * her.tuned("btx chaser distance");
+        z = her.tuned("btx chaser height") + turn.sin() * 12;
+    } else {
+        let at = (100 + this.slot * 25) * PI() / 180;
+        x = at.cos() * global::CHASER_ARM;
+        z = global::CHASER_RISE + at.sin() * global::CHASER_ARM + (me.age / 400 + this.slot).sin() * 3;
+    }
+    this.dx += (x - this.dx) * 0.2;
+    this.dz += (z - this.dz) * 0.2;
+    me.face(her.left);
+    me.shift_to(her.x + this.dx * her.ahead, her.y - 1);
+    me.set_height(her.z + this.dz);
+}
+
+// Off it goes, at whom she has just struck.
+fn chaser_launch(me, her) {
+    this.phase = "flying";
+    me.remember("gone", 1);
+    let whom = me.recall("launch");
+    let foes = her.foes(500, 700, 300);
+    for foe in foes { if foe.id == whom { this.foe = foe; } }
+    if this.foe == () && foes.len > 0 { this.foe = foes[0]; }
+    if this.foe != () {
+        me.face(this.foe);
+        this.foe.scene("character/mage/effect/animation/chaser/target", 0, 0, this.foe.height / 2);
+    }
+    me.scene("character/mage/effect/animation/chaser/startattack", 0, 0, 0);
+    this.chaser_play(me, 2, false);
+    this.ends_at = me.age + 650;
+    this.chaser_arm(me);
+    me.move_at(800, 0, 0);
+}
+
+fn chaser_arm(me) {
+    me.strike(0);
+    me.power(this.worth);
+    let her = me.master;
+    if this.kin == "fire" {
+        me.push(her.info_of("chaserfire", 2));
+        me.raise(her.info_of("chaserfire", 3));
+    } else if this.kin == "dark" {
+        me.push(her.info_of("chaserdark", 2));
+        me.raise(her.info_of("chaserdark", 3));
+    } else if this.kin == "light" {
+        me.push(her.info_of("chaserlight", 2));
+        me.raise(her.info_of("chaserlight", 3));
+    } else if this.kin == "water" {
+        let of = |i| her.info_of("chaserwater", i);
+        me.status("slow", [of.call(2) / 10, of.call(3), of.call(4), of.call(5), of.call(6)]);
+    }
+}
+
+fn chaser_fly(me) {
+    if me.age >= this.ends_at { return this.chaser_burst(me); }
+    if this.foe == () || this.foe.hp <= 0 { return; }
+    let dx = (this.foe.x - me.x) * me.ahead;
+    let dy = this.foe.y - me.y;
+    let dz = this.foe.z + this.foe.height / 2 - me.z;
+    let far = max(1.0, (dx * dx + dy * dy + dz * dz).sqrt());
+    if far < 15 { return this.chaser_burst(me); }
+    me.move_at(dx / far * 800, dy / far * 800, dz / far * 800);
+}
+
+// Whom it touches it strikes; what stands close by gets the burst.
+fn chaser_hit(me, foe) {
+    if this.phase == "flying" { this.chaser_burst(me); }
+    if this.paid == true { return; }
+    this.paid = true;
+    this.chaser_gift(me.master);
+    let kin = if this.kin == "teana" { "default" } else { this.kin };
+    let parts = switch kin { "fire" => 5, "dark" => 3, "light" => 2, _ => 4 };
+    for n in 1..=parts { me.burst("character/mage/effect/particle/chaser" + kin + n + ".ptl", 0, 0, 0); }
+}
+
+fn chaser_burst(me) {
+    this.phase = "bursting";
+    me.move_at(0, 0, 0);
+    if this.layers == 2 { me.drop(5); }
+    me.play("etc", 3);
+    if this.kin == "teana" { me.size(100 * me.master.tuned("btx chaser size")); }
+}
+
+// Its element strengthens her, and friends who stand in the light round her, once it has struck.
+fn chaser_gift(her) {
+    if her == () || this.kin == "teana" { return; }
+    let skill = "chaser" + this.kin;
+    let last = switch this.kin { "default" => 3, "water" => 8, _ => 5 };
+    let much = switch this.kin { "default" => her.info_of(skill, 2), "water" => her.info_of(skill, 7), _ => her.info_of(skill, 4) };
+    let ms = her.info_of(skill, last);
+    let of = switch this.kin {
+        "default" => #{ move_speed: much },
+        "fire" => #{ strength: much },
+        "water" => #{ equipment_physical_defense: much },
+        "dark" => #{ physical_critical_hit: much / 10 },
+        _ => #{ attack_speed: much },
+    };
+    let round = her.friends_round(her.fixed_of(skill, 2) / 2);
+    if !round.some(|f| f.id == her.id) { round.push(her); }
+    for friend in round {
+        friend.boost(skill, ms, of);
+        friend.effect("character/mage/effect/animation/chaseraura" + this.kin, -1, 0, 0);
+    }
+}
+
+fn chaser_over(me) {
+    switch this.phase {
+        "coming" => {
+            this.phase = "staying";
+            this.chaser_play(me, 0, true);
+        }
+        "flying" => this.chaser_play(me, 2, false),
+        "staying" => (),
+        _ => me.done(),
+    }
 }
 
 // ---- Witch ----
@@ -293,3 +507,89 @@ fn witch_roll(me, befriend) {
     let r = me.random(0, total);
     if r < great { 2 } else if r < great + ok { 1 } else { 0 }
 }
+
+// ---- Witch ----
+// How a brew or a machine turned out, over her head: 0 a failure, 1 a success, 2 a great one. The pictures have sounds.
+fn outcome(me, roll) {
+    let name = ["fail", "success", "great"][roll];
+    if roll == 0 { return me.effect("familiar/flashfail", 1, 0, -110); }
+    me.effect("familiar/flash" + name + "1", 1, 0, -110);
+    me.effect("familiar/flash" + name + "2", 1, 0, -110);
+}
+
+// Two layers of the picture `file` with the outcome's name in it, one of them light.
+fn turned_out(me, folder, roll, x, y) {
+    let name = ["fail", "success", "great"][roll];
+    me.effect(folder + "/" + name + "_n", 1, x, y);
+    me.effect(folder + "/" + name + "_d", 1, x, y);
+}
+
+// How often a second she hits the skill or attack key, from what she did in the last second.
+fn mash(me) {
+    if this.taps == () { this.taps = []; }
+    if me.pressed("skill") || me.pressed("attack") { this.taps.push(me.age); }
+    while this.taps.len > 0 && this.taps[0] < me.age - 1000 { this.taps.remove(0); }
+    this.taps.len
+}
+
+// A thing's own four bursts, "passiveobject/character/mage/particle/NAME1.ptl" and so on.
+fn own_fireworks(me, name) {
+    for n in 1..=4 { me.burst("passiveobject/character/mage/particle/" + name + n + ".ptl", 0, 0, 0); }
+}
+
+// Snow Dust (1) and Death Dust (2) on her broom: her blows have motions of their own (remake/form/powder.etc) and the
+// powder flies with them. The one laid on last is the one that counts.
+fn powder_tick(me, kind, folder) {
+    if this.kind != kind {
+        this.kind = kind;
+        me.remember("powder", kind);
+    }
+    if me.recall("powder") != kind { return me.stop_lingering(); }
+    let broom = me.weapon == 4;
+    if broom != this.on {
+        if broom { me.take_form("powder"); } else if this.on == true { me.leave_form("powder"); }
+        this.on = broom;
+    }
+    let n = if !broom { 0 } else if me.doing("attack") { min(me.attack_number, 2) + 1 }
+        else if me.doing("jump attack") { 4 } else if me.doing("dash attack") { 6 }
+        else if me.using("upperswing") { 7 } else if me.using("thrust") { 8 }
+        else if me.using("equipbroom") { me.recall("broom blow").to_int() } else { 0 };
+    let anew = n != this.blow || me.frame < this.frame;
+    this.blow = n;
+    this.frame = me.frame;
+    if n == 0 || !anew { return; }
+    let name = ["attack1-", "attack2-", "attack3-", "jumpattack1-", "jumpattack2-", "dashattack", "upperswing", "thrust"][n - 1];
+    for i in 1..=3 { me.effect(folder + "/" + name + i, 1); }
+}
+
+// Columns 1 to 8 are what each kind of blow does on top, column 9 how much longer (in percent) the struck ones reel.
+fn powder_hit(me, foe, folder) {
+    let n = if this.blow == () { 0 } else { this.blow };
+    if n == 0 { return false; }
+    me.wound(foe, me.info(n) * me.fixed(0) / 100);
+    if n == 6 { for i in 1..=2 { me.effect(folder + "/dashattackhit" + i, 1); } }
+    true
+}
+
+fn powder_end(me) { if this.on == true && me.recall("powder") == this.kind { me.leave_form("powder"); } }
+
+// ---- Summoner ----
+// Everyone she has called, spirits and hired ones.
+fn called(me) {
+    let all = [];
+    for kind in [900, 901, 902, 903, 904, 905, 60005, 60006, 60007, 60008, 60009, 60020, 60021, 60022, 60023, 60024, 60030, 60031] {
+        for one in me.made(kind) { if one.alive && one.recall("given up") <= 0 { all.push(one); } }
+    }
+    all
+}
+
+// Pictures of circles on the ground come as their left half; this shows both.
+fn both_halves(me, file) {
+    me.scene(file, 0, -1, 0);
+    me.turn();
+    me.scene(file, 0, -1, 0);
+    me.turn();
+}
+
+// The machines work faster the more often she hits the key: from `slow` to `fast` at `most` times a second.
+fn by_mash(slow, fast, taps, most) { slow + (fast - slow) * min(1.0, taps * 1.0 / most) }

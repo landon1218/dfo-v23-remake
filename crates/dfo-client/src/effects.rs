@@ -10,7 +10,7 @@ use crate::{
 use dfo_data::{Ani, AniFrame, Landing, Particle, Thrown};
 use dfo_sim::{Flight, Glow, Id, Rng, Slant, Spark, Status, scatter};
 use godot::prelude::*;
-use std::{f32::consts::TAU, rc::Rc, sync::Arc};
+use std::{collections::VecDeque, f32::consts::TAU, rc::Rc, sync::Arc};
 
 /// Where a fighter is this instant, for effects that stay with one.
 #[derive(Clone, Copy)]
@@ -19,7 +19,12 @@ pub struct Host {
     pub left: bool,
     pub statuses: u32,
     pub scale: f32,
+    /// How many frames of its motion are over up to the last one that waits for its player, or 0.
+    pub waited: usize,
 }
+
+/// Frames as long as this wait until the player lets go.
+pub const WAITS_MS: u32 = 5000;
 
 /// How a skill's effect goes with whoever performs it.
 pub struct Tie {
@@ -62,6 +67,18 @@ impl Shot {
     fn stays(&self) -> bool {
         self.tie.as_ref().is_some_and(|t| t.stay)
     }
+
+    /// When the frame begins and ends that a worn one waits in until it is taken off, if it has any.
+    fn wait(&self) -> Option<(f32, f32)> {
+        let n = self.ani.frames.iter().position(|f| f.delay >= WAITS_MS)?;
+        let start: u32 = self.ani.frames[..n].iter().map(|f| f.delay).sum();
+        self.stays().then_some((start as f32, (start + self.ani.frames[n].delay) as f32))
+    }
+
+    /// Go on as if it were `ms` old.
+    fn turn_to(&mut self, ms: f32, clock: f64) {
+        self.since = clock - f64::from(ms / self.tie.as_ref().map_or(1.0, |t| t.rate).max(0.01));
+    }
 }
 
 /// One thing thrown out by a source.
@@ -76,12 +93,86 @@ struct Speck {
     still: bool,
 }
 
+/// Pictures one behind the other, each turned the way it goes: a head, if there is one, and what follows it.
+struct Chain {
+    pictures: Vec<Rc<Ani>>,
+    /// How many ms each is behind the one before.
+    gap: f32,
+    way: Way,
+    since: f64,
+}
+
+enum Way {
+    /// From a place to so high on this one: how long it takes and how far it swings aside.
+    Dart { from: [f32; 3], to: Id, up: f32, ms: f32, bow: f32 },
+    /// Round and round this one: the part of the circle where it began, how far, how high and how long a round takes.
+    Round { file: String, host: Id, part: f32, radius: f32, up: f32, ms: f32 },
+    /// After this one, along the places where it was.
+    After { file: String, host: Id, places: VecDeque<(f64, [f32; 3])> },
+}
+
+impl Chain {
+    /// Where on its way it was then.
+    fn place(&self, clock: f64, host: &impl Fn(Id) -> Option<Host>) -> Option<[f32; 3]> {
+        match &self.way {
+            Way::Dart { from, to, up, ms, bow } => {
+                let part = (clock - self.since) as f32 / ms.max(1.0);
+                let goal = host(*to)?.pos;
+                let goal = [goal[0], goal[1], goal[2] + up];
+                let mut pos = [0, 1, 2].map(|i| from[i] + (goal[i] - from[i]) * part * part);
+                pos[2] += bow * 4.0 * part * (1.0 - part);
+                (0.0..=1.0).contains(&part).then_some(pos)
+            }
+            Way::Round { host: id, part, radius, up, ms, .. } => {
+                let h = host(*id)?;
+                let (sin, cos) = ((part + (clock - self.since) as f32 / ms.max(1.0)) * TAU).sin_cos();
+                Some([h.pos[0] + cos * radius, h.pos[1] + sin * radius * 0.35, h.pos[2] + up])
+            }
+            Way::After { places, .. } => {
+                let next = places.iter().position(|(at, _)| *at >= clock)?;
+                let ((a, from), (b, to)) = (*places.get(next.checked_sub(1)?)?, places[next]);
+                let part = ((clock - a) / (b - a).max(0.001)) as f32;
+                Some([0, 1, 2].map(|i| from[i] + (to[i] - from[i]) * part))
+            }
+        }
+    }
+
+    fn paint(
+        &self,
+        assets: &Assets,
+        painter: &mut Painter,
+        clock: f64,
+        host: &impl Fn(Id) -> Option<Host>,
+        screen: &impl Fn([f32; 3]) -> Vector2,
+    ) {
+        for (i, ani) in self.pictures.iter().enumerate().rev() {
+            let then = clock - f64::from(self.gap) * i as f64;
+            let Some(pos) = self.place(then, host) else { continue };
+            let mut spot = Spot::new(Band::Stand, pos[1] + 0.6 - i as f32 * 0.01, screen(pos));
+            if let Some(before) = self.place(then - 8.0, host).filter(|_| i > 0) {
+                let way = screen(pos) - screen(before);
+                spot.turn = if way.length() > 0.1 { way.y.atan2(way.x) } else { 0.0 };
+            }
+            painter.play(assets, ani, (clock - self.since) as f32, true, &[0], spot);
+        }
+    }
+}
+
+/// What a source of specks is bound to.
+#[derive(Clone, PartialEq)]
+enum From {
+    Place,
+    /// Goes on for as long as this one has the status.
+    Status(Id, Status),
+    /// Goes along with this one until it is told to stop: the file, and where on the body.
+    Body(Id, String, [f32; 3]),
+}
+
 /// Throws out specks, all at once or for a while.
 struct Source {
     path: Arc<Particle>,
     things: Vec<Rc<Ani>>,
-    /// Goes on for as long as this one has the status.
-    on: Option<(Id, Status)>,
+    from: From,
     pos: [f32; 3],
     left: bool,
     scale: f32,
@@ -178,13 +269,25 @@ impl Mood {
 /// `[flash screen]`: fade in, hold, fade out, strength out of 255, colour; and its start.
 struct Flash([f32; 7], f64);
 
+/// Who makes it dark, from which shade to which, and since when.
+struct Dark(Id, [f32; 2], f64);
+
+impl Dark {
+    fn shade(&self, clock: f64) -> f32 {
+        let [from, to] = self.1;
+        from + (to - from) * ((clock - self.2) as f32 / 400.0).clamp(0.0, 1.0)
+    }
+}
+
 #[derive(Default)]
 pub struct Effects {
     shots: Vec<Shot>,
     specks: Vec<Speck>,
     sources: Vec<Source>,
+    chains: Vec<Chain>,
     numbers: Vec<Number>,
     flashes: Vec<Flash>,
+    darks: Vec<Dark>,
     /// Strength, length and start.
     shakes: Vec<(f32, f32, f64)>,
     /// Place, size, length and start.
@@ -223,6 +326,20 @@ impl Effects {
         self.shots.push(shot);
     }
 
+    /// Take one off. One that waited for this in a long frame plays the rest of itself first.
+    pub fn let_go(&mut self, host: Id, file: &str, clock: f64) {
+        for s in self.shots.iter_mut().filter(|s| s.on == Some(host) && s.tie.as_ref().is_some_and(|t| t.file == file)) {
+            if let Some((_, end)) = s.wait().filter(|&(start, _)| s.age(clock) >= start) {
+                s.turn_to(end, clock);
+                if let Some(tie) = &mut s.tie {
+                    (tie.stay, tie.file) = (false, String::new());
+                }
+            }
+        }
+        self.untie(host, file);
+        self.unround(host, file);
+    }
+
     /// Take one off, or without a name all that do not stay.
     pub fn untie(&mut self, host: Id, file: &str) {
         let same = |t: &Tie| if file.is_empty() { !t.stay } else { t.file == file };
@@ -250,16 +367,69 @@ impl Effects {
     pub fn burst(&mut self, assets: &Assets, file: &str, pos: [f32; 3], left: bool, clock: f64) {
         if let Some(path) = assets.particle(file) {
             let things = things(assets, &path);
-            self.add(Source { path, things, on: None, pos, left, scale: 1.0, since: clock, made: 0 });
+            self.add(Source { path, things, from: From::Place, pos, left, scale: 1.0, since: clock, made: 0 });
         }
     }
 
     /// Start one that stays with a fighter for as long as it has a status.
     pub fn attach(&mut self, assets: &Assets, file: &str, host: Id, status: Status, clock: f64) {
         if let Some(path) = assets.particle(file) {
-            let (things, on) = (things(assets, &path), Some((host, status)));
-            self.add(Source { path, things, on, pos: [0.0; 3], left: false, scale: 1.0, since: clock, made: 0 });
+            let (things, from) = (things(assets, &path), From::Status(host, status));
+            self.add(Source { path, things, from, pos: [0.0; 3], left: false, scale: 1.0, since: clock, made: 0 });
         }
+    }
+
+    /// Start one that goes along with a fighter or a thing, unless that is done already.
+    pub fn pour_from(&mut self, assets: &Assets, file: &str, host: Id, at: [f32; 3], clock: f64) {
+        let from = From::Body(host, file.to_owned(), at);
+        if self.sources.iter().any(|s| s.from == from) {
+            return;
+        }
+        if let Some(path) = assets.particle(file) {
+            let things = things(assets, &path);
+            self.add(Source { path, things, from, pos: [0.0; 3], left: false, scale: 1.0, since: clock, made: 0 });
+        }
+    }
+
+    /// A picture flies from a place to this one, with a tail behind it.
+    pub fn dart(&mut self, assets: &Assets, [file, tail]: [&str; 2], to: Id, way: ([f32; 3], [f32; 3]), clock: f64) {
+        let (from, [up, ms, bow]) = way;
+        let mut pictures: Vec<_> = Some(file).filter(|f| !f.is_empty()).and_then(|f| assets.ani(f)).into_iter().collect();
+        pictures.extend(numbered(assets, tail));
+        let way = Way::Dart { from, to, up, ms, bow };
+        self.chains.push(Chain { pictures, gap: 25.0, way, since: clock });
+    }
+
+    /// A picture goes round this one: from this part of the circle, how far, how high, how long a round takes.
+    pub fn orbit(&mut self, assets: &Assets, file: String, host: Id, way: [f32; 4], clock: f64) {
+        self.unround(host, &file);
+        let [part, radius, up, ms] = way;
+        let pictures = assets.ani(&file).into_iter().collect();
+        self.chains.push(Chain { pictures, gap: 0.0, way: Way::Round { file, host, part, radius, up, ms }, since: clock });
+    }
+
+    fn unround(&mut self, host: Id, file: &str) {
+        self.chains.retain(|c| !matches!(&c.way, Way::Round { file: f, host: h, .. } if *h == host && f == file));
+    }
+
+    /// Everything behind the fighters gets darker because of this one, or light again.
+    pub fn darken(&mut self, host: Id, percent: f32, clock: f64) {
+        let was = self.darks.iter().find(|d| d.0 == host).map_or(0.0, |d| d.shade(clock));
+        self.darks.retain(|d| d.0 != host);
+        self.darks.push(Dark(host, [was, percent / 100.0], clock));
+    }
+
+    /// Pictures follow this one wherever it goes.
+    pub fn follow(&mut self, assets: &Assets, file: String, host: Id, gap: f32, clock: f64) {
+        let same = |c: &Chain| matches!(&c.way, Way::After { file: f, host: h, .. } if *h == host && *f == file);
+        self.chains.retain(|c| !same(c));
+        let pictures = numbered(assets, &file);
+        self.chains.push(Chain { pictures, gap, way: Way::After { file, host, places: VecDeque::new() }, since: clock });
+    }
+
+    /// Stop it again.
+    pub fn stem(&mut self, file: &str, host: Id) {
+        self.sources.retain(|s| !matches!(&s.from, From::Body(h, f, _) if *h == host && f == file));
     }
 
     fn add(&mut self, source: Source) {
@@ -350,7 +520,7 @@ impl Effects {
         };
         let source = |path: Arc<Particle>, things, scale, since| {
             let pos = [pos[0], pos[1], pos[2] + 30.0];
-            Source { path, things, on: None, pos, left: last.left, scale, since, made: 0 }
+            Source { path, things, from: From::Place, pos, left: last.left, scale, since, made: 0 }
         };
         let scale = 0.5 + 0.5 * heavy;
         const FOLDER: &str = "monster/common/particle";
@@ -389,6 +559,18 @@ impl Effects {
     pub fn step(&mut self, dt: f32, clock: f64, host: impl Fn(Id) -> Option<Host>) -> Vec<String> {
         let mut sounds = Vec::new();
         for s in &mut self.shots {
+            // What waits in the same frame as its host goes on together with it.
+            if let Some(tie) = s.tie.as_ref().filter(|t| !t.stay)
+                && let Some(n) = s.on.and_then(&host).map(|h| h.waited).filter(|&n| n > 0)
+                && s.ani.frames.get(n - 1).is_some_and(|f| f.delay >= WAITS_MS)
+                && frame_at(&s.ani, s.age(clock), false).is_some_and(|(i, _)| i == n - 1)
+            {
+                let over: f64 = s.ani.frames[..n].iter().map(|f| f64::from(f.delay)).sum();
+                s.since = clock - over / f64::from(tie.rate.max(0.01));
+            }
+            if let Some((start, _)) = s.wait().filter(|&(start, _)| s.age(clock) > start + 1.0) {
+                s.turn_to(start + 1.0, clock);
+            }
             let all = s.ani.frames.len();
             let now = frame_at(&s.ani, s.age(clock), false).map_or(all, |(i, _)| i + 1);
             sounds.extend(s.ani.frames[..now].iter().skip(s.heard).filter_map(|f| f.sound.clone()));
@@ -399,9 +581,27 @@ impl Effects {
             plays && s.on.is_none_or(|id| host(id).is_some())
         });
         self.numbers.retain(|n| clock - n.since < 500.0);
+        self.darks.retain(|d| (d.1[1] > 0.0 || clock - d.2 < 400.0) && host(d.0).is_some());
         self.flashes.retain(|f| clock - f.1 < f64::from(f.0[0] + f.0[1] + f.0[2]));
         self.shakes.retain(|s| clock - s.2 < f64::from(s.1));
         self.warnings.retain(|w| clock - w.3 < f64::from(w.2));
+
+        self.chains.retain_mut(|c| match &mut c.way {
+            Way::Round { host: id, .. } => host(*id).is_some(),
+            Way::Dart { ms, to, .. } => {
+                let all = f64::from(*ms + c.gap * c.pictures.len() as f32);
+                clock - c.since < all && host(*to).is_some()
+            }
+            Way::After { host: id, places, .. } => {
+                let Some(now) = host(*id) else { return false };
+                places.push_back((clock, now.pos));
+                let long = f64::from(c.gap * c.pictures.len() as f32) + 50.0;
+                while places.front().is_some_and(|(at, _)| clock - at > long) {
+                    places.pop_front();
+                }
+                true
+            }
+        });
 
         let mut sources = std::mem::take(&mut self.sources);
         sources.retain_mut(|s| self.pour(s, clock, &host));
@@ -431,10 +631,20 @@ impl Effects {
         }
         let mut length = if s.path.source_ms > 0.0 { s.path.source_ms } else { 1000.0 };
         let mut most = if s.path.max > 0 { s.path.max } else { u32::MAX };
-        if let Some((id, status)) = s.on {
-            let Some(h) = host(id).filter(|h| h.statuses & status.bit() != 0) else { return false };
-            (s.pos, s.left) = (h.pos, h.left);
-            (length, most) = (f32::INFINITY, u32::MAX);
+        match &s.from {
+            From::Place => {}
+            From::Status(id, status) => {
+                let Some(h) = host(*id).filter(|h| h.statuses & status.bit() != 0) else { return false };
+                (s.pos, s.left) = (h.pos, h.left);
+                (length, most) = (f32::INFINITY, u32::MAX);
+            }
+            From::Body(id, _, at) => {
+                let Some(h) = host(*id) else { return false };
+                let ahead = if h.left { -at[0] } else { at[0] };
+                s.pos = [h.pos[0] + ahead, h.pos[1] + at[1], h.pos[2] + at[2]];
+                s.left = h.left;
+                length = f32::INFINITY;
+            }
         }
         let rate = s.path.rate.filter(|r| *r > 0.0);
         let due = match rate {
@@ -486,10 +696,13 @@ impl Effects {
             let (base, left, scale) = host.map_or(([0.0; 3], s.left, 1.0), |h| (h.pos, h.left, h.scale));
             let ahead = if host.is_some() && left { -s.pos[0] } else { s.pos[0] };
             let pos = [base[0] + ahead, base[1] + s.pos[1], base[2] + s.pos[2]];
-            let mut spot = Spot::new(Band::Stand, pos[1] + s.ahead, screen(pos));
+            // So far behind that it lies on the floor, under everyone.
+            let band = if s.ahead <= -1.0 { Band::Floor } else { Band::Stand };
+            let mut spot = Spot::new(band, pos[1] + s.ahead, screen(pos));
             (spot.left, spot.scale) = (left, Vector2::ONE * s.scale * scale);
             painter.play(assets, &s.ani, s.age(clock), s.stays(), &[0], spot);
         }
+        self.chains.iter().for_each(|c| c.paint(assets, painter, clock, &host, &screen));
         for s in &self.specks {
             let age = (clock - s.since) as f32;
             let mut spot = Spot::new(s.path.layer.map_or(Band::Stand, band), s.pos[1] + 0.4, screen(s.pos));
@@ -510,6 +723,12 @@ impl Effects {
                 painter.fill(Vector2::new(3.0, 2.0), spot);
             }
         }
+        let dark = self.darks.iter().map(|d| d.shade(clock)).fold(0.0, f32::max);
+        if dark > 0.0 {
+            let mut spot = Spot::new(Band::Floor, f32::NEG_INFINITY, Vector2::ZERO);
+            spot.tint = Color::from_rgba(0.0, 0.0, 0.0, dark);
+            painter.fill(VIEW, spot);
+        }
         for Flash([rise, hold, fall, most, r, g, b], since) in &self.flashes {
             let ms = (clock - since) as f32;
             let strength = (ms / rise.max(1.0)).min((rise + hold + fall - ms) / fall.max(1.0)).clamp(0.0, 1.0);
@@ -521,6 +740,13 @@ impl Effects {
             self.numbers.iter().for_each(|n| n.paint(assets, painter, screen(n.pos), clock));
         }
     }
+}
+
+/// The animations `name1`, `name2` … as many as there are.
+fn numbered(assets: &Assets, name: &str) -> Vec<Rc<Ani>> {
+    let stem = name.trim_end_matches(".ani");
+    let files = (1..=9).map(|n| format!("{stem}{n}.ani")).take_while(|f| assets.content.exists(f));
+    files.filter_map(|f| assets.ani(&f)).collect()
 }
 
 /// What a particle file throws out, as animations.

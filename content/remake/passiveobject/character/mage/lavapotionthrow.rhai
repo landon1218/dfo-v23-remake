@@ -1,25 +1,11 @@
-// Lava Potion flask projectile (23046): arcs forward and spawns either lava pool (23044) or fail explosion (23045).
-fn start(me) {
-    me.move_at(280, 0, 180);
-    me.gravity(1200);
-    this.broken = false;
-}
+// The flask of Lava Potion No. 9 (23046). Its picture flies by itself and breaks 157 ahead.
+fn start(me) { me.effect(0, 1); }
 
-fn land(me) {
-    if this.broken { return; }
-    this.broken = true;
+fn over(me) {
     if this.roll == 0 {
-        me.make(23045, 0, 0, 0, #{ power: this.fail_blast, burn: this.burn });
+        me.make(23045, 157, 0, 0, #{ power: this.blast, burn: this.burn });
     } else {
-        me.make(23044, 0, 0, 0, #{
-            life: this.life,
-            power: this.lava,
-            size: this.size,
-            gap: this.gap,
-            move_down: this.move_down,
-            jump_down: this.jump_down,
-            fres_down: this.fres_down,
-        });
+        me.make(23044, 157, 0, 0, #{ roll: this.roll, life: this.life, lava: this.lava, wide: this.wide, gap: this.gap, less: this.less });
     }
     me.done();
 }

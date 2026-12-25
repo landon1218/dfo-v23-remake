@@ -9,7 +9,8 @@ fn start(me) {
     me.percent(me.info(0));
     me.stuck(-me.info(1) / 10);
     me.weapon_sound(0);
-    me.sound("SM_DASH_ATK");
+    me.sound("SM_THRUST");
+    me.sound("THRUST_BEAMS");
     if me.holds("forward") { me.slide(me.fixed(2), me.fixed(3)); }
     else if me.holds("back") { me.stop(); }
     else { me.slide(me.fixed(0), me.fixed(1)); }

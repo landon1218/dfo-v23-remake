@@ -1,5 +1,5 @@
-// Blazing Bullet fire explosion (22213).
+// The burst of a Blazing Bullet (22213).
 fn start(me) {
-    me.strike(0);
-    me.percent(this.percent);
+    this.fireworks(me, "fire");
+    me.against(["plant", "insect", "fort armor"], this.plants);
 }

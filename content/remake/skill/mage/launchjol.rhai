@@ -14,6 +14,7 @@ fn start(me) {
         me.sound("R_WZ_LANTERN_FIRE_READY");
         return;
     }
+    me.sound("R_WZ_LANTERN_FIRE");
     this.eb_mark(me, 0);
     let percent = this.mastered(me, "launchjol", 0, this.by_charge(me, 0, 1));
     let given = #{

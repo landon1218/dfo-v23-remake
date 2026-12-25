@@ -1,6 +1,2 @@
-// Furnace neutral explosion (23057).
-fn start(me) {
-    me.strike(0);
-    me.power(this.power);
-    if this.size != () { me.size(this.size); }
-}
+// The Raging Flame Furnace blowing up (23057).
+fn start(me) { this.fireworks(me, "none"); }

@@ -33,3 +33,12 @@
 `cooling down`	`GN_NOTGOOD`
 `throw`	`GN_THROW`
 [/voice]
+
+// What shows that one has become this sub-class: worn on top of everything else, or specks that rise from this place
+// (ahead, before, up) all the time.
+[sub-class look]
+1	`equipment/character/gunner/growtype/ranger.equ`	0 0 0
+2	`equipment/character/gunner/growtype/launcher.equ`	0 0 0
+4	`equipment/character/gunner/growtype/spitfire.equ`	0 0 0
+1	`character/gunner/effect/particle/ranger.ptl`	0 1 0
+[/sub-class look]

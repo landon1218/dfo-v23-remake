@@ -109,6 +109,7 @@ pub fn run(env: &Env) -> Result<bool> {
         shown.extend(WorldMap::load(content, &path)?.dungeons.into_iter().map(|d| d.0));
     }
     let monsters = content.list("monster/monster.usa.lst")?;
+    let cards = dfo_data::Enchanting::load(content)?.drops;
     // Things any monster may leave, by level.
     let dropped = content.script("etc/worlddrop.etc")?.numbers("world drop").unwrap_or_default();
     for row in dropped.split(|n| *n < 0.0).filter(|r| r.len() > 3) {
@@ -142,6 +143,7 @@ pub fn run(env: &Env) -> Result<bool> {
         had.extend(dungeon.hidden.iter().flat_map(|(_, list)| list).map(|(item, _)| *item));
         for who in &crowd.found {
             let Target::Monster(n) = who else { continue };
+            had.extend(cards.get(n).into_iter().flatten().map(|(item, _)| *item));
             let Some(m) = monsters.get(n).and_then(|p| Monster::load(content, p).ok()) else { continue };
             had.extend(m.drops.iter().chain(&m.champion_drops).map(|d| d.0).chain(m.lone_drops.iter().map(|d| d.0)));
         }

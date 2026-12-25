@@ -131,7 +131,7 @@ fn every_thinking_monster_fights() {
         let habits = body.habits.as_ref().unwrap();
         // Only those that have something to fight with. The goblin kingdom's go for the tank of its game (61520) alone.
         let tank = file.contains("/goblinkingdom/");
-        if habits.minds.is_none() || body.scripts.is_empty() || habits.warlike <= 0.0 || tank {
+        if habits.minds.is_none() || body.scripts.is_empty() || body.stats.warlike <= 0.0 || tank {
             continue;
         }
         total += 1;
@@ -236,7 +236,7 @@ fn watch_one() {
     let attacks: BTreeSet<_> = b.clips.keys().filter(|m| matches!(m, Motion::Attack(_))).collect();
     println!(
         "{} {attacks:?} warlike {} obeys {}% think {} move {}",
-        b.name, h.warlike, h.obedience, h.think_ms, h.move_think_ms
+        b.name, b.stats.warlike, h.obedience, h.think_ms, h.move_think_ms
     );
     let mut last = String::new();
     for _ in 0..60 * 20 {

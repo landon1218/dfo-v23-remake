@@ -1,17 +1,16 @@
-// G-3 Raptor: transforms G-1/G-2 into hovering Raptor drones (22252) that lock onto enemies and fire continuous laser beams.
-// Columns: 0 beam %, 1 HP. Fixed: 0 rest, 1 hit gap (500), 2 transform bonus ms, 4 range (800).
+// G-3 Raptor: the machine of G-1 goes off above enemies (22252) and burns them with a beam straight down.
+// Columns: 0 percent, 1 how much it withstands (not in use here), 2 and 3 how much stronger G-1 and G-2 are. Fixed: 0 rest
+// after, 1 ms between blows, 2 how much longer for turning, 4 how wide around it looks for someone.
+// How many there are is a guess.
 fn start(me) {
-    if !this.spell(me, me.fixed(0)) { return; }
-    let bonus = 1.0;
-    if me.level_of("g1") > 0 { bonus += me.info_of("g1", 4) / 100.0; }
-    if me.level_of("g2") > 0 { bonus += me.info_of("g2", 3) / 100.0; }
-    for id in [22247, 22250, 22252] {
-        for old in me.made(id) { old.fade(0); }
-    }
-    let life = if me.level_of("g1") > 0 { me.info_of("g1", 1) + me.fixed(2) } else { 30000 };
+    if !this.spell(me, me.fixed(0)) { return this.voice(me, "GN_G3", "FG_G3"); }
+    me.sound("GN_GTRANSFORM");
+    let stronger = (100 + me.info_of("g1", 4) + me.info_of("g2", 3)) / 100.0;
+    let life = this.machine_left(me);
+    life = if life > 0 { life + me.fixed(2) } else if me.level_of("g1") > 0 { me.info_of("g1", 1) } else { 30000 };
     for i in 0..2 {
-        me.make(22252, (i - 0.5) * 35, 0, 110, #{
-            percent: me.info(0) * bonus,
+        me.make(22252, (i - 0.5) * 60, 0, 110, #{
+            part: me.info(0) * stronger,
             life: life,
             gap: max(250, me.fixed(1)),
             range: me.fixed(4) / 2,

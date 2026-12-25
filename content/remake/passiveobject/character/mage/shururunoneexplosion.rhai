@@ -1,5 +1,2 @@
-// Jackyl neutral explosion (23039).
-fn start(me) {
-    me.strike(0);
-    me.power(this.power);
-}
+// Jackyl blowing up (23039, a success).
+fn start(me) { this.own_fireworks(me, "shururunoneexplosionparticle"); }

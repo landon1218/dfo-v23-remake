@@ -11,6 +11,7 @@ fn start(me) {
     me.sound("LIGH_GET_02");
     me.make(24010, me.tuned("ot create x offset"), 0, 0, #{
         life: me.info(0),
+        hp: me.info(4),
         radius: me.fixed(1) / 2,
         move_slow: me.info(1),
         jump_slow: me.info(2),

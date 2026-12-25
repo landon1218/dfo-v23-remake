@@ -2,7 +2,7 @@
 //! and do. `docs/SKILLS.md` explains them; keep the two alike.
 
 use crate::{
-    actor::{Actor, Control, Id, Press, State, Swing},
+    actor::{Actor, Control, Id, Press, State, Swing, UNHOLY},
     body::{Motion, Sort},
     code::{Cast, Learned, Me, Pace, Slot},
     room::{Event, Room, Show, TICK},
@@ -68,6 +68,7 @@ impl Me {
     }
 
     fn show(&self, show: Show) {
+        self.of(|a| a.note_show(&show));
         self.room(|r| r.events.push(Event::Show { by: self.id, show }));
     }
 
@@ -89,9 +90,15 @@ impl Me {
     /// Where a picture is: beside the class's others unless the path is a whole one.
     fn picture(&self, file: &str) -> String {
         let file = file.trim_end_matches(".ani").to_lowercase();
-        let whole = ["character/", "common/", "passiveobject/", "monster/", "map/", "remake/", "creature/"];
+        let whole = ["character/", "common/", "passiveobject/", "monster/", "map/", "remake/", "creature/", "worn/"];
         let home = if whole.iter().any(|w| file.starts_with(w)) { "" } else { &*self.home };
         format!("{home}{file}.ani")
+    }
+
+    /// Where a particle file is: a class or thing has them in a folder beside its animations.
+    fn particles(&self, file: &str) -> String {
+        let file = self.picture(file.trim_end_matches(".ptl")).replace("/animation/", "/particle/");
+        format!("{}.ptl", file.trim_end_matches(".ani"))
     }
 
     fn play(&self, motion: Motion) {
@@ -115,14 +122,18 @@ impl Me {
         ([pos[0] + ahead, pos[1] + num(y), pos[2] + num(z)], left)
     }
 
+    /// Whose a thing will be: it may be somebody else's, such as the one's who made this.
+    fn owner(&self, given: Option<&Map>) -> Id {
+        given.and_then(|g| g.get("by")).and_then(|d| Some(d.read_lock::<Self>()?.id)).unwrap_or(self.id)
+    }
+
     fn make(&self, index: i64, [x, y, z]: [&D; 3], given: Map) {
         let (pos, left) = self.spot(x, y, z);
         let number = |key: &str| given.get(key).map(num);
         let (after, life) = (number("after").unwrap_or(0.0), number("life"));
         let left = given.get("left").and_then(|l| l.as_bool().ok()).unwrap_or(left);
         self.room(|r| {
-            // It may be somebody else's, such as the one's who made this.
-            let maker = given.get("by").and_then(|d| Some(d.read_lock::<Self>()?.id)).unwrap_or(self.id);
+            let maker = self.owner(Some(&given));
             let Some(a) = r.actors.get(&maker) else { return };
             r.arrivals.push(Arrival {
                 ms: after,
@@ -137,9 +148,10 @@ impl Me {
 
     fn fling(&self, file: &str, index: i32, [x, y, z]: [&D; 3], given: Option<Map>) {
         let (pos, left) = self.spot(x, y, z);
+        let maker = self.owner(given.as_ref());
         let given = given.map(|given| (self.learned.clone(), D::from(given)));
         self.room(|r| {
-            let Some(a) = r.actors.get(&self.id) else { return };
+            let Some(a) = r.actors.get(&maker) else { return };
             let first = Arrival { pos, left, given, ..Arrival::of(a, Sort::Object, index) };
             r.throw_out(&file.to_lowercase(), first);
         });
@@ -248,6 +260,9 @@ macro_rules! looks {
 pub(crate) fn teach(engine: &mut Engine) {
     engine.register_type_with_name::<Me>("Me");
     looks!(engine,
+        // To tell one from another in notes, which keep only numbers.
+        "id" => |a| a.id as i64,
+        "by_hand" => |a| a.by_hand,
         "x" => |a| f64::from(a.pos[0]),
         "y" => |a| f64::from(a.pos[1]),
         "z" => |a| f64::from(a.pos[2]),
@@ -458,10 +473,19 @@ fn playing(engine: &mut Engine) {
             "run" => state == State::Run,
             "last shot" => state == State::Shoot(crate::guns::GunStep::LastShot),
             "skill" => matches!(state, State::Skill(..)),
+            "lying" => matches!(state, State::Lying | State::GetUp),
             _ => matches!(state, State::Stand | State::Walk | State::Run),
         }
     }
     engine.register_fn("doing", |me: &mut Me, what: &str| me.of(|a| is(a.state, what)));
+    // How long it still lies on the ground, in ms; -1 when it does not.
+    engine.register_get("rises_in", |me: &mut Me| {
+        me.of(|a| match a.state {
+            State::Lying => f64::from(a.clip_left()),
+            State::GetUp => 0.0,
+            _ => -1.0,
+        })
+    });
     // Which of the ordinary attacks it is at, from 0; -1 if none.
     engine.register_get("attack_number", |me: &mut Me| {
         me.of(|a| if let State::Attack(n) = a.state { i64::from(n) } else { -1 })
@@ -509,6 +533,8 @@ fn playing(engine: &mut Engine) {
                 "attack" => p == Press::Attack,
                 "jump" => p == Press::Jump,
                 "any" => true,
+                // The skill key alone, or if no skill took it.
+                "skill key" => p == Press::Skill(0),
                 _ => own.is_some_and(|s| p == Press::Skill(s)),
             };
             a.take_press(want).is_some()
@@ -626,9 +652,17 @@ fn moving(engine: &mut Engine) {
 }
 
 fn striking(engine: &mut Engine) {
-    // One of the `[etc attack info]` files of the class or object.
+    // One of the `[etc attack info]` files of the class or object. An object that has none has only the one it is
+    // born with.
     engine.register_fn("strike", |me: &mut Me, n: i64| {
-        let info = me.of(|a| a.body.etc_attacks.get(n as usize).cloned().flatten());
+        let info = me.of(|a| {
+            let only = a.sort() == Sort::Object && n == 0 && a.body.etc_attacks.is_empty();
+            if only {
+                a.body.attacks.get(&Motion::Waiting).cloned()
+            } else {
+                a.body.etc_attacks.get(n as usize).cloned().flatten()
+            }
+        });
         me.strike(info);
     });
     engine.register_fn("strike", |me: &mut Me, file: &str| {
@@ -655,6 +689,8 @@ fn striking(engine: &mut Engine) {
     engine.register_fn("spare", |me: &mut Me, foe: Me| me.swing(|s| s.done.push(foe.id)));
     engine.register_get("struck", |me: &mut Me| me.swing(|s| s.done.len() as i64));
     engine.register_fn("percent", |me: &mut Me, p: D| me.swing(|s| s.boost.rate = num(&p) * 0.01));
+    // So many percent more than now.
+    engine.register_fn("more", |me: &mut Me, p: D| me.swing(|s| s.boost.rate *= 1.0 + num(&p) * 0.01));
     // Damage on top that no bonus changes.
     engine.register_fn("plus", |me: &mut Me, n: D| me.swing(|s| s.boost.add = num(&n)));
     // For blows with a strength of their own rather than the weapon's.
@@ -662,6 +698,23 @@ fn striking(engine: &mut Engine) {
     engine.register_fn("push", |me: &mut Me, n: D| me.swing(|s| s.push = num(&n)));
     engine.register_fn("raise", |me: &mut Me, n: D| me.swing(|s| s.lift = num(&n)));
     engine.register_fn("critical", |me: &mut Me, n: D| me.blow(|i| i.critical += num(&n)));
+    // It strikes nobody further ahead than this, however long its boxes are.
+    engine.register_fn("reach", |me: &mut Me, n: D| me.swing(|s| s.reach = Some(num(&n))));
+    // The undead, devils and spirits take this share of the harm, in percent.
+    engine.register_fn("unholy", |me: &mut Me, n: D| me.swing(|s| s.harder(&UNHOLY, num(&n) * 0.01)));
+    engine.register_get("unholy", |me: &mut Me| {
+        me.of(|a| a.body.categories.iter().any(|c| UNHOLY.contains(&c.as_str())))
+    });
+    // Other kinds, as `[category]` of a monster names them.
+    engine.register_fn("against", |me: &mut Me, kinds: Array, n: D| {
+        let kinds: Vec<String> = kinds.into_iter().filter_map(|k| k.into_string().ok()).collect();
+        me.swing(|s| s.harder(&kinds, num(&n) * 0.01));
+    });
+    // The boxes of another animation strike, frame by frame.
+    engine.register_fn("boxes", |me: &mut Me, file: &str| {
+        let clip = me.room(|r| r.library.as_ref().and_then(|l| l.clip(file)));
+        me.swing(|s| s.boxes = clip);
+    });
     // Chance to miss on top of the attack's own, in percent.
     engine.register_fn("stuck", |me: &mut Me, n: D| me.blow(|i| i.stuck += num(&n)));
     engine.register_fn("hit_sound", |me: &mut Me, tag: &str| me.blow(|i| i.hit_sound = Some(tag.to_owned())));
@@ -729,6 +782,12 @@ fn others(engine: &mut Engine) {
         let (id, learned) = (me.id, me.learned.clone());
         me.room(|r| r.shoot(id, aim, learned, given));
     });
+    // The sound that the gun in hand makes, for shots that send no bullet off.
+    engine.register_fn("shot_sound", |me: &mut Me| {
+        if let Some(kit) = me.of(|a| a.body.gun.clone()) {
+            me.show(Show::Sound(kit.gun.shot_sound.clone()));
+        }
+    });
     // A number of the gun in hand, with what skills change: "shots", "jump shots", "recoil", "reaction" and "delay"
     // (ms), "reload", "draw" and "rapid" (1 is normal), "walk delay" (ms), "piercing", and where bullets leave:
     // "level ahead", "level up", "low ...", "air ...". 0 without a gun.
@@ -765,6 +824,8 @@ fn others(engine: &mut Engine) {
     // The same in a circle as it looks from above and aside.
     engine.register_fn("foes_round", |me: &mut Me, radius: D| me.round(true, num(&radius)));
     engine.register_fn("friends_round", |me: &mut Me, radius: D| me.round(false, num(&radius)));
+    // How many ms are left until its time here is up; 0 if it stays for good.
+    engine.register_get("life_left", |me: &mut Me| f64::from(me.of(|a| a.life_ms.unwrap_or(0.0))));
     // One that hovers comes down to the ground, or goes up again.
     engine.register_fn("hover", |me: &mut Me, on: bool| me.of(|a| a.grounded = !on));
     // It ends its own life.
@@ -788,9 +849,11 @@ fn others(engine: &mut Engine) {
     });
     // What an ordinary monster of this level has here.
     engine.register_fn("monster_hp", |me: &mut Me, level: D| {
-        me.room(|r| r.library.as_ref().map_or(1.0, |l| {
-            l.tables.monster(num(&level).max(1.0) as u32).hp * l.tables.difficulty[r.difficulty.min(3)].rate_hp
-        }))
+        me.room(|r| {
+            r.library.as_ref().map_or(1.0, |l| {
+                l.tables.monster(num(&level).max(1.0) as u32).hp * l.tables.difficulty[r.difficulty.min(3)].rate_hp
+            })
+        })
     });
     // It opens, and whatever the map has put into it comes out.
     engine.register_fn("clear_the_way", |me: &mut Me| me.of(|a| a.let_by = true));
@@ -869,9 +932,8 @@ fn others(engine: &mut Engine) {
         let index = num(&index) as i32;
         let id = me.id;
         let mine = me.room(|r| {
-            let own = |a: &&Actor| {
-                a.master == Some(id) && !a.gone && a.alive() && (index == 0 || a.body.index == index)
-            };
+            let own =
+                |a: &&Actor| a.master == Some(id) && !a.gone && a.alive() && (index == 0 || a.body.index == index);
             r.actors.values().filter(own).map(|a| a.id).collect::<Vec<_>>()
         });
         mine.into_iter().map(|id| D::from(me.other(id))).collect()
@@ -905,7 +967,8 @@ fn others(engine: &mut Engine) {
     engine.register_fn("touches", |a: &mut Me, b: Me| {
         a.room(|r| {
             let (Some(a), Some(b)) = (r.actors.get(&a.id), r.actors.get(&b.id)) else { return false };
-            let boxes = |x: &Actor| x.clip_frame().into_iter().flat_map(|f| &f.body).map(|b| x.place(b)).collect::<Vec<_>>();
+            let boxes =
+                |x: &Actor| x.clip_frame().into_iter().flat_map(|f| &f.body).map(|b| x.place(b)).collect::<Vec<_>>();
             let theirs = boxes(b);
             boxes(a).iter().any(|one| theirs.iter().any(|other| crate::actor::overlap(one, other)))
         })
@@ -918,7 +981,9 @@ fn others(engine: &mut Engine) {
             }
         });
     });
-    engine.register_fn("make", |me: &mut Me, index: D, x: D, y: D, z: D| me.make(num(&index) as i64, [&x, &y, &z], Map::new()));
+    engine.register_fn("make", |me: &mut Me, index: D, x: D, y: D, z: D| {
+        me.make(num(&index) as i64, [&x, &y, &z], Map::new())
+    });
     engine.register_fn("make", |me: &mut Me, index: D, x: D, y: D, z: D, given: Map| {
         me.make(num(&index) as i64, [&x, &y, &z], given);
     });
@@ -933,10 +998,11 @@ fn others(engine: &mut Engine) {
     engine.register_fn("summon", |me: &mut Me, index: D, level: D, x: D, y: D, life: D| {
         let index = num(&index) as i32;
         let (pos, left) = me.spot(&x, &y, &D::ZERO);
-        let id = me.id;
+        let (id, skill_level) = (me.id, me.learned.as_ref().map_or(0.0, |l| l.level as f32));
         me.room(|r| {
             let Some(a) = r.actors.get(&id) else { return };
             r.arrivals.push(Arrival {
+                skill_level,
                 level: num(&level).max(1.0) as u32,
                 pos: [pos[0], pos[1], 0.0],
                 left,
@@ -1033,6 +1099,21 @@ fn living(engine: &mut Engine) {
             a.refresh_stats();
         });
     });
+    // A monster is so many levels weaker from now on, with the same share of its health.
+    engine.register_fn("sink", |me: &mut Me, levels: D| {
+        let (index, level) = me.of(|a| (a.body.index, a.stats.level));
+        let level = level.saturating_sub(num(&levels).max(0.0) as u32).max(1);
+        let lower = |r: &mut Room| r.library.clone().and_then(|l| l.monster(index, level, r.difficulty).ok());
+        let Some(body) = me.room(lower) else { return };
+        me.of(|a| {
+            if a.sort() == Sort::Monster {
+                let share = a.hp / a.stats.hp_max.max(1.0);
+                a.body = body;
+                a.refresh_stats();
+                a.hp = a.stats.hp_max * share;
+            }
+        });
+    });
     engine.register_fn("unboost", |me: &mut Me, key: &str| {
         me.of(|a| {
             a.named.remove(key);
@@ -1101,6 +1182,21 @@ fn living(engine: &mut Engine) {
 }
 
 fn showing(engine: &mut Engine) {
+    // Another form, from `remake/form/`: its own attacks, or another body altogether, until it is left again.
+    engine.register_fn("take_form", |me: &mut Me, name: &str| {
+        let library = me.room(|r| r.library.clone());
+        match library.map(|l| l.shape(name)) {
+            Some(Ok(form)) => me.of(|a| a.take_form(form)),
+            Some(Err(e)) => return eprintln!("form {name}: {e:#}"),
+            None => return,
+        }
+        me.show(Show::Form { name: name.to_owned(), on: true });
+    });
+    engine.register_fn("leave_form", |me: &mut Me, name: &str| {
+        if me.of(|a| a.leave_form(name)) {
+            me.show(Show::Form { name: name.to_owned(), on: false });
+        }
+    });
     // With the fighter until it has played or the skill ends. The layer says before (1) or behind (-1) the body.
     engine.register_fn("effect", |me: &mut Me, file: &str, layer: i64| {
         me.attach(file, layer, [&D::ZERO, &D::ZERO], false, &D::ONE);
@@ -1110,6 +1206,15 @@ fn showing(engine: &mut Engine) {
     });
     engine.register_fn("effect", |me: &mut Me, file: &str, layer: i64, x: D, y: D, size: D| {
         me.attach(file, layer, [&x, &y], false, &size);
+    });
+    // Pictures of the weapon in hand in one frame of a motion, such as `etc 12`, one for each of its layers.
+    engine.register_fn("weapon_pictures", |me: &mut Me, motion: &str, frame: i64| {
+        me.of(|a| {
+            let file = a.body.weapon_file.as_ref();
+            // All weapons have a part behind the body and one before it.
+            let layers = file.into_iter().flat_map(|f| (0..2).map(move |n| (n, f)));
+            layers.map(|(n, f)| D::from(format!("worn/{}/{n}/{motion}/{frame}/{f}", a.body.index))).collect::<Array>()
+        })
     });
     // Goes on until `drop`, again and again.
     engine.register_fn("wear", |me: &mut Me, file: &str, layer: i64| {
@@ -1121,12 +1226,33 @@ fn showing(engine: &mut Engine) {
     engine.register_fn("wear", |me: &mut Me, file: &str, layer: i64, x: D, y: D, size: D| {
         me.attach(file, layer, [&x, &y], true, &size);
     });
+    // Goes on for so long after the last time this was said.
+    engine.register_fn("glow", |me: &mut Me, file: &str, layer: i64, ms: D| {
+        let (picture, ms) = (me.picture(file), num(&ms));
+        let known = me.of(|a| {
+            let old = a.glows.iter_mut().find(|(f, _)| *f == picture);
+            let known = old.map(|(_, left)| *left = ms).is_some();
+            if !known {
+                a.glows.push((picture.clone(), ms));
+            }
+            known
+        });
+        if !known {
+            me.attach(file, layer, [&D::ZERO, &D::ZERO], true, &D::ONE);
+        }
+    });
     // An object's own motions upon it.
     engine.register_fn("effect", |me: &mut Me, n: i64, layer: i64| {
         me.attach(&me.own_picture(n), layer, [&D::ZERO, &D::ZERO], false, &D::ONE);
     });
+    engine.register_fn("effect", |me: &mut Me, n: i64, layer: i64, x: D, y: D| {
+        me.attach(&me.own_picture(n), layer, [&x, &y], false, &D::ONE);
+    });
     engine.register_fn("wear", |me: &mut Me, n: i64, layer: i64| {
         me.attach(&me.own_picture(n), layer, [&D::ZERO, &D::ZERO], true, &D::ONE);
+    });
+    engine.register_fn("wear", |me: &mut Me, n: i64, layer: i64, x: D, y: D| {
+        me.attach(&me.own_picture(n), layer, [&x, &y], true, &D::ONE);
     });
     engine.register_fn("drop", |me: &mut Me, n: i64| me.show(Show::Detach(me.picture(&me.own_picture(n)))));
     engine.register_fn("drop", |me: &mut Me, file: &str| me.show(Show::Detach(me.picture(file))));
@@ -1138,6 +1264,37 @@ fn showing(engine: &mut Engine) {
     engine.register_fn("burst", |me: &mut Me, file: &str, x: D, y: D, z: D| {
         let (pos, left) = me.spot(&x, &y, &z);
         me.show(Show::Particle { file: file.to_lowercase(), pos, left });
+    });
+    // A picture flies from [x, y, z] in the room to this one: #{ head, tail, from, up, ms, bow }.
+    engine.register_fn("dart", |me: &mut Me, given: Map| {
+        let word = |key: &str| given.get(key).and_then(|d| d.clone().into_string().ok());
+        let number = |key: &str| given.get(key).map(num);
+        let from = given.get("from").and_then(|d| d.clone().into_array().ok()).unwrap_or_default();
+        let at = |i: usize| from.get(i).map_or(0.0, num);
+        me.show(Show::Dart {
+            file: word("head").map(|f| me.picture(&f)).unwrap_or_default(),
+            tail: word("tail").map(|f| me.picture(&f)).unwrap_or_default(),
+            from: [at(0), at(1), at(2)],
+            up: number("up").unwrap_or(50.0),
+            ms: number("ms").unwrap_or(500.0),
+            bow: number("bow").unwrap_or(0.0),
+        });
+    });
+    // A picture goes round this one until it is dropped: from this part of the circle, how far away, how high, how fast.
+    engine.register_fn("orbit", |me: &mut Me, file: &str, part: D, radius: D, up: D, ms: D| {
+        let [part, radius, up, ms] = [part, radius, up, ms].map(|d| num(&d));
+        me.show(Show::Orbit { file: me.picture(file), part, radius, up, ms });
+    });
+    engine.register_fn("darken", |me: &mut Me, percent: D| me.show(Show::Dark(num(&percent))));
+    engine.register_fn("trail", |me: &mut Me, file: &str, gap: D| {
+        me.show(Show::Trail { file: me.picture(file), gap: num(&gap) });
+    });
+    // Goes along, throwing out specks until it is told to stop or is gone.
+    engine.register_fn("pour", |me: &mut Me, file: &str, x: D, y: D, z: D| {
+        me.show(Show::Pour { file: me.particles(file), at: [num(&x), num(&y), num(&z)], on: true });
+    });
+    engine.register_fn("stem", |me: &mut Me, file: &str| {
+        me.show(Show::Pour { file: me.particles(file), at: [0.0; 3], on: false });
     });
     engine.register_fn("sound", |me: &mut Me, tag: &str| me.show(Show::Sound(tag.to_owned())));
     engine.register_fn("weapon_sound", |me: &mut Me, n: i64| me.show(Show::Swing(n as u8)));

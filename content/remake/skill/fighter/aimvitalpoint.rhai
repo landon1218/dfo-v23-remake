@@ -5,6 +5,7 @@ fn start(me) {
     me.effect("aimvitalpoint", 1);
     me.effect("aimvitalpointdust", -1);
     me.sound("FT_FATAL_SPOT");
+    me.sound("BUFF_FATAL_POINT");
 }
 
 fn over(me) { this.after_spell(me); }

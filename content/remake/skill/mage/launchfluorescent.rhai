@@ -6,6 +6,7 @@ fn start(me) {
         me.sound("R_WZ_FLUORE_READY");
         return;
     }
+    me.sound("R_WZ_FLUORE");
     this.eb_mark(me, 3);
     me.effect("launchfluorescentshoot", 1, 44, 60);
     let percent = this.mastered(me, "launchfluorescent", 3, this.by_charge(me, 0, 1));

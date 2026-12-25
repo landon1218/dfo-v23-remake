@@ -31,3 +31,14 @@ fn charging(me, frame, most) {
 
 // A straight line from `low` at no charge to `high` at full charge.
 fn by_charge(low, high, charge) { low + (high - low) * charge / 100 }
+
+// The White Tigers of this Priest that are not leaving, the eldest first.
+fn pack(m) {
+    let all = m.made(24020);
+    all.sort(|a, b| if a.id < b.id { -1 } else { 1 });
+    all.filter(|one| one.recall("leaves") <= 0)
+}
+
+// Will Driver: whether the Monk's weapon stands in the ground, and whether he has it in hand.
+fn planted(me) { !me.made(24002).is_empty() }
+fn armed(me) { me.made(24002).is_empty() }

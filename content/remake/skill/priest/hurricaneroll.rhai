@@ -3,10 +3,13 @@
 // 2 most rolls (two hooks each), 3 how far it draws in, 4 and 5 how fast across and in depth. Fixed: 0 speed forward,
 // 1 the highest an enemy can be drawn from. Code: 00712390 and 0070d7d0 state 0x25 (0 hooks, 1 uppercut);
 // "hrl attraction pos" in data/skill/priest.sd.
+fn ready(me) { this.planted(me) }
+
 fn start(me) {
     if me.stage == 0 {
         this.rolls = 0;
         me.play("etc", 26);
+        me.sound("PR_HROLL");
         me.strike(24);
         me.percent(me.info(0));
         me.move_at(me.fixed(0), 0, 0);
@@ -21,6 +24,7 @@ fn start(me) {
     }
     me.stop();
     me.play("etc", 27);
+    me.sound("PR_HROLL_FIN");
     me.strike(25);
     me.percent(me.info(1));
     me.effect("hurricaneroll/upper", 1);

@@ -1,7 +1,10 @@
 // Taunt: enemies near turn on her; it may take, and they resist bad states worse. Columns: 0 how long, 1 how wide,
 // 2 chance in 0.1%, 3-5 confusion chance, level and time, 7 less mana in percent, 8 resistance to bad states lower.
 fn start(me) {
-    if !this.spell(me, 300) { return me.effect("provocation1", 1); }
+    if !this.spell(me, 300) {
+        me.effect("provocation1", 1);
+        return me.sound("R_FT_PROVOCATION");
+    }
     me.effect("provocation2", 1);
     me.effect("provocation3", 2);
     let wide = me.info(1);

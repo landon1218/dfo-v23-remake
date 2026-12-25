@@ -378,6 +378,20 @@ fn monsters_and_objects_carry_their_scripts() {
     assert!(matches!(minds.action.nodes[0], Node::Ask { ask: Ask::Inside([90.0, 90.0, 40.0, 40.0]), .. }));
 }
 
+/// What an Enchanter works with is in the original's list of all countries only, and ours takes it from there.
+#[test]
+fn lists_of_ours_can_take_from_others() {
+    let content = Content::open(client(), vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../content").into()]).unwrap();
+    let path = "stackable/stackable.usa.lst";
+    let (before, now) = (CONTENT.list(path).unwrap(), content.list(path).unwrap());
+    let all = content.list("stackable/stackable.lst").unwrap();
+    let taken: Vec<i32> = now.keys().filter(|i| !before.contains_key(i)).copied().collect();
+    let wanted: Vec<i32> = [3227].into_iter().chain(3600..=3637).chain(5800..=5837).collect();
+    assert_eq!(taken, wanted);
+    assert!(taken.iter().all(|i| now[i] == all[i] && content.exists(&now[i])));
+    assert!(before.iter().all(|(i, file)| &now[i] == file));
+}
+
 #[test]
 fn usable_items_shops_and_prices() {
     check(".stk", |p| Stackable::load(&CONTENT, 0, p));

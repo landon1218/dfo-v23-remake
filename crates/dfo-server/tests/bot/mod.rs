@@ -221,6 +221,9 @@ pub struct Bot {
     pub tower: Vec<(Option<Id>, String)>,
     pub challengers: Vec<String>,
     pub duels: Vec<DuelEnd>,
+    /// It uses no Tokens, and what it heard when it was beaten.
+    pub stays_down: bool,
+    pub down: Option<Down>,
 }
 
 impl Bot {
@@ -247,6 +250,8 @@ impl Bot {
             plans: Default::default(),
             held_up: ([0.0; 2], 0),
             strays: ([0; 2], 0, 0),
+            stays_down: false,
+            down: None,
             library,
             content,
             map: None,
@@ -376,7 +381,14 @@ impl Bot {
             | ToClient::Guild(_)
             | ToClient::GuildInvite { .. }
             | ToClient::GuildSaid { .. }
+            | ToClient::WarDeclared { .. }
+            | ToClient::DuelGoes(_)
+            | ToClient::Arenas { .. }
+            | ToClient::Room(_)
+            | ToClient::RoomSaid { .. }
+            | ToClient::RoomInvite { .. }
             | ToClient::Fireworks { .. } => {}
+            ToClient::Down(down) => self.down = Some(down),
             ToClient::Challenged { ref from } => self.challengers.push(from.clone()),
             ToClient::DuelOver(end) => self.duels.push(end),
             ToClient::Hello { .. } | ToClient::Welcome => {}
@@ -395,7 +407,7 @@ impl Bot {
             }
             if let ToClient::Snapshot { .. } = self.hear() {
                 self.look_around();
-                if self.me().is_some_and(|me| me.state == State::Dead) {
+                if !self.stays_down && self.me().is_some_and(|me| me.state == State::Dead) {
                     if let Some(watch) = self.watch.as_mut() {
                         watch.1 += 1;
                     }

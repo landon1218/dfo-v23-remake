@@ -1,5 +1,2 @@
-// Mega Drill explosion (23051).
-fn start(me) {
-    me.strike(0);
-    me.power(this.power);
-}
+// The Mega Drill blowing up (23051).
+fn start(me) { this.fireworks(me, "none"); }

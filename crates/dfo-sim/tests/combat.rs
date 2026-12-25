@@ -51,7 +51,7 @@ fn bodies_hold_the_original_numbers() {
     let g = goblin(1);
     assert_eq!((g.stats.hp_max, g.stats.physical_defense, g.stats.hit_recovery), (50.0, 150.0, 500.0));
     let habits = g.habits.as_ref().unwrap();
-    assert_eq!((habits.sight, habits.warlike, habits.attack_delay_ms), (300.0, 60.0, 1500.0));
+    assert_eq!((g.stats.sight, g.stats.warlike, habits.attack_delay_ms), (300.0, 60.0, 1500.0));
     assert_eq!(habits.attacks.iter().map(|c| (c.attack, c.weight)).collect::<Vec<_>>(), [(0, 20.0)]);
 }
 
@@ -613,4 +613,105 @@ fn solid_objects_leave_a_way_through_every_dungeon_room() {
         }
     }
     assert!(closed.is_empty(), "{} rooms:\n{}", closed.len(), closed.join("\n"));
+}
+
+#[test]
+fn bare_hands_strike_who_stands_close() {
+    for job in 0..5 {
+        if job == 2 {
+            continue;
+        }
+        let mut r = room();
+        let body = Arc::new(LIBRARY.player(job, 0, 10, &[]).unwrap());
+        r.add(Actor::new(1, 0, body, [100.0, 200.0, 0.0]));
+        r.add(Actor::new(2, 1, dummy(1), [145.0, 200.0, 0.0]));
+        r.actors.get_mut(&1).unwrap().control = Control { presses: vec![Press::Attack], ..Control::default() };
+        run(&mut r, 1500.0, |_| {});
+        let target = r.actors.get(&2);
+        assert!(target.is_none_or(|t| t.hp < t.stats.hp_max), "class {job} hits nobody");
+    }
+}
+
+#[test]
+fn weakness_takes_a_share_of_what_is_left() {
+    let mut r = room();
+    r.add(Actor::new(1, 0, slayer(20), [100.0, 200.0, 0.0]));
+    r.add(Actor::new(2, 1, dummy(20), [900.0, 200.0, 0.0]));
+    let full = r.actors[&1].hp;
+    r.afflict(Some(2), 1, "weakness", &[100.0, 20.0, 50.0]);
+    assert!((r.actors[&1].hp - full / 2.0).abs() <= 1.0, "{} of {full}", r.actors[&1].hp);
+    for _ in 0..40 {
+        r.afflict(Some(2), 1, "weakness", &[100.0, 20.0, 50.0]);
+    }
+    assert!(r.actors[&1].alive() && r.actors[&1].hp >= 1.0, "it never kills");
+}
+
+#[test]
+fn whoever_is_confused_loses_the_way() {
+    // How close goblins come to someone within ten seconds, on average.
+    let closest = |confused: bool| {
+        let tries = (1..=8).map(|seed| {
+            let mut r = Room::new(Ground::open(2000.0, 400.0), seed).with_library(LIBRARY.clone(), 0);
+            r.add(Actor::new(1, 0, slayer(60), [600.0, 200.0, 0.0]));
+            r.add(Actor::new(2, 1, goblin(10), [880.0, 200.0, 0.0]));
+            let mut gap = f32::MAX;
+            for _ in 0..10 {
+                if confused {
+                    r.afflict(None, 2, "confuse", &[1000.0, 60.0, 5000.0]);
+                }
+                run(&mut r, 1000.0, |r| {
+                    gap = gap.min(r.actors.get(&2).map_or(f32::MAX, |g| (g.pos[0] - r.actors[&1].pos[0]).abs()));
+                });
+            }
+            gap
+        });
+        tries.sum::<f32>() / 8.0
+    };
+    let (clear, confused) = (closest(false), closest(true));
+    println!("closest: {clear}, confused {confused}");
+    assert!(clear + 40.0 < confused, "{clear} and {confused}");
+}
+
+/// Whoever keeps losing duels gets a little help in the next one.
+#[test]
+fn losing_duels_makes_one_a_little_stronger() {
+    let duels = dfo_data::Duels::load(&LIBRARY.content).unwrap();
+    assert_eq!(duels.comfort(0), None);
+    assert_eq!(duels.comfort(1), Some([10.0, 3.0, -1.0, 10.0, 0.0]));
+    assert_eq!(duels.comfort(9), Some([20.0, 6.0, -3.0, 20.0, 10.0]));
+    let mut me = Actor::new(1, CHARACTERS, Arc::new(LIBRARY.player(0, 0, 40, &[]).unwrap()), [0.0; 3]);
+    let before = me.stats.clone();
+    me.set_comfort(duels.comfort(3));
+    assert_eq!(me.stats.physical_critical, before.physical_critical + 20.0);
+    assert_eq!((me.stats.evasion, me.stats.hit_rate), (before.evasion + 60.0, before.hit_rate + 30.0));
+    me.set_comfort(None);
+    assert_eq!(me.stats, before);
+
+    // From the 21st rank on it is one's place among everybody that counts, and those at the very top lose points.
+    let top = duels.contended();
+    assert_eq!((duels.rank(top), duels.rank(top - 1)), (20, 19));
+    let title = |better: usize| duels.title(top, better);
+    assert_eq!([0, 9, 10, 30, 60, 100, 149, 150].map(title), [34, 34, 33, 32, 31, 30, 30, 20]);
+    assert_eq!(duels.title(top - 1, 0), 19);
+    assert_eq!(duels.faded(top, 100), top);
+    assert_eq!(duels.faded(9_000_000, 10), 8_930_000);
+    assert_eq!(duels.rank(duels.faded(9_000_000, 9_999)), 29);
+}
+
+#[test]
+fn the_beaten_lie_on_the_ground() {
+    for height in [0.0, 80.0] {
+        let mut r = room();
+        r.add(Actor::new(1, CHARACTERS, slayer(1), [300.0, 200.0, height]));
+        run(&mut r, 50.0, |_| {});
+        r.blow(1, 1, 1e6, None);
+        run(&mut r, 1500.0, |_| {});
+        let me = &r.actors[&1];
+        let lying = (State::Dead, Motion::Down, me.body.down_frames[1], 0.0);
+        assert_eq!((me.state, me.motion.clone(), me.frame, me.pos[2]), lying);
+        // Up again, as ever.
+        r.revive(1, 1.0);
+        run(&mut r, 100.0, |_| {});
+        assert_eq!(r.actors[&1].state, State::Stand);
+    }
 }

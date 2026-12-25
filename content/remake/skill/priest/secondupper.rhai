@@ -11,5 +11,5 @@ fn start(me) {
     me.raise(me.info(1));
     me.slide(me.fixed(0), me.fixed(1));
     me.sound("PR_SE_UPPER");
-    me.sound("DUPPER");
+    me.sound("SUPPER_01");
 }

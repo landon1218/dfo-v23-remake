@@ -3,6 +3,7 @@ fn start(me) {
     me.play("etc", 46);
     this.cast_first(me);
     me.wear("reflectguard/charge", 1, -35, -68);
+    if me.recall("wave marks") > 0 { me.effect("reflectguard/font", 2, -35, -68); }
 }
 
 fn tick(me) {
@@ -12,7 +13,7 @@ fn tick(me) {
 fn frame(me, n) {
     if n == 1 { me.effect("reflectguard/slash", 2); }
     if n == 4 {
-        me.sound("GHOST_BAL");
+        me.sound("GHOST_BALL");
         me.sound("SM_RETURN_DISK");
         let more = max(0.0, me.recall("wave marks") - 1);
         let size = (me.info(2) + me.info(6) * more) / 10;

@@ -1,5 +1,4 @@
-// Female Gunner Photon Bomb initial explosion (22259).
+// The burst of a Photon Bomb (22259).
 fn start(me) {
-    me.strike(0);
-    me.percent(this.percent);
+    me.effect(0, -1);
 }

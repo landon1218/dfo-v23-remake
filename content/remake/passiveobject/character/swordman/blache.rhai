@@ -5,7 +5,6 @@ fn start(me) {
     for foe in me.foes_round(this.reach) { me.hit(foe); }
     me.disarm();
     me.shake(8, 800);
-    me.sound("BLACHE_APPEAR");
 }
 
 fn frame(me, n) {
@@ -18,6 +17,9 @@ fn frame(me, n) {
         if !foe.alive { dead += 1; }
     }
     me.disarm();
+    me.effect(9, -1);
+    me.effect(10, -1);
+    me.effect(11, 4);
     me.shake(12, 800);
     if dead > 0 { me.master.boost("blache eats", this.wit_ms, #{ intelligence: this.wit * min(dead, this.most) }); }
 }

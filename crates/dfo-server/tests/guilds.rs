@@ -92,6 +92,7 @@ fn guilds_are_founded_and_grow() {
         };
         let guild = Fellowship {
             name: "Oldies".into(), mark: 5, level: 1, exp: 1350, notice: String::new(), skills: [].into(), members: vec![cole],
+            wars: [0; 2],
         };
         db.found_guild(&guild).unwrap();
     }

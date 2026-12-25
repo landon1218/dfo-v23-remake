@@ -1,6 +1,7 @@
 // Apply Poison: her blows poison for a while. Columns: 0 how long, 1 chance in 0.1%, 2 level, 3 poison time, 4 damage.
 fn start(me) {
-    if !this.spell(me, 300) { return; }
+    if !this.spell(me, 300) { return me.sound("R_FT_POISON_SPREAD"); }
+    me.sound("BUFF_POISON_SPREAD");
     me.linger(me.info(0));
 }
 

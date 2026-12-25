@@ -4,6 +4,8 @@
 // 7 the stun's level, 8 how long. Fixed: 0 presses a second for the most, 1 how fast then in percent, 2 how long the
 // blows hold enemies, in percent. Code: 00712390 and 0070d7d0 state 0x18 (0 a blow, 1 the last); where the weapon
 // lands by its kind, the table in 0070d7d0.
+fn ready(me) { this.armed(me) }
+
 fn start(me) {
     if me.stage == 0 && this.blows == () {
         this.blows = 0;
@@ -16,7 +18,7 @@ fn start(me) {
         me.play("etc", 28);
         me.strike(26);
         me.percent(me.info(0));
-        me.effect("repeatedsmash/swingstart", 1);
+        me.effect(if this.blows == 1 { "repeatedsmash/swingstart" } else { "repeatedsmash/swingrepeat" }, 1);
         me.sound("PR_RATK");
         me.sound("NANK_FLASH_01");
     } else {
@@ -50,7 +52,7 @@ fn frame(me, n) {
     this.landed = true;
     let ahead = [133, 121, 171, 179, 155][max(0, min(me.weapon, 4))];
     if me.stage == 0 {
-        me.scene("repeatedsmash/crashrepeat1", ahead, 0, 0);
+        for n in 1..=2 { me.scene("repeatedsmash/crashrepeat" + n, ahead, n - 1, 0); }
         me.sound("NANK_CRASH");
         return;
     }

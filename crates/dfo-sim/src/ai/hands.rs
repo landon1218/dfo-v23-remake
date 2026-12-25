@@ -9,7 +9,7 @@ use crate::{
     fighters::Role,
     room::{Event, Room, Show},
     rules::Rng,
-    script::Arrival,
+    script::{Arrival, NO_SIDE},
 };
 use dfo_data::{Cue, Key, KeyStep, Until, Value};
 use std::{
@@ -25,6 +25,14 @@ const PATIENCE_MS: f32 = 3000.0;
 /// Both are guesses.
 const BREATH_MS: f32 = 3000.0;
 const IDLE_MS: f32 = 8000.0;
+/// From how far a shot is seen coming, how fast it has to be, how far off its line is out of its way, how far one steps
+/// aside and how long nothing else counts then. All ours.
+const SHOT_SEEN: f32 = 350.0;
+const SHOT_SPEED: f32 = 100.0;
+const SHOT_WIDTH: f32 = 25.0;
+const SIDESTEP: f32 = 45.0;
+/// How long they stay aside once it has flown past.
+const DODGE_MS: f32 = 100.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Finger {
@@ -328,6 +336,9 @@ impl Room {
                 self.speak(id, mind, |c| c == Cue::Stand);
             }
         }
+        if let Some(ms) = self.dodge(id, mind, role) {
+            mind.move_ms = ms;
+        }
         let me = &self.actors[&id];
         if mind.move_ms <= 0.0 {
             mind.move_ms = habits.move_think_ms.max(16.0);
@@ -338,6 +349,33 @@ impl Room {
         }
         let control = mind.walk(me);
         self.actors.get_mut(&id).expect("looked up above").control = control;
+    }
+
+    /// Step out of the way of a shot that comes along its line, as often as its `[far attack reaction rate]` says.
+    /// The notes call that how it answers attacks from afar; that this means getting out of the way is ours. How long
+    /// it had better stay there comes back.
+    fn dodge(&mut self, id: Id, mind: &mut Mind, role: &Role) -> Option<f32> {
+        let me = &self.actors[&id];
+        mind.shots.retain(|shot| self.actors.contains_key(shot));
+        let coming = |a: &&Actor| {
+            let gap = me.pos[0] - a.pos[0];
+            let near = gap.abs() < SHOT_SEEN && (me.pos[1] - a.pos[1]).abs() < SHOT_WIDTH;
+            let foe = a.sort() == Sort::Object && a.team != me.team && a.team != NO_SIDE && a.swing.is_some();
+            foe && near && a.vel[0].abs() > SHOT_SPEED && a.vel[0] * gap > 0.0 && !mind.shots.contains(&a.id)
+        };
+        let shot = self.actors.values().find(coming)?;
+        let (depth, ms) = (shot.pos[1], (me.pos[0] - shot.pos[0]) / shot.vel[0] * 1000.0 + DODGE_MS);
+        mind.shots.push(shot.id);
+        if !self.rng.percent(role.who.wary) {
+            return None;
+        }
+        let me = &self.actors[&id];
+        let away = if me.pos[1] < depth { -1.0 } else { 1.0 };
+        let ways = [away, -away].map(|way| [me.pos[0], me.pos[1] + way * SIDESTEP]);
+        let way = ways.into_iter().find(|spot| self.ground.fits(*spot, me.reach, false))?;
+        mind.run = false;
+        mind.path = vec![way];
+        Some(ms)
     }
 
     /// Ask its trees what to do next: press keys, or go somewhere.

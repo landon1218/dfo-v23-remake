@@ -1,7 +1,6 @@
 //! Which rooms a run is made of, who guards the way to its boss, and who comes along with the players.
 
 use super::{CHARACTERS, Conn, Game, MONSTERS, Run, Where, inside_of};
-use anyhow::{Result, bail};
 use dfo_data::{Dungeon, Map, Maze};
 use dfo_protocol::ToClient;
 use dfo_sim::Id;
@@ -179,14 +178,5 @@ impl Game {
             actor.stand();
             scene.enter(actor, 0);
         }
-    }
-
-    /// No more than so many Tokens for all of them together, in a few dungeons.
-    pub(super) fn check_party_coins(&self, run: &Run) -> Result<()> {
-        let used: u32 = run.gains.values().map(|g| g.tokens).sum();
-        if let Some(most) = run.dungeon.coins.filter(|most| used >= *most) {
-            bail!("A party can use no more than {most} Tokens here.");
-        }
-        Ok(())
     }
 }

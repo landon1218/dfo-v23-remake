@@ -5,6 +5,7 @@ fn start(me) {
         me.sound("R_PR_DWALL");
         return;
     }
+    me.sound("DW_OPEN");
     me.make(24004, 60, 0, 0, #{ hp: me.info(0), life: me.info(1), speed: me.fixed(1) });
 }
 

@@ -167,9 +167,14 @@ fn every_quest_can_be_accepted() {
             let q = &world.quests[&quest];
             if let Some(no) = answer(bot, ToServer::AcceptQuest { quest }, "You have accepted") {
                 wrong.push(format!("{quest} {} as {visit:?}: {no}", q.name));
+                continue;
             }
-            if q.can_give_up {
-                answer(bot, ToServer::AbandonQuest { quest }, "You have abandoned");
+            // In town nearly all can be given up again; those that are only a walk may be done already.
+            let done = bot.quest(quest).is_some_and(|s| s.ready);
+            if let Some(no) = answer(bot, ToServer::AbandonQuest { quest }, "You have abandoned")
+                && !done
+            {
+                wrong.push(format!("{quest} {} as {visit:?}: {no}", q.name));
             }
         }
         wrong
@@ -225,4 +230,26 @@ fn every_quest_is_paid_for() {
         wrong
     });
     judge("paid for", total, wrong);
+}
+
+/// Some quests bring the next one with them, without a word to whoever has it.
+#[test]
+fn some_quests_lead_right_on() {
+    let world = world();
+    let mut seen = 0;
+    for (visit, some) in world.visits(|q| q.taker) {
+        for n in some {
+            // At the end of a chain they name the first quest of another class.
+            let follows = |next: &i32| world.quests.get(next).is_some_and(|q| q.after.contains(&vec![n]));
+            let Some(next) = world.quests[&n].next.filter(follows) else { continue };
+            let wire = Wire::near_with(world.content.clone(), &[world.someone(visit, &[n, next], &[n])], 1);
+            let mut bot = Bot::over(wire, world.content.clone());
+            bot.enter_the_game();
+            assert_eq!(answer(&mut bot, ToServer::FinishQuest { quest: n, choice: 0 }, "You have completed"), None, "{n}");
+            bot.until("be on the next one", 5, |b| b.quest(next).is_some() && b.quest(n).is_none(), |_| Control::default());
+            seen += 1;
+        }
+    }
+    println!("{seen} quests lead right on to another");
+    assert!(seen >= 13, "{seen}");
 }

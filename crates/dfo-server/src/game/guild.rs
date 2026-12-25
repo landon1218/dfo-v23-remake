@@ -6,7 +6,7 @@ use super::{services::now, *};
 use crate::db::Post;
 use anyhow::ensure;
 use dfo_data::GuildRules;
-use dfo_protocol::{Badge, Guild, GuildLesson, GuildMember, GuildStep};
+use dfo_protocol::{Badge, DuelMode, Guild, GuildLesson, GuildMember, GuildStep};
 use serde::{Deserialize, Serialize};
 
 /// Six, as there are six medals in `interface/guild_rank.img`. Its texts only tell of recruits.
@@ -18,6 +18,8 @@ const RECRUIT: u8 = 5;
 const MARKS: u8 = 101;
 /// How many fit into a guild at first, and how many more with each level.
 const MEMBERS: [usize; 2] = [20, 10];
+/// The part of the experience a guild needs for its next level that a war won brings.
+const SPOILS: i64 = 20;
 const NEEDS_BUCKEN: &str = "You need to talk to somebody who looks after guilds.";
 
 /// A guild as it is kept.
@@ -30,6 +32,9 @@ pub struct Fellowship {
     pub notice: String,
     pub skills: BTreeMap<u16, u8>,
     pub members: Vec<Fellow>,
+    /// Wars against other guilds that were won and lost.
+    #[serde(default)]
+    pub wars: [u32; 2],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -73,7 +78,7 @@ impl Game {
         self.guilds.iter().find_map(|(id, g)| Some((*id, g.fellow(character)?.rank)))
     }
 
-    fn my_guild(&self, conn: Conn) -> Result<(i64, u8)> {
+    pub(super) fn my_guild(&self, conn: Conn) -> Result<(i64, u8)> {
         self.guild_of(self.playing(conn)?.character).context("You are not in a guild.")
     }
 
@@ -146,6 +151,7 @@ impl Game {
             notice: guild.notice.clone(),
             rank: guild.fellow(me)?.rank,
             letter: self.guild_rules.letter,
+            wars: guild.wars,
             members: guild.members.iter().map(member).collect(),
             lessons: self.guild_rules.skills.iter().map(lesson).collect(),
         })
@@ -247,6 +253,8 @@ impl Game {
                 }
             }
             GuildStep::Write { text } => self.write_to_guild(conn, &text)?,
+            GuildStep::War { guild } => self.declare_war(conn, &guild)?,
+            GuildStep::AnswerWar { accept } => self.answer_war(conn, accept)?,
         }
         Ok(())
     }
@@ -281,6 +289,7 @@ impl Game {
             notice: String::new(),
             skills: BTreeMap::new(),
             members: vec![founder],
+            wars: [0; 2],
         };
         let id = self.db.found_guild(&guild)?;
         self.guilds.insert(id, guild);
@@ -462,6 +471,75 @@ impl Game {
             self.read_mail(other)?;
         }
         Ok(())
+    }
+
+    // ---- wars ----
+
+    /// Ours: the original had a channel for them and nothing more in its files. Whoever leads a guild declares war,
+    /// somebody who leads the other one accepts, and a duel room opens in which each side takes its own members.
+    fn declare_war(&mut self, conn: Conn, name: &str) -> Result<()> {
+        let (id, rank) = self.my_guild(conn)?;
+        ensure!(rank <= VICE, "Only the Guild Master and Vice Masters can do that.");
+        let them = self.guilds.iter().find(|(_, g)| g.name.eq_ignore_ascii_case(name.trim()));
+        let (other, theirs) = them.map(|(id, g)| (*id, g.name.clone())).with_context(|| format!("There is no guild called {name}."))?;
+        ensure!(other != id, "That is your own guild.");
+        let leads = |c: &Conn| self.my_guild(*c).is_ok_and(|(_, rank)| rank <= VICE);
+        let leaders: Vec<Conn> = self.fellows(other).into_iter().filter(leads).collect();
+        ensure!(!leaders.is_empty(), "Nobody who leads {theirs} is online.");
+        let asks = ToClient::WarDeclared { from: self.playing(conn)?.save.name.clone(), guild: self.guilds[&id].name.clone() };
+        for leader in leaders {
+            self.playing_mut(leader)?.war_with = Some(id);
+            self.send(leader, &asks);
+        }
+        self.tell_guild(id, &format!("Your guild has declared war on {theirs}!"));
+        Ok(())
+    }
+
+    fn answer_war(&mut self, conn: Conn, accept: bool) -> Result<()> {
+        let from = self.playing_mut(conn)?.war_with.take().context("Nobody has declared war on you.")?;
+        let (id, rank) = self.my_guild(conn)?;
+        ensure!(rank <= VICE, "Only the Guild Master and Vice Masters can do that.");
+        let [ours, theirs] = [id, from].map(|g| self.guilds.get(&g).map(|g| g.name.clone()));
+        let (ours, theirs) = (ours.unwrap_or_default(), theirs.context("That guild is no more.")?);
+        if !accept {
+            self.tell_guild(from, &format!("{ours} does not want a war."));
+            return Ok(());
+        }
+        let name = format!("{theirs} vs {ours}");
+        self.open_room(conn, &name, DuelMode::Team, String::new(), Some([from, id]))?;
+        let text = format!("There is war between {theirs} and {ours}! Come to the duel room \"{name}\".");
+        for guild in [from, id] {
+            self.tell_guild(guild, &text);
+        }
+        Ok(())
+    }
+
+    pub(super) fn war_decided(&mut self, guilds: [i64; 2], winner: Option<u8>) {
+        let names = guilds.map(|g| self.guilds.get(&g).map(|g| g.name.clone()).unwrap_or_default());
+        for (side, id) in (0u8..).zip(guilds) {
+            let need = self.guilds.get(&id).and_then(|g| self.guild_rules.next(g.level)).map(|n| n.0);
+            let Ok(guild) = self.guild_mut(id) else { continue };
+            match winner {
+                Some(w) if w == side => {
+                    guild.wars[0] += 1;
+                    if let Some(need) = need {
+                        guild.exp = (guild.exp + need / SPOILS).min(need);
+                    }
+                }
+                Some(_) => guild.wars[1] += 1,
+                None => {}
+            }
+            let other = &names[usize::from(1 - side)];
+            let text = match winner {
+                Some(w) if w == side => format!("Your guild has won the war against {other}!"),
+                Some(_) => format!("Your guild has lost the war against {other}."),
+                None => format!("The war against {other} ends without a winner."),
+            };
+            self.tell_guild(id, &text);
+            if let Err(e) = self.guild_changed(id) {
+                eprintln!("could not save a guild: {e:#}");
+            }
+        }
     }
 
     /// A member has brought down a monster.

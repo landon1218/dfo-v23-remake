@@ -12,6 +12,10 @@ fn start(me) {
         return;
     }
     me.play("etc", 50);
+    me.effect("countershoot/hand", 1, 45, -80);
+    me.effect("countershoot/shoot", 1, 60, -80);
+    me.effect("countershoot/shoot", 1, -90, -80);
+    me.sound("REVENGE_SHOT");
     me.strike(7);
     me.percent(me.info(0));
     me.status("stun", [me.info(2) / 10, me.info(3), me.info(4)]);

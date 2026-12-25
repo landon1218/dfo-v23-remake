@@ -20,8 +20,8 @@ mod words;
 
 pub use actor::{Act, ActStep, Actor, Control, Id, Press, State, Swing, TYPED};
 pub use body::{
-    Body, Choice, Clip, Habits, Library, Motion, Scripts, Sort, extra_scripts, monster_scripts, motion_files,
-    object_scripts,
+    Body, Choice, Clip, Habits, Library, Motion, Scripts, Shape, Sort, extra_scripts, monster_scripts, motion_files,
+    motion_named, object_scripts,
 };
 pub use code::{Cast, Learned, Pace, Program, Programs, Skills};
 pub use commands::{Strokes, Trigger};

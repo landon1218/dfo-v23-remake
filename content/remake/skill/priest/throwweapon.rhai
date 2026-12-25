@@ -4,6 +4,8 @@
 // Fixed: 0 how long it flies, 1 how long it stays, 2 ms between its blows. Lurking Dragon's fixed entries used:
 // 10 longest charge, 11 and 12 more damage near and far in percent, 13 longer flight in percent, 14 longer stay.
 // Code: 00712390 and 0070d7d0 state 0x26 (0 ready, 1 charge, 2 swing, 3 throw); the flight is Particle/ThrowWeapon.ptl.
+fn ready(me) { this.armed(me) }
+
 fn start(me) {
     switch me.stage {
         0 => {

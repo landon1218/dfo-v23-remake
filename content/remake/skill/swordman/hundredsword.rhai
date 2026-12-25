@@ -12,16 +12,18 @@ fn start(me) {
         1 => {
             // From sword to sword, ever faster.
             let faster = lerp(me.fixed(1), me.fixed(2), this.n, me.fixed(3) - 1) / 100;
-            let kind = me.pick(5);
+            let sword = this.swords[this.n];
+            let kind = sword.kind;
             me.play("etc", 81 + kind);
             me.pace("fixed");
             me.haste(faster);
-            let side = if this.n % 2 == 0 { -1 } else { 1 };
-            let way = if this.home[2] { -1 } else { 1 };
             me.gravity(0);
-            me.shift_to(this.home[0] + way * me.fixed(0) + side * me.random(60, 150), this.home[1] + me.random(-30, 30));
-            me.set_height(me.random(0, 110));
-            me.face(side > 0);
+            // He appears at the sword and cuts through the middle.
+            me.scene("hundredsword/dust", 0, 0, 0);
+            me.shift_to(sword.x, sword.y);
+            me.set_height(sword.z);
+            me.face(sword.x < this.middle);
+            for one in me.made(20051) { one.remember("used", this.n + 1); }
             me.effect("hundredsword/weaponslash" + (kind + 1) + "normal", 1);
             if kind == 4 { me.effect("hundredsword/weaponslash5dodge", 2); }
             me.weapon_sound(0);
@@ -40,6 +42,20 @@ fn start(me) {
     }
 }
 
+// Where the two dozen swords stand and hang: one in the ground, one in the air, all around the middle.
+fn scatter(me) {
+    this.swords = [];
+    let way = if this.home[2] { -1 } else { 1 };
+    this.middle = this.home[0] + way * me.fixed(0);
+    for n in 0..24 {
+        let side = if n % 4 < 2 { -1 } else { 1 };
+        this.swords.push(#{
+            kind: me.pick(5), x: this.middle + side * me.random(50, 190), y: this.home[1] + me.random(-45, 45),
+            z: if n % 2 == 0 { 0 } else { me.random(60, 130) },
+        });
+    }
+}
+
 // Everyone around the middle of the storm is struck.
 fn around(me, power, hard) {
     let way = if this.home[2] { -1 } else { 1 };
@@ -48,10 +64,18 @@ fn around(me, power, hard) {
 }
 
 fn frame(me, n) {
+    if me.stage == 0 && n == 8 {
+        this.scatter(me);
+        for i in 0..24 {
+            let sword = this.swords[i];
+            me.make(20051, (sword.x - me.x) * me.ahead, sword.y - me.y, 0, #{
+                sword: i + 1, kind: sword.kind, high: sword.z, from: [me.x, me.y, 90], after: i * 30,
+            });
+        }
+    }
     if me.stage == 0 && n == 18 {
         this.around(me, me.info(0), true);
         me.shake(8, 500);
-        me.sound("SWORD_STORM");
     }
     if me.stage == 2 && n == 2 {
         me.effect("hundredsword/finishslash", 1);

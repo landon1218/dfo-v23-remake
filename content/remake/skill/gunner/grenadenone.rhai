@@ -1,24 +1,10 @@
-// G-14 Buster: loads grenades (first cast), then throws a high-explosive grenade (22219) on each press (works in air too!).
-// Columns: 0 power, 1 range diameter. Fixed: 0 ammo per load (5), 3 fuse ms (500), 5 throw cd (2000), 6 obj (22219).
+// G-14 Buster: puts grenades on the belt, then throws one (22219) at each further use, in the air as well.
+// Columns: 0 power, 1 how wide it bursts. Fixed: 0 how many, 2 rest after a throw, 3 fuse, 5 and 7 time between throws on
+// the ground and in the air, 8 how far a throw in the air lifts him.
 const USE = ["air"];
 
 fn start(me) {
-    let left = me.recall("gren_none");
-    if left <= 0 {
-        if me.in_air { return me.done(); }
-        if !this.spell(me, 150) { return; }
-        me.remember("gren_none", me.fixed(0));
-        me.cool();
-        return;
-    }
-    me.remember("gren_none", left - 1);
-    me.play("throw", 1);
-    me.make(22219, 30, 0, 75, #{ power: me.info(0), fuse: me.fixed(3) });
-    if me.in_air { me.leap(me.fixed(8)); }
-    me.cool(if me.in_air { me.fixed(7) } else { me.fixed(5) });
-    me.last(me.fixed(2));
+    this.grenade(me, "gren_none", 22219, ["GN_BURST_READY", "FG_BURSTER_READY"], "grenade/reloadnone", #{ power: me.info(0) });
 }
 
-fn over(me) {
-    if me.stage == 0 && me.recall("gren_none") <= 0 { me.enter(1); } else { me.done(); }
-}
+fn over(me) { this.grenade_over(me); }

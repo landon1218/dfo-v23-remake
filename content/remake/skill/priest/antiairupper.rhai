@@ -3,6 +3,8 @@
 // quake where the weapon lands behind him. Columns: 0 percent, 1 how high it throws.
 // Lurking Dragon's fixed entries used: 4 longest charge, 5 more damage in percent, 6 higher, 7 the blade's share,
 // 8 the quake's width, 9 the quake's share. Code: 00712390 state 0x14, 0070d7d0 state 0x14, 00711b80.
+fn ready(me) { this.armed(me) }
+
 fn start(me) {
     me.play("etc", 1);
     me.stop();

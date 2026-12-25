@@ -6,7 +6,8 @@ fn start(me) {
     me.boost("super armor", me.info(0), #{
         equipment_physical_defense: me.info(1), vitality: me.info(2), move_speed: this.share(-me.fixed(0)),
     });
-    me.sound("FT_ANCIENT_MEMORY");
+    me.sound("FT_SUPERARMOR");
+    me.sound("BUFF_SUPERARMOR");
 }
 
 fn over(me) { this.after_spell(me); }

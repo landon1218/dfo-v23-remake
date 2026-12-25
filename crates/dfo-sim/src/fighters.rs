@@ -42,6 +42,19 @@ pub struct Wardrobe {
     upgrades: Option<Upgrades>,
 }
 
+/// Make what a piece is made of as strong as if it were for this level. The original's notes only say that a level adds
+/// to what gear gives; how much is ours, going by how weapons and armor of all levels in the game compare.
+fn grow(piece: &mut Equipment, level: u32) {
+    let of = |level: u32| f64::from(level) + 10.0;
+    let times = of(level) / of(piece.min_level);
+    if times <= 1.0 {
+        return;
+    }
+    piece.ranges.values_mut().for_each(|(low, high)| (*low, *high) = (*low * times, *high * times));
+    let made_of = |stat: &str| stat.starts_with("equipment ");
+    piece.stats.0.iter_mut().filter(|(stat, _)| made_of(stat)).for_each(|(_, n)| *n *= times);
+}
+
 impl Library {
     fn wardrobe(&self) -> &Wardrobe {
         self.wardrobe.get_or_init(|| Wardrobe {
@@ -78,10 +91,13 @@ impl Library {
     fn load_fighter(&self, index: i32, level: Option<u32>, difficulty: usize) -> Result<Body> {
         let file = self.fighters.get(&index).with_context(|| format!("no fighter {index}"))?;
         let who = Fighter::load(&self.content, file)?;
-        let worn: Vec<Equipment> = who.worn.iter().filter_map(|(item, up)| self.piece(*item, *up)).collect();
+        let mut worn: Vec<Equipment> = who.worn.iter().filter_map(|(item, up)| self.piece(*item, *up)).collect();
         let weapon = |(item, _): &&(i32, u8)| self.piece(*item, 0).is_some_and(|e| e.slot == "weapon");
         let shine = who.worn.iter().find(weapon).map_or(0, |(_, up)| *up);
         let level = level.unwrap_or(who.level);
+        if who.gear_grows {
+            worn.iter_mut().for_each(|piece| grow(piece, level));
+        }
         let mut body = self.character(who.job, who.grow_type, level, &worn, &|stats| {
             for (stat, rate) in &who.rates {
                 stats.0.entry((*stat).to_owned()).and_modify(|n| *n *= rate);
@@ -108,10 +124,9 @@ impl Library {
             Goods::Stackable(s) => Some((s, *n)),
             Goods::Equipment(_) => None,
         };
+        // `[warlike]` has counted for nothing since 2007, their notes say.
+        (body.stats.sight, body.stats.warlike) = (who.sight, 100.0);
         body.habits = Some(Habits {
-            sight: who.sight,
-            // `[warlike]` has counted for nothing since 2007, their notes say.
-            warlike: 100.0,
             minds: Some(Arc::new(who.minds(&self.content, difficulty)?)),
             think_ms: who.think_ms,
             move_think_ms: who.move_ms,

@@ -46,7 +46,7 @@ fn buff_tick(me) {
             flower.remember("bloom", stage);
             flower.play("etc", stage);
             flower.effect("monster/fighter/animation/nenflower/" + stage + "-floor", -2);
-            if stage > 0 { flower.sound("FT_NEN_FLOWER_GROW"); }
+            if stage > 0 { flower.sound("NEN_FLOWER_BLOW"); }
         }
         // The lingering begins as the last seed lands, half a second after the first.
         if stage == 3 || me.age >= me.fixed(2) - 500 { this.burst(me, flower, stage); }
@@ -58,6 +58,7 @@ fn burst(me, flower, stage) {
     flower.fade(0);
     if stage == 0 {
         flower.scene("monster/fighter/animation/nenflower/disappear1", 0, 0, 0);
+        flower.burst("passiveobject/character/fighter/particle/nenflowerdisappear.ptl", 0, 0, 0);
         return;
     }
     let damage = me.info(2) * [0, me.fixed(5), me.fixed(6), 100][stage] / 100;

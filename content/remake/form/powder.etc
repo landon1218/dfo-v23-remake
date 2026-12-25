@@ -1,0 +1,12 @@
+// The Witch's broom with Snow Dust or Death Dust on it: motions of her own for every blow, among them Weapon Uppercut
+// (`etc 2`) and Dragon Fang (`etc 1`).
+[motion]
+`attack 0` `etc 22`
+`attack 1` `etc 23`
+`attack 2` `etc 24`
+`dashattack` `etc 25`
+`jumpattack` `etc 26`
+`etc 21` `etc 27`
+`etc 2` `etc 28`
+`etc 1` `etc 29`
+[/motion]

@@ -1,0 +1,8 @@
+// What an Enchanter works with: the solvent, the cards of monsters and the recipes. The original has all of it in its
+// list of all countries, and left it out of this one.
+
+[from] `stackable.lst`
+3227 3227
+3600 3637
+5800 5837
+[/from]

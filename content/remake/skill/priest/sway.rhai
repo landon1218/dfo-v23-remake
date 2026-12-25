@@ -1,5 +1,7 @@
 // Sway: a quick step back, slowing evenly to a stop, up or down as the keys say. Columns: 0 and 1 how far across and in
 // depth, 2 in how many ms. Fixed: 0 rest after. Code: 00712390 state 0x16 (speed 2 * distance / time, braking to 0).
+fn ready(me) { this.planted(me) }
+
 fn start(me) {
     me.play("etc", 3);
     let ms = max(1, me.info(2));

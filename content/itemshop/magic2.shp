@@ -1,0 +1,14 @@
+// Sharan's shelves, with the scrolls of the Enchanter that the original left out.
+
+[NPC]  12
+[type]  `[etc shop]`
+[sell item]
+20069 20072 22067 22070 24069 24072 -1
+5800 5804 5808 5810 5824 5829 -1
+5803 5812 5827 5816 5828 5807 5822
+5801 5826 5825 5802 5818 5823 5805
+5813 5815 5830 5806 5811 5814 5821
+5809 5817 5820 5819 -1 -1 -1
+[/sell item]
+[message]
+<5::message_425>

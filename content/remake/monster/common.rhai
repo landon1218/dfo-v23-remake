@@ -44,6 +44,33 @@ fn lands(me) {
     true
 }
 
+// ---- Those that skills call ----
+// One that the skill `name` of its master calls. `needs`: for each attack, the `[int data]` with the level of the skill
+// from which it knows it, or -1 for always. `column`: the skill's column with how long the first attack rests; those of
+// the others follow. True as another attack begins.
+fn called_by(me, name, needs, column) {
+    let m = me.master;
+    let level = if m == () { 0 } else { m.level_of(name) };
+    if this.taught != true {
+        this.taught = true;
+        for n in 0..needs.len { if level > 0 && needs[n] >= 0 && level < me.number(needs[n]) { me.rest(n, 1000000000); } }
+    }
+    if !this.begins(me) { return false; }
+    let n = me.attack_number;
+    // Summoner's Rage makes them rest less.
+    if level > 0 && n < needs.len {
+        let less = if me.recall("rage until") > me.age { me.recall("rage") } else { 0 };
+        me.rest(n, m.info_of(name, column + n) * (100 - less) / 100);
+    }
+    true
+}
+
+// A column of that skill, or this if someone else called it.
+fn taught_by(me, name, column, otherwise) {
+    let m = me.master;
+    if m == () || m.level_of(name) == 0 { otherwise } else { m.info_of(name, column) }
+}
+
 // Leaps, waits in the air (motions have a frame of ten seconds for that) and goes on with the last frame.
 fn leap_and_strike(me, from, far, seconds) {
     if this.at(me, from) { this.leap(me, far, seconds); }
@@ -178,6 +205,30 @@ fn puppeteer(me, blow, spell) {
     }
 }
 
+// The Mechanic's robots. Whatever they blow up with is a thing of the one who called them, as strong as column `column`
+// of the skill says, with a size in percent; `pieces` is what flies about. Then they are gone.
+fn robot_bursts(me, thing, skill, column, size, pieces) {
+    if this.burst == true { return; }
+    this.burst = true;
+    let given = #{ size: size };
+    let m = me.master;
+    if m != () {
+        given.by = m;
+        given.percent = m.info_of(skill, column);
+    }
+    me.make(thing, 0, 0, 30, given);
+    me.burst("monster/gunner/robot/particle/" + pieces + ".ptl", 0, 0, 20);
+    me.sound("R_BOMB");
+    me.fade(0);
+}
+
+// Those that run to someone and blow up there: when their attack is over, or their time, or when they are broken or told
+// to. `boom` is for how long that attack goes on.
+fn robot_is_due(me, life, boom) {
+    if this.begins(me) { me.effect(0, 1); me.sound("ROBOT_BUTTING_ACT"); }
+    me.attack_number == 0 && this.time >= boom || me.age > life || me.recall("boom") > 0 || !me.alive
+}
+
 // The undead of the GBL. They blow up with all of their kind that are so near.
 fn blow_up(me, near) {
     if !me.alive { return; }
@@ -210,6 +261,16 @@ fn call_others(me) {
     if me.attack_number < 0 && (this.calls ?? 0) < me.number(at) && this.feels_like(me, me.number(at + 1), me.number(at + 2)) {
         me.attack(0);
     }
+}
+
+// So many levels weaker once whoever called it has fallen.
+fn mourn(me, levels) {
+    if this.mourned == true { return; }
+    let caller = me.master;
+    if caller == () { return; }
+    if caller.alive { this.served = true; return; }
+    this.mourned = true;
+    if this.served == true { me.sink(levels); }
 }
 
 // The Evil Eyes (751, 752): attack 0 makes the ground quake (30305), 1 is a large beam (30301) with a motion of its own

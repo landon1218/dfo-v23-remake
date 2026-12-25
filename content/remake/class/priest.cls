@@ -18,3 +18,12 @@
 `cooling down`	`PR_COOLTIME`
 `throw`	`PR_THROW`
 [/voice]
+
+// What shows that one has become this sub-class: worn on top of everything else, or specks that rise from this place
+// (ahead, before, up) all the time.
+[sub-class look]
+2	`equipment/character/priest/growtype/infighter.equ`	0 0 0
+1	`character/priest/effect/particle/crusader.ptl`	0 1 0
+2	`character/priest/effect/particle/infighter.ptl`	12 1 55
+3	`character/priest/effect/animation/exorcist/*`	-38 -1 105
+[/sub-class look]

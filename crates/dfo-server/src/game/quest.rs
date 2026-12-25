@@ -148,8 +148,12 @@ impl Game {
     }
 
     pub(super) fn accept_quest(&mut self, conn: Conn, index: i32) -> Result<()> {
+        self.stands_here(conn, self.quest(index)?.giver)?;
+        self.take_quest(conn, index)
+    }
+
+    fn take_quest(&mut self, conn: Conn, index: i32) -> Result<()> {
         let q = self.quest(index)?;
-        self.stands_here(conn, q.giver)?;
         let play = self.playing(conn)?;
         ensure!(play.save.quests.len() < MOST_QUESTS, "Only up to {MOST_QUESTS} quests can be accepted at a time.");
         let job = &self.class(play.save.job)?.job;
@@ -171,7 +175,12 @@ impl Game {
 
     pub(super) fn abandon_quest(&mut self, conn: Conn, index: i32) -> Result<()> {
         let q = self.quest(index)?;
-        ensure!(q.can_give_up, "You cannot abandon this quest.");
+        if !q.can_give_up {
+            let town = matches!(self.playing(conn)?.at, Where::Town(..));
+            ensure!(town, "You cannot abandon this quest inside of a dungeon.");
+            let ready = self.quest_states(conn).iter().any(|s| s.quest == index && s.ready);
+            ensure!(!ready, "You cannot abandon this quest once it is done.");
+        }
         let gone = self.playing_mut(conn)?.save.quests.remove(&index);
         gone.context("You are not on that quest.")?;
         self.take_quest_items(conn, &q)?;
@@ -263,6 +272,7 @@ impl Game {
                 class_changed = true;
             }
             Reward::CreatureEvolution(into) => self.creature_grows(conn, *into),
+            Reward::ExpertJob(craft) => self.learn_craft(conn, *craft)?,
             _ => {}
         }
         if class_changed {
@@ -279,6 +289,12 @@ impl Game {
         };
         self.award_nx(conn, nx_reward, &format!("Quest: {}", q.name));
         self.gain_exp(conn, self.quest_rules.exp(&q, level));
+        // Some lead right on to the next one. Whoever cannot have it yet will be offered it later.
+        if let Some(next) = q.next.filter(|n| self.offered(conn).is_ok_and(|open| open.contains(n)))
+            && let Err(e) = self.take_quest(conn, next)
+        {
+            self.notice(conn, format!("{e:#}"));
+        }
         self.quests_changed(conn);
         Ok(())
     }
@@ -317,13 +333,15 @@ impl Game {
 
     // ---- what counts ----
 
-    /// Every quest that someone in this room is on.
+    /// Every quest that someone in this room is on, but for those they would have to do without the others.
     fn quests_at(&self, at: Where) -> Vec<(Id, Conn, i32, Arc<Quest>)> {
         let Some(scene) = self.scenes.get(&at) else { return Vec::new() };
+        let together = scene.players.len() > 1;
         let of = |(id, conn): (&Id, &Conn)| {
             let quests = self.playing(*conn).map(|p| p.save.quests.keys().copied().collect()).unwrap_or_else(|_| Vec::new());
             let (id, conn) = (*id, *conn);
-            quests.into_iter().filter_map(move |n| Some((id, conn, n, self.quests.get(&n)?.clone())))
+            let counts = move |n| self.quests.get(&n).filter(|q| !(together && q.alone)).map(|q| (id, conn, n, q.clone()));
+            quests.into_iter().filter_map(counts)
         };
         scene.players.iter().flat_map(of).collect()
     }

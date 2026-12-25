@@ -24,13 +24,20 @@ N minimap, P party, L friends, J guild, Ctrl names of what lies on the ground, E
 `/hi`, `/lol` and others show a face), Esc menu, Alt+Enter fullscreen. All of them can be changed in the settings.
 
 ## How far it is
-Working: accounts, standalone server & multiplayer (shared towns, parties up to 4 players, co-op dungeons, party chat, online player & party browser), all six classes' basic fighting, the towns, dungeons with the original's
-monsters, scoring, reward cards, shops, items, equipment, reinforcing, the safe, mail, trade and about 800 quests; the
-tutorial, creatures, avatars and the cash shop, guilds, duels, the Tower of Illusion and Hell Mode. A bot plays every
-dungeon that one can enter from start to end, with a sword far too sharp for it; how hard they are has not been tried by
-people. How many monsters and traps act was code in the original, so what they do is rebuilt from their pictures and numbers.
+Version 1.0.0: what the English version 23 lets one do is in, but for the few things that `docs/PARITY.md` lists as not recovered.
 
-All six classes' active skills, passives, passive objects (Slayer, Fighter, Male Gunner, Mage, Priest, and Female Gunner), sub-class advancement/awakening skill grants, character info/status window (`M`), and display resolution settings (800x600 to 1920x1080) are implemented. Not there: duel rooms and tournaments, wars between guilds, and whatever `docs/PARITY.md` lists as not recovered.
+- **All six classes** with their advanced classes and awakenings: 522 skills begin, strike and show in an automatic test of
+  each, and most were looked at in the real client as well.
+- **The world:** towns and their people, every dungeon one can enter, with scoring, cards and loot, the Tower of Illusion, Hell
+  Mode, and 826 quests, none of which asks for something that does not exist.
+- **Things:** equipment, sets, reinforcing, dismantling, the Enchanter's craft, the safe, shops, avatars, creatures and the
+  cash shop, which takes only NX earned by playing.
+- **Others:** a server for as many as like, parties of four, friends, chat, mail, trade, guilds with skills and wars, duels in rooms of
+  five kinds, sparring partners and tournaments.
+
+A bot finishes every dungeon from start to end, with a sword far too sharp for it; how hard they are has hardly been tried by
+people. What only the original's program knew, such as how many monsters, traps and skills move, is rebuilt from
+their pictures and numbers.
 
 `docs/PARITY.md` lists every rule taken from the original, with its source, and every guess. `docs/TESTING.md` documents the custom testing tool (`test.ps1` / `crates/dfo-tester`) and in-game Godot Test Bench (`F10`), and `docs/SKILL_REPORT.md` records the automated verification results across all six classes.
 
@@ -57,7 +64,8 @@ Later, `build.ps1` is enough. `build.ps1 -Test` also runs the tests, which need 
 The server and client both read `content` after the original archive, using the same paths. To
 change a goblin, put your own `monster/goblin/goblin.mob` there. A new class is a `.chr` file with
 a line in `character/character.usa.lst`, plus `remake/class/NAME.cls` and its skills as small
-programs, which [docs/SKILLS.md](docs/SKILLS.md) explains. Nothing needs rebuilding. A built client also loads every
+programs, which [docs/SKILLS.md](docs/SKILLS.md) explains. A list of yours can also take numbers out of
+another list of the original's; `content/stackable/stackable.usa.lst` shows how. Nothing needs rebuilding. A built client also loads every
 folder inside `mods` next to its program; give the server the same folders with more `--content`.
 
 ## Testing the real client

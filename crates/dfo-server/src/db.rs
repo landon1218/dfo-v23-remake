@@ -51,6 +51,9 @@ pub struct Save {
     pub duel_points: i64,
     #[serde(default)]
     pub duels: [u32; 2],
+    /// How many one has lost in a row.
+    #[serde(default)]
+    pub duels_lost_running: u8,
     /// Which of the safes one has.
     #[serde(default)]
     pub safe: u8,
@@ -109,6 +112,11 @@ pub struct Save {
     /// What one calls one's creatures, by what they are.
     #[serde(default)]
     pub creature_names: BTreeMap<i32, String>,
+    /// One's craft besides fighting, 1 for the Enchanter's, and how much one has learned of it.
+    #[serde(default)]
+    pub craft: u8,
+    #[serde(default)]
+    pub craft_exp: u32,
 }
 
 impl Save {
@@ -205,6 +213,15 @@ impl Db {
             Ok((id, serde_json::from_str(&save).with_context(|| format!("character {id}"))?))
         })
         .collect()
+    }
+
+    /// Who has at least so many duel points.
+    pub fn duelists(&self, least: i64) -> Result<Vec<(i64, i64)>> {
+        let mut query = self.0.prepare(
+            "SELECT id, json_extract(save, '$.duel_points') AS points FROM characters WHERE deleted = 0 AND points >= ?1",
+        )?;
+        let rows = query.query_map([least], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn create(&self, account: i64, save: &Save) -> Result<i64> {

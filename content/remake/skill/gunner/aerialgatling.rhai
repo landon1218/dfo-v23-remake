@@ -4,12 +4,16 @@
 fn start(me) {
     if me.stage == 0 {
         me.play("etc", 11);
+        me.effect(this.own(me, "aerialkneekick", "ataerialkneekick"), 1);
+        this.voice(me, "GN_BBQ_01", "FG_BBQ_01");
         me.strike(1);
         me.raise(580);
         this.caught = ();
         return;
     }
     me.play("etc", 24);
+    this.heavy_gun(me, "gatling", "uprapid2", true);
+    this.voice(me, "GN_BBQ_02", "FG_BBQ_02");
     me.disarm();
     me.invincible(me.fixed(1) + 900);
     this.shots = 0;
@@ -28,8 +32,14 @@ fn tick(me) {
     if this.shots < me.fixed(0) && me.age >= this.next {
         this.shots += 1;
         this.next += 80;
+        me.sound("R_MACHINEGUNA");
         let rate = this.heavy_rate(me);
-        me.make(22217, 50, 0, 85, #{ power: me.info(0) * rate, percent: me.info(1) * rate });
+        let at = this.barrel(me, "gatling up");
+        this.flare(me, "gatlingshootup" + (1 + this.shots % 2), 1, "gatling up");
+        me.fling("character/gunner/particle/subweapon/gatlingaerial.ptl", 22217, at[0], 0, at[1], #{
+            power: me.info(0) * rate,
+            percent: me.info(1) * rate,
+        });
         if this.caught != () && this.caught.alive {
             me.throw_off(this.caught, 15, 220);
         }
@@ -40,3 +50,5 @@ fn tick(me) {
 fn over(me) {
     if me.stage == 0 { me.done(); } else { me.set_frame(0); }
 }
+
+fn leave(me) { this.undress(me); }

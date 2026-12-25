@@ -1,45 +1,27 @@
 # DFO V23 Remake — Implementation Progress & Verification Log
 
-All 6 Dungeon Fighter Online V23 (English) character classes, their active and passive skill sets, passive objects, and a custom automated + interactive testing suite are implemented and verified.
+What was done when, and how it is tested. What the game can do is in the [README](../README.md).
 
-## 1. Class & Skill Coverage (All 6 Classes Complete)
+## 1. Classes and skills
 
-Verified via `.\test.ps1 -Mode all -Report docs\SKILL_REPORT.md -Json re\out\skill_report.json`:
+What is checked automatically (`dfo-tester skills`, see [SKILL_REPORT.md](SKILL_REPORT.md)): every active skill begins; every one that is
+meant to strike does so; every picture, particle and sound it names exists; no program makes a mistake.
 
-- **Compiled Rhai programs**: **674** (`0` compile errors)
-- **Missing active skills (`TodoAct`)**: **0** across all 6 classes
-- **60 Hz deterministic skill simulation**: **510 skills tested — 465 PASS, 45 WARN, 0 FAIL**
+| Class | Skills | Own programs | Common | Cancel | Tested |
+|---|---:|---:|---:|---:|---|
+| Slayer (`swordman`, 0) | 117 | 74 | 17 | 15 | 91 pass |
+| Fighter (`fighter`, 1) | 121 | 69 | 17 | 19 | 86 pass |
+| Gunner (`gunner`, 2) | 115 | 72 | 17 | 16 | 89 pass |
+| Mage (`mage`, 3) | 131 | 88 | 17 | 10 | 105 pass |
+| Priest (`priest`, 4) | 97 | 53 | 17 | 14 | 70 pass |
+| Female Gunner (`atgunner`, 5) | 107 | 64 | 17 | 16 | 81 pass |
 
-| Class | Job ID | Total Skills | Own Scripts | Common | Cancel | Missing Active | Sim Result (`dfo-tester`) |
-|---|---:|---:|---:|---:|---:|---:|---|
-| Slayer (`swordman`) | 0 | 117 | 72 | 17 | 15 | 0 | 74 PASS / 15 WARN / **0 FAIL** |
-| Fighter (`fighter`) | 1 | 121 | 68 | 17 | 19 | 0 | 78 PASS / 7 WARN / **0 FAIL** |
-| Gunner (`gunner`) | 2 | 115 | 69 | 17 | 16 | 0 | 83 PASS / 3 WARN / **0 FAIL** |
-| Mage (`mage`) | 3 | 131 | 87 | 17 | 10 | 0 | 90 PASS / 14 WARN / **0 FAIL** |
-| Priest (`priest`) | 4 | 97 | 51 | 17 | 14 | 0 | 65 PASS / 3 WARN / **0 FAIL** |
-| Female Gunner (`atgunner`) | 5 | 107 | 61* | 17 | 16 | 0 | 75 PASS / 3 WARN / **0 FAIL** |
+The Female Gunner shares the Gunner's programs, which ask `this.female(me)` where she differs. The rest of each class's skills
+are passives that the programs of the skills they improve ask for. Three can be learned by nobody in this version: Airy Step, Ghostly
+Feast and Nen Disassembly.
 
-\* Female Gunner shares `content/remake/skill/gunner/*.rhai` via automatic fallback in `dfo-sim` and `dfo-client`, branching with `this.female(me)` where Female Gunner differs (e.g., Photon Bomb, FM-92 mk2 Lancer, Steyr blast, Gale Force, and `FG_*` voice tags).
-
-### Subclass Breakdown Added / Completed
-
-- **Slayer (`content/remake/skill/swordman/`)**: Complete (Blade Master, Soul Bender, Berserker, Asura).
-- **Fighter (`content/remake/skill/fighter/`)**: Complete (Nen Master, Striker, Brawler, Grappler). Fixed float-range bug in `poisonmastery.rhai`.
-- **Priest (`content/remake/skill/priest/` & `content/remake/passiveobject/character/priest/`)**:
-  - **Monk**: `ducking`, `duckingstraight`, `duckingbodyblow`, `duckingupper`, `willdriver`, `shadowboxer`, `quickparry`, `secondupper`, `twisterofjudgement`, `heavenlycombination`, `hurricaneandroll`, `bigbangpunch`.
-  - **Crusader**: `striking`, `bless`, `hpmaxuppersonal`, `hpmaxupparty`, `emblemofsafeguard`, `gloriousbless`, `slowheal`, `fastheal`, `healwind`, `cure`, `fountainoflife`, `divinelight`, `revengeoflight`, `changehptomp`, `grasphandofanger`, `deflectwall`, `flashglobe`, `hammerofrepentance`, `apocalypse`, `armormasteryplatecs`, `graceofgod`, `sacrificeofsoul`.
-  - **Exorcist**: `enteringnirvana`, `oppressiontalisman`, `thunderbolttalisman`, `chakraofpassion`, `chakraofcalmness`, `hyunmoo`, `baekho`, `phoenixhammer`, `starintheearth`, `floorofextinction`, `giantweaponlauncher`, `atomic smash`, `armormasteryheavyex`.
-  - **Passive Objects**: 11 Priest passive object scripts (`deflectwall`, `flashglobe`, `willdriver`, `oppressiontalisman`, `thunderbolttalisman`, `baekho`, `hyunmoo`, `healwind`, `fountainoflife`, `apocalypse`, `floorofextinction`, etc.).
-- **Mage (`content/remake/skill/mage/` & `content/remake/passiveobject/character/mage/`)**:
-  - **Elementalist**: All actives + masteries (`elementalburn`, `memorize`, `moveoncast`, `elementalchain`, `magicaltempoup`, all 4 element masteries, `disenchant`, `void`, `arcticburst`, `halloweenbuster`, `astralstorm`, etc.).
-  - **Summoner**: All 14 summons (Hodor, Ador, Naias, Wisp, Stalker, Flame Hulk, Aquarius, Glaerin, Dead Murker, Louise, Aukuso, Sandor, Echeverria, Kasijas) + `whip`, `followme`, `sacrificespirit`, `targetit`, `summonmonsterreckless`, `summonmonsteraura`, `upgradesummonskill`, `markthetarget`.
-  - **Battle Mage**: `thrust`, `upperswing`, `swing`, `handstrike`, `pokethrow`, `randompiercestrike`, `strengthhandstrike`, `dragonspear`, `chaserlaunch`, `chaserautocreate`, `chasersexplosion`, `bellatrix`, all 5 Chaser passives (`chaserdefault`, `chaserfire`, `chaserwater`, `chaserdark`, `chaserlight`), and 6 Chaser passive object scripts.
-  - **Witch**: `provocationdoll`, `chillingpowder`, `deathpowder`, `blackmantle`, `transformflapper`, `sweetcandybar`, `broomspin`, `acidcloud`, `enhancedmagicmissile`, `lavapotion`, `antigravitystarter`, `megadrill`, `fluorecollider`, `heatingfurnace`, `armormasteryleatherwc`, and all Witch machine/hazard passive objects.
-- **Gunner & Female Gunner (`content/remake/skill/gunner/` & `content/remake/passiveobject/character/gunner/`)**:
-  - **Ranger**: `headshot`, `westernefire`, `revenge`, `wildshot`, `movingfire`, `deathhawk`, `scudgenocide` / `desperado`, `doublegunhawk`, `fastdraw`, `stylish`.
-  - **Launcher**: `gattlinggun`, `flamethrower`, `bbq`, `laser`, `chargebeam`, `grenadelauncher`, `steyr`, `quantum`, `extruder`, `fm92` / `fm92mk2`, `satellitelaser`, `heavyfirearm`, `handcannonmastery`.
-  - **Spitfire**: `freezingbullet`, `blazingbullet`, `silverbullet`, `crossmore`, `napalm`, `grenade`, `flashmine`, `freezinggrenade`, `c4`, `neil`, `blackrose`, `photonbomb`, bullet hooks in `common.rhai`.
-  - **Mechanic**: `landrunner`, `timebomb`, `viper`, `aircombat` / `galeforce`, `tempester`, `g1`, `g2`, `g3`, `sparrowfactory`, `gaebolgpunch`, `robotics`, `detonation`, `mechdrop`, plus all Gunner passive objects.
+An earlier edition of this page called the classes complete when many skills had a program that ran without mistakes but struck
+nobody or showed nothing. Section 8 says how they were gone through again.
 
 ## 2. Engine & Client Parity Fixes
 
@@ -59,18 +41,6 @@ See [TESTING.md](TESTING.md) for full usage instructions.
   - `dungeon`: Live localhost TCP `dfo-server` protocol smoke test for all 6 classes (`Hello -> Register -> CreateCharacter -> Play -> Place + Sheet -> Control -> Snapshot`).
 - **Windows Native Launchers (`test.ps1`, `test.bat`)**: One-command runner for `all`, `audit`, `skills`, `parity`, `dungeon`, `godot` (live automated Godot 4.7.2 client capture), and `bench` (interactive Godot Test Bench).
 - **In-Game Godot Test Bench (`client/ui/test_bench.gd`)**: Integrated into `client/ui/hud.gd` (`F10` or `--test-bench 1`) for live telemetry/DPS, one-click skill casting, hotbar binding, Learn All, and automated Sweep All.
-
-## 4. Verification Summary
-
-| Check | Command | Result |
-|---|---|---|
-| Release build (`dfo-server`, `dfo-setup`, `dfo_client.dll`) | `.\build.ps1` | **PASS** |
-| Simulation & protocol unit tests | `cargo test --release -p dfo-sim -p dfo-protocol` | **42/42 PASS** |
-| Data & format unit tests | `cargo test --release -p dfo-data -p dfo-formats` | **31/31 PASS** |
-| Server unit tests | `cargo test --release -p dfo-server --lib` | **7/7 PASS** |
-| GDScript syntax check (all client scripts incl. `test_bench.gd`) | `re/check.gd` via Godot 4.7.2 | **PASS** |
-| Full `dfo-tester` audit + 510-skill sim + 8 parity checks + 6 live TCP smoke tests | `.\test.ps1 -Mode all -Report docs\SKILL_REPORT.md -Json re\out\skill_report.json` | **PASS** (`0 FAIL`, exit code `0`) |
-| Live Godot 4.7.2 end-to-end client verification (Priest, Mage, Gunner, Female Gunner) | `.\test.ps1 -Mode godot -Class <class> -Practise "..."` | **PASS** (73 PNG frames captured per class, `0` script errors) |
 
 ## 5. Windows and Menus (2026-12-21)
 
@@ -121,3 +91,24 @@ Our own, not the original's: the places of skills in the tree (V23 has no such d
   - Fighters played by the computer (bosses, opponents in the tower, companions) all looked like Slayers.
   - Shields, auras and glows of monsters never showed.
   - Turned pictures were turned the wrong way.
+
+## 8. Version 1.0.0 (2026-12-24)
+
+- Duels in rooms: brawl, team, elimination and deathmatches, with sparring partners, battlefields to choose, ranks that fade, titles
+  and tournaments. Wars between guilds.
+- The Enchanter's craft: monster cards, solvent and scrolls.
+- Every skill of every class gone through again, first by a test that counts blows, then by looking at pictures of it in the real client
+  beside its files. Among what that brought: the Mage's Chasers, Teana, the Witch's machines and brews, all of the Summoner's servants,
+  the Gunners' robots and mounted guns, the Monk's circle, the Slayer's ghosts and blades, and hundreds of particles, trails and sounds
+  that nothing had played.
+- Monsters that only code moved: ghosts, golems, the Heart, the undead of the GBL and others now do what their files point at.
+- Whoever is beaten has ten seconds to use a Token, and lies on the ground meanwhile. Quests that follow each other, companions who
+  are as strong as their files say, blows without a weapon, swords that leave trails.
+
+| Check | Result |
+| --- | --- |
+| `cargo test --release --workspace` | all pass, a bot finishing every dungeon among them |
+| `dfo-tester skills`, all classes | 522 pass, no warnings |
+| `dfo-tester audit`, `parity`, `dungeon` | pass |
+| `dfo-tester quests` | 826 within reach, none that cannot be done |
+| `re/check.gd` | every script of the client compiles |

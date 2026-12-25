@@ -18,6 +18,7 @@ fn start(me) {
         angle: slant * way, pierce: if this.charge >= 1000 { me.fixed(5) } else { me.fixed(4) }, size: size,
     });
     me.sound("R_WZ_MAGIC_MISSILE");
+    me.sound("MAGIC_MISSILE");
 }
 
 fn tick(me) { this.gather(me); }

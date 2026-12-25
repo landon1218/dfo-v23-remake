@@ -1,14 +1,19 @@
 // Phantasmal Slayer: pass through everyone ahead like a ghost; the cuts open a moment later.
+// It can only be used while Ghost Step hides him.
+fn ready(me) { me.boosted("ghost gone") }
+
 fn start(me) {
     me.stop();
     switch me.stage {
         0 => {
             me.play("etc", 18);
+            for n in 1..=2 { me.effect("ghoststep/slashready" + n, n - 3); }
             me.invincible(1500);
             me.sound("KEIGA_ATK");
         }
         1 => {
             me.play("etc", 19);
+            for n in 1..=2 { me.effect("ghoststep/slashmove" + n, n - 3); }
             me.scene("ghoststepslash/dust", 0, 0, 0);
             me.scene("passiveobject/character/swordman/animation/ghoststepslash1", 0, 1, 0);
             me.scene("passiveobject/character/swordman/animation/ghoststepslash2", 0, 2, 0);

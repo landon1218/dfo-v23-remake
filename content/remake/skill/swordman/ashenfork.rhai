@@ -46,7 +46,7 @@ fn land(me) {
         me.shake(4, 200);
     }
     me.resume();
-    me.last(200);
+    me.last(me.age + 200);
 }
 
 fn over(me) { if !me.in_air { me.done(); } }

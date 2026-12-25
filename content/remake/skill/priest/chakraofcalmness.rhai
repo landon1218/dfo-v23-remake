@@ -7,6 +7,7 @@ fn start(me) {
         me.sound("PR_CHA_COLD");
         return;
     }
+    me.sound("CHAK_OUT_COOL");
     me.drop("chakraofcalmness/cast");
     me.unboost("chakraofpassion");
     me.drop("chakraofpassion/front1");
@@ -15,6 +16,10 @@ fn start(me) {
 }
 
 fn buff_start(me) {
+    for n in 2..=3 {
+        me.effect("chakraofcalmness/front" + n, n);
+        me.effect("chakraofcalmness/back" + n, -n);
+    }
     me.wear("chakraofcalmness/front1", 1);
     me.wear("chakraofcalmness/back1", -1);
     me.boost("chakraofcalmness", me.info(0), #{ intelligence: me.info(1), cast_speed: me.info(2), weapon_element: 2 });

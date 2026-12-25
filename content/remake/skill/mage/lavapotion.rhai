@@ -1,22 +1,24 @@
-// Lava Potion No. 9: throws a flask (23046) that spawns a bubbling lava pool (23044) slowing enemies & lowering fire res,
-// or explodes in fire (23045) on fail!
-// Columns: 0 duration, 1 lava power, 2 fail blast power, 3 great size %, 4-10 burn, 11 move-, 12 jump-, 13 fire res-.
-// Fixed: 6 rest, 7 damage interval (1000), 8 ok size % (150).
+// Lava Potion No. 9: a flask (23046) that breaks ahead of her and leaves a pool of lava (23044), or blows up (23045) if the
+// brew is a failure.
+// Columns: 0 how long, 1 power of the pool, 2 of the explosion, 3 size of a great success in percent, 4-10 the burning of
+// the explosion, 11-13 speed, jumping and fire resistance less in the pool. Fixed: 6 rest after, 7 time between two
+// strokes of the pool, 8 size of a success.
 fn start(me) {
-    if !this.cast(me, 0, 0, 0, 0, me.fixed(6)) { return; }
-    let roll = this.witch_roll(me, "friendlyjol");
-    let life = me.info(0) + if me.level_of("friendlyjol") > 0 { me.info_of("friendlyjol", 6) } else { 0 };
-    me.make(23046, 36, 0, 60, #{
-        roll: roll,
-        life: life,
-        lava: me.info(1),
-        fail_blast: me.info(2),
-        size: if roll == 2 { me.info(3) } else { me.fixed(8) },
-        gap: me.fixed(7),
-        burn: [me.info(4) / 10, me.info(5), me.info(6), me.info(7)],
-        move_down: me.info(11),
-        jump_down: me.info(12),
-        fres_down: me.info(13),
+    if !this.cast(me, 0, 0, 0, 0, me.fixed(6)) {
+        let roll = this.witch_roll(me, "friendlyjol");
+        this.roll = roll;
+        me.effect("lavapotion/" + if roll == 0 { "fail1" } else { "great1" }, 1);
+        me.effect("lavapotion/" + if roll == 0 { "fail2" } else { "great2" }, 1);
+        return me.sound("WZ_LAVA_POTION");
+    }
+    me.sound("THROW_STONE");
+    this.outcome(me, this.roll);
+    let life = me.info(0);
+    if me.level_of("friendlyjol") > 0 { life += me.info_of("friendlyjol", 6); }
+    me.make(23046, 0, 0, 0, #{
+        roll: this.roll, life: life, lava: me.info(1), blast: me.info(2), gap: me.fixed(7),
+        wide: if this.roll == 2 { me.info(3) } else { me.fixed(8) },
+        burn: [me.info(4) / 10, me.info(5), me.info(6), me.info(7)], less: [me.info(11), me.info(12), me.info(13)],
     });
 }
 

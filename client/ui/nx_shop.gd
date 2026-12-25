@@ -378,7 +378,8 @@ func update_puppet() -> void:
 		for name: String in sheet.get("worn", {}):
 			worn[name] = int(sheet.worn[name].index)
 	worn.merge(tried, true)
-	puppet.dress(game, view_job, PackedInt32Array(worn.values()))
+	var grown := int(sheet.get("grow_type", 0)) if view_job == int(sheet.get("job", -1)) else 0
+	puppet.dress(game, view_job, grown, PackedInt32Array(worn.values()))
 	for name: String in stage_cells:
 		stage_cells[name].put({"index": worn[name], "count": 1, "wear": 0, "upgrade": 0} if worn.has(name) else {})
 
