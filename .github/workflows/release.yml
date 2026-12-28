@@ -32,6 +32,8 @@ jobs:
           cp target/release/dfo_client.dll out/client/bin/
           echo "${{ steps.version.outputs.version }}" > out/bin/version.txt
           (cd out && 7z a ../dfo-remake-windows.zip bin client)
+          # This version's part of CHANGELOG.md.
+          changes=$(awk -v head="## ${{ steps.version.outputs.version }}" '{ sub(/\r$/, "") } /^## / { on = $0 == head; next } on' CHANGELOG.md)
           gh release create "v${{ steps.version.outputs.version }}" dfo-remake-windows.zip \
             --target "$GITHUB_SHA" --title "Version ${{ steps.version.outputs.version }}" \
-            --notes "The programs setup.bat downloads. No game files are included: you need your own DFO V23 (English) folder."
+            --notes "$changes"$'\n\n'"The programs setup.bat downloads. No game files are included: you need your own DFO V23 (English) folder."

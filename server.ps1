@@ -10,11 +10,13 @@ param(
     [string]$Database = 'dfo.sqlite'
 )
 $ErrorActionPreference = 'Stop'
-Set-Location $PSScriptRoot
+$root = $PSScriptRoot
+Set-Location -LiteralPath $root
 $files = 'client\game'
-$serverExe = 'bin\dfo-server.exe'
-foreach ($needed in "$files\Script.pvf", $serverExe) {
-    if (-not (Test-Path $needed)) {
+$serverExe = "$root\bin\dfo-server.exe"
+# Named in full and with -LiteralPath, as PowerShell reads [ ] in a folder's name as a pattern.
+foreach ($needed in "$root\$files\Script.pvf", $serverExe) {
+    if (-not (Test-Path -LiteralPath $needed)) {
         Write-Host "Missing $needed. Run setup.bat or build.ps1 first." -ForegroundColor Red
         exit 1
     }

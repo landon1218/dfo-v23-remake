@@ -24,7 +24,8 @@ N minimap, P party, L friends, J guild, Ctrl names of what lies on the ground, E
 `/hi`, `/lol` and others show a face), Esc menu, Alt+Enter fullscreen. All of them can be changed in the settings.
 
 ## How far it is
-Version 1.0.0: what the English version 23 lets one do is in, but for the few things that `docs/PARITY.md` lists as not recovered.
+Version 1.0.1: what the English version 23 lets one do is in, but for the few things that `docs/PARITY.md` lists as not recovered.
+[CHANGELOG.md](CHANGELOG.md) says what each version brought.
 
 - **All six classes** with their advanced classes and awakenings: 522 skills begin, strike and show in an automatic test of
   each, and most were looked at in the real client as well.
